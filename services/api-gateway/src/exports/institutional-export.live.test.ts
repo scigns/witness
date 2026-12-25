@@ -16,6 +16,7 @@ import {
   removeResource,
   removeRoleAssignment,
   toActorId,
+  type AuditAction,
   type AuditSubjectType,
   type PendingAuditEvent,
 } from '@witness/domain';
@@ -71,7 +72,9 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
   ) as [string, string, string, string, string, string, string, string];
   const admin = { id: randomUUID(), displayName: 'Admin Person' };
   const colleague = { id: randomUUID(), displayName: 'Colleague Person' };
-  const users = [admin, colleague];
+  const former = { id: randomUUID(), displayName: 'Former Account' };
+  const replacement = { id: randomUUID(), displayName: 'Replacement Account' };
+  const users = [admin, colleague, former, replacement];
   const principal: Principal = {
     subject: `user:${admin.id}`,
     displayName: admin.displayName,
@@ -299,6 +302,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     await db.knowledgeAssertion.deleteMany({ where: inside });
     await db.knowledgeProvenanceChain.deleteMany({ where: { confirmedBy: { subject } } });
     await db.knowledgeCandidateAssertion.deleteMany({ where: inside });
+    await db.entityAlias.deleteMany({ where: { entity: inside } });
     await db.knowledgeEntity.deleteMany({ where: inside });
     await db.report.deleteMany({ where: inside });
     await db.decision.deleteMany({ where: inside });
@@ -473,6 +477,36 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       const id = await entity(secret);
       await db.knowledgeEntity.update({ where: { id }, data: { sensitivityClass } });
     }
+    const alias = (entityId: string, aliasText: string, sourceEvidenceId: string) =>
+      db.entityAlias.create({
+        data: {
+          id: randomUUID(),
+          entityId,
+          aliasText,
+          sourceEvidenceId,
+          contributedById: actor.id,
+        },
+      });
+    // Nothing ties these to what is withheld except the name that came from them.
+    const aliased: string[] = [];
+    for (const how of ['community', 'confidential', 'restricted', 'merged']) {
+      const id = await entity(secret, how === 'community' ? water : null);
+      await db.knowledgeEntity.update({
+        where: { id },
+        data:
+          how === 'merged'
+            ? { mergedIntoId: restricted, status: 'merged' }
+            : how === 'community'
+              ? {}
+              : { sensitivityClass: how },
+      });
+      const from = await evidence(await participant({ agreed: true }), secret);
+      await alias(id, secret, from);
+      await assertion(from, water, secret);
+      await report(secret, [{ type: 'evidence', id: from }]);
+      aliased.push(id, from);
+    }
+    await alias(water, 'Wai', agreed);
     // Withdrawn on its own: its participant still agrees to everything else.
     const retracted = await evidence(await participant({ agreed: true }), secret);
     await db.evidence.update({ where: { id: retracted }, data: { withdrawnAt: now } });
@@ -480,24 +514,28 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     const { read, raw } = await exportWorkspace();
 
     expect(raw).not.toContain(secret);
-    for (const id of [refused, gone, sacred, tagged, restricted, curated, retracted])
+    for (const id of [refused, gone, sacred, tagged, restricted, curated, retracted, ...aliased])
       expect(raw).not.toContain(id);
     const ids = (path: string) => read(path).map((row) => row['id']);
     expect(ids('workspace/evidence.json').sort()).toEqual([agreed, observed].sort());
     expect(ids('workspace/knowledge-assertion.json')).toContain(kept);
     expect(read('workspace/knowledge-entity.json')).toMatchObject([
-      { id: water, attributes: [{ attributeValue: 'Known openly' }] },
+      {
+        id: water,
+        attributes: [{ attributeValue: 'Known openly' }],
+        aliases: [{ aliasText: 'Wai', sourceEvidenceId: agreed }],
+      },
     ]);
     expect(read('workspace/report.json')).toMatchObject([
       { id: open, sources: [{ sourceId: agreed }] },
     ]);
     const { withheld } = read<{ withheld: Record<string, Json> }>('manifest.json');
     expect(withheld[workspace]).toMatchObject({
-      Evidence: 5,
+      Evidence: 9,
       SessionSummary: 1,
-      Report: 1,
-      KnowledgeEntity: 3,
-      KnowledgeAssertion: 3,
+      Report: 5,
+      KnowledgeEntity: 7,
+      KnowledgeAssertion: 7,
     });
   });
 
@@ -545,6 +583,104 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       expect(text).not.toContain(actor.id);
     }
     expect(events).toHaveLength(2);
+  });
+
+  it.each([
+    ['unlinked', null],
+    ['reassigned', replacement],
+  ])('names no account a participant had once they are %s', async (_what, next) => {
+    const id = await participant({
+      agreed: true,
+      identityMode: 'pseudonymous',
+      displayName: 'Pseudonym',
+      ...(next === null ? {} : { linkedUserId: next.id }),
+    });
+    const staff = await actorOf(admin);
+    const theirs = [await actorOf(former), ...(next === null ? [] : [await actorOf(next)])];
+    const said = await evidence(id, 'Said under a pseudonym');
+    const assignmentId = randomUUID();
+    await db.reviewAssignment.create({
+      data: {
+        ...scope,
+        id: assignmentId,
+        sessionId,
+        evidenceId: said,
+        reviewerUserId: admin.id,
+        assignedById: staff.id,
+        status: 'in_progress',
+        assignedAt: now,
+      },
+    });
+    const about: string[] = [id, said];
+    const did = (
+      type: 'session_participant' | 'evidence' | 'clarification',
+      subjectId: string,
+      action: AuditAction,
+      actor: typeof staff,
+      metadata: Record<string, string> = {},
+    ) =>
+      db.$transaction((tx) =>
+        appendAuditEvent(tx, type, subjectId, { action, actor, metadata }, now),
+      );
+    await did('session_participant', id, 'session_participant.linked_user_changed', staff, {
+      from: former.id,
+      to: next?.id ?? '',
+    });
+    for (const actor of theirs) {
+      await did('session_participant', id, 'session_participant.added', actor);
+      await did('evidence', said, 'evidence.captured', actor);
+      const answered = randomUUID();
+      await db.clarification.create({
+        data: {
+          ...scope,
+          id: answered,
+          sessionId,
+          evidenceId: said,
+          reviewAssignmentId: assignmentId,
+          question: 'What did you mean?',
+          requestedById: staff.id,
+          requestedAt: now,
+          response: 'This.',
+          respondedById: actor.id,
+          respondedAt: now,
+          status: 'answered',
+        },
+      });
+      await did('clarification', answered, 'clarification.responded', actor);
+      about.push(answered);
+    }
+
+    const one = await exportWorkspace();
+    const all = await exportOrganisation();
+    for (const { read, raw, folder } of [
+      { ...one, folder: 'workspace' },
+      { ...all, folder: `workspaces/${workspace}` },
+    ]) {
+      expect(raw).toContain(said);
+      for (const { id: actorId } of theirs) expect(raw).not.toContain(actorId);
+      for (const account of [former, replacement]) {
+        expect(raw).not.toContain(account.id);
+        expect(raw).not.toContain(account.displayName);
+      }
+      const events = read(`${folder}/history.json`).filter((row) =>
+        about.includes(row['subjectId'] as string),
+      );
+      expect(events).toHaveLength(1 + theirs.length * 3);
+      // Changing the link was a colleague's work, and they answer for it by name.
+      for (const event of events) {
+        expect(event).toMatchObject({ redacted: true });
+        expect(event).not.toHaveProperty('id');
+      }
+      expect(
+        events.find((event) => event['action'] === 'session_participant.linked_user_changed'),
+      ).toMatchObject({ actor: { id: staff.id, displayName: admin.displayName }, metadata: {} });
+      expect(read(`${folder}/people.json`)).toContainEqual(
+        expect.objectContaining({ id: staff.id, displayName: admin.displayName }),
+      );
+      expect(read(`${folder}/clarification.json`)).toContainEqual(
+        expect.objectContaining({ requestedById: staff.id, respondedById: null }),
+      );
+    }
   });
 
   it('neither names nor identifies an actor from before accounts were identified', async () => {

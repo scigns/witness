@@ -63,6 +63,7 @@ import { visibleDetail } from '../infrastructure/audit-detail.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
 import type { Principal } from '../authz/authorization.port.js';
+import { accountsEverLinked, identityIsProtected } from './linked-accounts.js';
 
 const RESTRICTED_DISPLAY_NAME = 'Restricted participant';
 
@@ -134,12 +135,12 @@ export class ParticipantsService {
 
     // Someone who joined by themselves is the actor of their own first event, so
     // naming the actor would name them.
-    const identityHidden =
-      !includeRestricted &&
-      (row.identityVisibility === 'facilitators_only' || row.identityMode !== 'named');
+    const identityHidden = !includeRestricted && identityIsProtected(row);
+    const accounts = identityHidden
+      ? await accountsEverLinked(this.prisma, [row])
+      : new Set<string>();
     const isThemselves = (subject: string | null) =>
-      (row.linkedUserId !== null && subject === `user:${row.linkedUserId}`) ||
-      /^(?:session_join|participant_capture):/u.test(subject ?? '');
+      accounts.has(subject ?? '') || /^(?:session_join|participant_capture):/u.test(subject ?? '');
 
     return events.map((event) => ({
       id: event.id,

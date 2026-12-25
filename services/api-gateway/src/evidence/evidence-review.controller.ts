@@ -174,9 +174,15 @@ export class EvidenceReviewController {
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
     @Param('sessionId', ParseUUIDPipe) sessionId: string,
     @Param('evidenceId', ParseUUIDPipe) evidenceId: string,
+    @Req() request: RequestWithPrincipal,
   ): Promise<{ clarifications: ClarificationView[] }> {
     return {
-      clarifications: await this.review.listClarifications(workspaceId, sessionId, evidenceId),
+      clarifications: await this.review.listClarifications(
+        workspaceId,
+        sessionId,
+        evidenceId,
+        request.principal!,
+      ),
     };
   }
 

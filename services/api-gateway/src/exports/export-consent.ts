@@ -164,6 +164,7 @@ function withheldKnowledge(
   }
   if (ids.size === 0) return ids;
 
+  const entities = rows('KnowledgeEntity');
   const sources = [
     ...rows('KnowledgeCandidateAssertion').map((row) => ({ id: row.id, from: row })),
     ...rows('KnowledgeAssertion').map((row) => ({
@@ -175,6 +176,12 @@ function withheldKnowledge(
   for (const { id, from } of sources) {
     if (!ids.has(id)) continue;
     for (const evidenceId of from['sourceEvidenceIds'] as string[]) ids.add(evidenceId);
+  }
+  // An alias is what someone called it, in the words of the evidence it came from.
+  for (const entity of entities.filter(({ id }) => ids.has(id))) {
+    for (const { sourceEvidenceId } of (entity['aliases'] ?? []) as Row[]) {
+      if (typeof sourceEvidenceId === 'string') ids.add(sourceEvidenceId);
+    }
   }
   return ids;
 }

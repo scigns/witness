@@ -42,7 +42,7 @@ left out, and so is any report that lists it as a source. The same goes for
 evidence that was itself withdrawn, and for evidence that came from a
 participant but no longer records which one. Knowledge that a community
 restricted, or that is marked restricted, is left out with the evidence it was
-drawn from.
+drawn from, or that one of its other names came from.
 
 It is not permission to quote, report or publish anything. Those need their
 own consent, which can change after this copy was made.
@@ -158,16 +158,21 @@ export class ExportsService {
       content.withheld.ids,
     );
 
-    const people: unknown[] = [];
-    const hidden = new Set<string>();
+    const actors = new Map<string, ExportedActorRow>();
     for (const some of batches(actorIds)) {
       for (const actor of await tx.actor.findMany({ where: { id: { in: some } } })) {
-        const { shown, known } = exportedActor(actor, name);
-        if (known) people.push(shown);
-        else hidden.add(actor.id);
+        actors.set(actor.id, actor);
       }
     }
-    hideActors(content.sections, hidden);
+    // Listed only if some item still says what they did: an entry with nothing
+    // beside it would point to what was hidden.
+    const shownActors = hideActors(content.sections, (id, type) => {
+      const actor = actors.get(id);
+      return actor === undefined || !exportedActor(actor, name, type).known;
+    });
+    const people = [...actors.values()]
+      .filter(({ id }) => shownActors.has(id))
+      .map((actor) => exportedActor(actor, name).shown);
     return { organisationId: scope.organisationId, content, history, people };
   }
 
