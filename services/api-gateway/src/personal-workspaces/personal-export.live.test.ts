@@ -924,7 +924,18 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
             createdById: me.id,
           },
         });
-        return { evidenceId, assertionId, entityId };
+        // Tied to the entity by nothing but the name that came from it.
+        const namedIn = await evidence(sessionId, from, { content: text });
+        await db.entityAlias.create({
+          data: {
+            id: randomUUID(),
+            entityId,
+            aliasText: text,
+            sourceEvidenceId: namedIn,
+            contributedById: me.id,
+          },
+        });
+        return { evidenceId, assertionId, entityId, namedIn };
       };
       const open = await knowledge('Known openly', false);
       const closed = await knowledge(kind === 'community restriction' ? secret : 'Label', true);
@@ -939,7 +950,12 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
       expect(raw).not.toContain(secret);
       expect(raw).not.toContain(closed.evidenceId);
       expect(raw).not.toContain(closed.assertionId);
-      expect(read('workspace/evidence.json').map((row) => row['id'])).toContain(open.evidenceId);
+      // A community withholds the entity itself. The other two withhold one statement about it.
+      if (kind === 'community restriction') expect(raw).not.toContain(closed.namedIn);
+      else expect(raw).toContain(closed.namedIn);
+      expect(read('workspace/evidence.json').map((row) => row['id'])).toEqual(
+        expect.arrayContaining([open.evidenceId, open.namedIn]),
+      );
       expect(read('workspace/knowledge-assertion.json').map((row) => row['id'])).toContain(
         open.assertionId,
       );

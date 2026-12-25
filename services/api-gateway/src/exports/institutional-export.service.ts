@@ -17,6 +17,7 @@ import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { accountsEverLinked } from '../participants/linked-accounts.js';
 import {
   COLLECT_TIMEOUT_MS,
   ExportsService,
@@ -347,10 +348,10 @@ const ABOUT_PARTICIPANTS: ReadonlySet<string | undefined> = new Set<AuditSubject
 
 async function nameColleagues(tx: ExportTransaction, workspaceId: string): Promise<NamePerson> {
   const tookPart = await tx.sessionParticipant.findMany({
-    where: { workspaceId, linkedUserId: { not: null } },
-    select: { linkedUserId: true },
+    where: { workspaceId },
+    select: { id: true, linkedUserId: true },
   });
-  const subjects = new Set(tookPart.map(({ linkedUserId }) => `user:${linkedUserId}`));
+  const subjects = await accountsEverLinked(tx, tookPart);
   // Once a session is erased, nothing says whose accounts its participants had.
   return (actor, subjectType, erased = false) =>
     ABOUT_PARTICIPANTS.has(subjectType) && (erased || subjects.has(actor.subject ?? ''))

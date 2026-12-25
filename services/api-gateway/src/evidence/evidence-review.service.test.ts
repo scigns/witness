@@ -236,12 +236,19 @@ function fakePrisma(sessionStatus = 'open') {
         );
         return matching.at(-1) ?? null;
       },
-      findMany: async ({ where }: { where: { subjectType: string; subjectId: string } }) =>
+      findMany: async ({
+        where,
+      }: {
+        where: { subjectType: string; subjectId: { in: string[] }; action: { in: string[] } };
+      }) =>
         auditEvents
           .filter(
-            (e) => e['subjectType'] === where.subjectType && e['subjectId'] === where.subjectId,
+            (e) =>
+              e['subjectType'] === where.subjectType &&
+              where.subjectId.in.includes(e['subjectId'] as string) &&
+              where.action.in.includes(e['action'] as string),
           )
-          .map((e) => ({ ...e })),
+          .map((e) => ({ ...e, actor: withActor(e, 'actorId') })),
       create: async ({ data }: { data: Record<string, unknown> }) => {
         auditEvents.push({ ...data });
         return { ...data };
@@ -268,7 +275,14 @@ function fakePrisma(sessionStatus = 'open') {
     },
   };
 
-  return { prisma: prisma as unknown as PrismaService, evidenceRows, assignments, clarifications };
+  return {
+    prisma: prisma as unknown as PrismaService,
+    participants,
+    evidenceRows,
+    assignments,
+    clarifications,
+    auditEvents,
+  };
 }
 
 function captureRequest(overrides: Partial<Record<string, unknown>> = {}) {
@@ -798,6 +812,62 @@ describe('EvidenceReviewService clarifications', () => {
     const detail = await evidenceService.get(WORKSPACE_1, SESSION_1, evidence.id, FACILITATOR);
     expect(detail.reviewStatus).toBe('under_review');
   });
+
+  it.each([
+    ['pseudonymous', 'pseudonymous', 'visible_to_all_participants', 'Participant'],
+    ['attributed', 'named', 'facilitators_only', 'Participant'],
+    ['attributed', 'named', 'visible_to_all_participants', REVIEWER_2.displayName],
+  ])(
+    'for %s evidence from a %s, %s participant, calls an answer from their previous account "%s"',
+    async (attributionMode, identityMode, identityVisibility, shown) => {
+      const { evidenceService, reviewService, participants, evidenceRows, auditEvents } =
+        services();
+      const evidence = await submittedEvidence(evidenceService);
+      const sourceParticipantId = '77777777-7777-4777-8777-777777777777';
+      participants.push({
+        id: sourceParticipantId,
+        workspaceId: WORKSPACE_1,
+        sessionId: SESSION_1,
+        linkedUserId: null,
+        identityMode,
+        identityVisibility,
+      });
+      Object.assign(evidenceRows[0]!, {
+        sourceParticipantId,
+        attributionMode,
+        identityVisibility: 'visible_to_all_participants',
+      });
+      auditEvents.push({
+        subjectType: 'session_participant',
+        subjectId: sourceParticipantId,
+        action: 'session_participant.linked_user_changed',
+        actorId: null,
+        metadata: { from: REVIEWER_USER_2, to: '' },
+      });
+      const at = [WORKSPACE_1, SESSION_1, evidence.id] as const;
+      await reviewService.assign(...at, { reviewerUserId: REVIEWER_USER_1 }, FACILITATOR);
+      await reviewService.reviewAction(
+        ...at,
+        { action: 'begin_review', expectedVersion: evidence.version },
+        REVIEWER_1,
+      );
+      const { id } = await reviewService.requestClarification(
+        ...at,
+        { question: 'What did you mean?' },
+        REVIEWER_1,
+      );
+      await reviewService.respondToClarification(...at, id, { response: 'This.' }, REVIEWER_2);
+
+      const [seen] = await reviewService.listClarifications(...at, FACILITATOR);
+      expect(seen!.respondedBy!.displayName).toBe(shown);
+      expect(seen!.requestedBy.displayName).toBe(REVIEWER_1.displayName);
+      const [managed] = await reviewService.listClarifications(...at, ADMIN);
+      expect(managed!.respondedBy!.displayName).toBe(REVIEWER_2.displayName);
+      if (shown === 'Participant') {
+        expect(JSON.stringify(seen)).not.toContain(managed!.respondedBy!.id);
+      }
+    },
+  );
 
   it('ATTACK — rejects closing an unanswered clarification', async () => {
     const { evidenceService, reviewService } = services();
