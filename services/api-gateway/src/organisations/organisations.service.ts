@@ -71,7 +71,10 @@ export class OrganisationsService {
     const memberOrganisationIds = await this.memberOrganisationIds(principal);
 
     const rows = await this.prisma.organisation.findMany({
-      where: memberOrganisationIds === null ? {} : { id: { in: memberOrganisationIds } },
+      where: {
+        personalOwnerId: null,
+        ...(memberOrganisationIds === null ? {} : { id: { in: memberOrganisationIds } }),
+      },
       orderBy: { createdAt: 'desc' },
       take: 200,
     });

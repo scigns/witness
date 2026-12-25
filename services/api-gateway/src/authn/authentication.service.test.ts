@@ -427,7 +427,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     organisationMemberships.push({
       userId: INVITED_USER,
       state: 'active',
-      organisation: { id: 'org-1', name: 'Org One', createdAt: new Date() },
+      organisation: { id: 'org-1', name: 'Org One', personalOwnerId: null, createdAt: new Date() },
     });
     workspaceMemberships.push({
       userId: INVITED_USER,
@@ -436,7 +436,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
         id: 'workspace-1',
         name: 'Workspace One',
         organisationId: 'org-1',
-        organisation: { name: 'Org One' },
+        organisation: { name: 'Org One', personalOwnerId: null },
         status: 'draft',
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -480,7 +480,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     organisationMemberships.push({
       userId: INVITED_USER,
       state: 'active',
-      organisation: { id: 'org-1', name: 'Org One', createdAt: new Date() },
+      organisation: { id: 'org-1', name: 'Org One', personalOwnerId: null, createdAt: new Date() },
     });
     roleAssignments.push({
       userId: INVITED_USER,
@@ -497,7 +497,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       id: 'workspace-1',
       name: 'Workspace One',
       organisationId: 'org-1',
-      organisation: { name: 'Org One' },
+      organisation: { name: 'Org One', personalOwnerId: null },
       description: null,
       status: 'draft',
       createdAt: new Date(),
@@ -521,7 +521,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     organisationMemberships.push({
       userId: INVITED_USER,
       state: 'active',
-      organisation: { id: 'org-1', name: 'Org One', createdAt: new Date() },
+      organisation: { id: 'org-1', name: 'Org One', personalOwnerId: null, createdAt: new Date() },
     });
     workspaceMemberships.push({
       userId: INVITED_USER,
@@ -530,7 +530,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
         id: 'workspace-1',
         name: 'Workspace One',
         organisationId: 'org-1',
-        organisation: { name: 'Org One' },
+        organisation: { name: 'Org One', personalOwnerId: null },
         status: 'draft',
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -563,7 +563,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     organisationMemberships.push({
       userId: INVITED_USER,
       state: 'suspended',
-      organisation: { id: 'org-1', name: 'Org One', createdAt: new Date() },
+      organisation: { id: 'org-1', name: 'Org One', personalOwnerId: null, createdAt: new Date() },
     });
     roleAssignments.push({
       userId: INVITED_USER,
@@ -575,7 +575,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       id: 'workspace-1',
       name: 'Workspace One',
       organisationId: 'org-1',
-      organisation: { name: 'Org One' },
+      organisation: { name: 'Org One', personalOwnerId: null },
       description: null,
       status: 'draft',
       createdAt: new Date(),
@@ -604,7 +604,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     organisationMemberships.push({
       userId: INVITED_USER,
       state: 'suspended',
-      organisation: { id: 'org-1', name: 'Org One', createdAt: new Date() },
+      organisation: { id: 'org-1', name: 'Org One', personalOwnerId: null, createdAt: new Date() },
     });
     workspaceMemberships.push({
       userId: INVITED_USER,
@@ -613,7 +613,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
         id: 'workspace-1',
         name: 'Workspace One',
         organisationId: 'org-1',
-        organisation: { name: 'Org One' },
+        organisation: { name: 'Org One', personalOwnerId: null },
         status: 'draft',
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -648,7 +648,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       id,
       name: id,
       organisationId: 'org-host',
-      organisation: { name: 'Host Organisation' },
+      organisation: { name: 'Host Organisation', personalOwnerId: null },
       description: null,
       status: 'active',
       createdAt: new Date(),
@@ -703,7 +703,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     organisationMemberships.push({
       userId: INVITED_USER,
       state: 'active',
-      organisation: { id: 'org-1', name: 'Org One', createdAt: new Date() },
+      organisation: { id: 'org-1', name: 'Org One', personalOwnerId: null, createdAt: new Date() },
     });
     roleAssignments.push({
       userId: INVITED_USER,
@@ -716,7 +716,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       id: 'workspace-other-org',
       name: 'Someone Else’s Workspace',
       organisationId: 'org-2',
-      organisation: { name: 'Org One' },
+      organisation: { name: 'Org One', personalOwnerId: null },
       description: null,
       status: 'draft',
       createdAt: new Date(),

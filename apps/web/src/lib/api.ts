@@ -776,6 +776,10 @@ export const api = {
       user,
     ),
 
+  /** Session only: the workspace can only be the signed-in person's own. */
+  createPersonalWorkspace: (): Promise<CurrentUserView> =>
+    request<CurrentUserView>('/api/v1/me/personal-workspace', null, { method: 'POST' }),
+
   takeOverOrganisationInvitation: (
     organisationId: string,
     userId: string,

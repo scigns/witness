@@ -2145,6 +2145,8 @@ export interface CurrentUserOrganisationView extends OrganisationSummary {
  */
 export interface CurrentUserWorkspaceView extends WorkspaceSummary {
   role: WitnessRole | null;
+  /** This person's own private workspace, which belongs to no institution (ADR-0036). */
+  personal: boolean;
   /** The host organisation's name, present even when the person is not a member of it. */
   organisationName: string;
   /** How this person is represented here, when they joined as an external collaborator. */

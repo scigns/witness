@@ -13,9 +13,13 @@ const mock = vi.hoisted(() => ({
   pathname: '/activity',
   currentUser: null as unknown,
   refresh: vi.fn(async () => undefined),
+  push: vi.fn(),
 }));
 
-vi.mock('next/navigation', () => ({ usePathname: () => mock.pathname }));
+vi.mock('next/navigation', () => ({
+  usePathname: () => mock.pathname,
+  useRouter: () => ({ push: mock.push }),
+}));
 vi.mock('@/lib/auth', () => ({
   useAuth: () => ({
     status: 'authenticated',
@@ -50,6 +54,7 @@ function workspace(
     updatedAt: '2026-01-01T00:00:00.000Z',
     version: 1,
     role: 'contributor',
+    personal: false,
     affiliationType: null,
     affiliationLabel: null,
     accessExpiresAt: null,
@@ -172,6 +177,23 @@ describe('the switcher', () => {
     await userEvent.keyboard('{Escape}');
     expect(menu).not.toBeVisible();
     expect(trigger()).toHaveFocus();
+  });
+
+  it('offers a personal workspace once, and never shows it as an organisation', async () => {
+    signIn([workspace('a')]);
+    const { unmount } = render(tree());
+    await userEvent.click(screen.getByRole('button', { name: /switch workspace/iu }));
+    expect(screen.getByRole('button', { name: 'Create my personal workspace' })).toBeTruthy();
+    unmount();
+
+    signIn([
+      workspace('a'),
+      workspace('p', { name: 'Personal', personal: true, organisationId: 'own' }),
+    ]);
+    render(tree());
+    await userEvent.click(screen.getByRole('button', { name: /switch workspace/iu }));
+    expect(screen.queryByRole('button', { name: 'Create my personal workspace' })).toBeNull();
+    expect(screen.getByText('Yours alone')).toBeTruthy();
   });
 
   it('says who the person is here and when their access ends', () => {

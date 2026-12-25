@@ -172,10 +172,18 @@ export class SessionJoinService {
       await assertHasNotLeft(tx, session.organisationId, createdByUserId);
       // Closing a session revokes its links; hold it open until this one exists.
       await tx.$executeRaw`SELECT 1 FROM "co_design_session" WHERE "id" = ${sessionId}::uuid FOR SHARE`;
-      const { status } = await tx.coDesignSession.findUniqueOrThrow({
+      const { status, organisation } = await tx.coDesignSession.findUniqueOrThrow({
         where: { id: sessionId },
-        select: { status: true },
+        select: { status: true, organisation: { select: { personalOwnerId: true } } },
       });
+      if (organisation.personalOwnerId !== null) {
+        throw new ForbiddenException({
+          error: {
+            code: 'PERSONAL_WORKSPACE',
+            message: 'A personal workspace is yours alone, so its sessions cannot be shared.',
+          },
+        });
+      }
       if (isSessionOver(status as SessionStatus)) {
         throw new ConflictException({
           error: {

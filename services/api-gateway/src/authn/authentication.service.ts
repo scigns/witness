@@ -22,6 +22,7 @@ import {
   isInGoodStanding,
   mayTakeUpInvitation,
   isWorkspaceAccessRestricted,
+  PERSONAL_WORKSPACE_NAME,
   linkIdentity,
   normaliseEmail,
   recordSignIn,
@@ -538,7 +539,11 @@ export class AuthenticationService {
       }),
       this.prisma.workspaceMembership.findMany({
         where: { userId },
-        include: { workspace: { include: { organisation: { select: { name: true } } } } },
+        include: {
+          workspace: {
+            include: { organisation: { select: { name: true, personalOwnerId: true } } },
+          },
+        },
       }),
       // One role per (user, organisation) and one per (user, workspace) —
       // the `RoleAssignment` domain invariant guarantees at most one row
@@ -611,7 +616,8 @@ export class AuthenticationService {
         role: roleByWorkspace.get(m.workspace.id) ?? cascadedRoleFor(m.workspace.organisationId),
         // An external collaborator belongs to no organisation listed above,
         // so the host's name has to travel with the workspace itself.
-        organisationName: m.workspace.organisation.name,
+        personal: m.workspace.organisation.personalOwnerId === userId,
+        organisationName: hostName(m.workspace.organisation),
         affiliationType: m.affiliationType as CurrentUserWorkspaceView['affiliationType'],
         affiliationLabel: m.affiliationLabel,
         accessExpiresAt: m.expiresAt?.toISOString() ?? null,
@@ -641,7 +647,7 @@ export class AuthenticationService {
         ? []
         : await this.prisma.workspace.findMany({
             where: { organisationId: { in: cascadeOrganisationIds } },
-            include: { organisation: { select: { name: true } } },
+            include: { organisation: { select: { name: true, personalOwnerId: true } } },
           });
 
     const cascadedWorkspaces = cascadedWorkspaceRows
@@ -656,7 +662,8 @@ export class AuthenticationService {
         updatedAt: w.updatedAt.toISOString(),
         version: w.version,
         role: cascadedRoleFor(w.organisationId),
-        organisationName: w.organisation.name,
+        personal: w.organisation.personalOwnerId === userId,
+        organisationName: hostName(w.organisation),
         affiliationType: null,
         affiliationLabel: null,
         accessExpiresAt: null,
@@ -678,7 +685,11 @@ export class AuthenticationService {
         bio: user.bio,
         accountState: user.accountState as AccountState,
         organisations: organisationMemberships
-          .filter((m) => isInGoodStanding(m.state as MembershipState))
+          .filter(
+            (m) =>
+              isInGoodStanding(m.state as MembershipState) &&
+              m.organisation.personalOwnerId === null,
+          )
           .map((m) => ({
             id: m.organisation.id,
             name: m.organisation.name,
@@ -728,6 +739,11 @@ export class AuthenticationService {
 
     return this.getCurrentUser(userId);
   }
+}
+
+/** A personal container has no name of its own to show anyone (ADR-0036). */
+function hostName(organisation: { name: string; personalOwnerId: string | null }): string {
+  return organisation.personalOwnerId === null ? organisation.name : PERSONAL_WORKSPACE_NAME;
 }
 
 /** Discriminated so `CurrentUserController` can map each case to a distinct, honest response. */
