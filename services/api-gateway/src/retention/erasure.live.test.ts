@@ -24,6 +24,7 @@ import { KnowledgeEntitiesService } from '../knowledge/knowledge-entities.servic
 import { KnowledgeGraphQueryService } from '../knowledge/knowledge-graph-query.service.js';
 import type { StoragePort } from '../storage/storage.port.js';
 import { ErasureCleanupService } from './erasure-cleanup.service.js';
+import type { Tx } from './erasure-plan.js';
 import { ErasureService } from './erasure.service.js';
 import { RetentionService } from './retention.service.js';
 
@@ -935,6 +936,13 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
       db.knowledgeAssertion.findUniqueOrThrow({ where: { id: assertionId } });
     expect(await after(supported)).toMatchObject({ quarantinedAt: null, retractedAt: null });
     const refused = await after(unsupported);
+    // Decided on what is left, so neither is waiting any longer.
+    for (const row of [supported, unsupported]) {
+      const candidate = { where: { id: await candidateOf(row) } };
+      expect(await db.knowledgeCandidateAssertion.findUniqueOrThrow(candidate)).toMatchObject({
+        evidenceErasedAt: null,
+      });
+    }
     expect(refused.quarantinedAt).not.toBeNull();
     expect(refused.retractedAt).not.toBeNull();
     expect(await actionsOf(supported)).toEqual([
@@ -999,6 +1007,147 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     const [added, erased] = await Promise.allSettled([alias, erase]);
     // Either order is right. Both succeeding is not.
     expect([added.status, erased.status].sort()).toEqual(['fulfilled', 'rejected']);
+  });
+
+  /** Every way the deletion could stop being allowed while it is under way. */
+  const membership = () => ({ organisationId_userId: { organisationId, userId: user.id } });
+  const changes: [string, string, (tx: Tx) => Promise<unknown>, () => Promise<unknown>][] = [
+    [
+      'a longer retention period',
+      'ITEM_NOT_DUE',
+      (tx) => tx.workspace.update({ where: { id: workspaceId }, data: { retentionMonths: 1200 } }),
+      () => db.workspace.update({ where: { id: workspaceId }, data: { retentionMonths: 12 } }),
+    ],
+    [
+      'no retention period',
+      'ITEM_NOT_DUE',
+      (tx) => tx.workspace.update({ where: { id: workspaceId }, data: { retentionMonths: null } }),
+      () => db.workspace.update({ where: { id: workspaceId }, data: { retentionMonths: 12 } }),
+    ],
+    [
+      'a lesser role',
+      'FORBIDDEN',
+      (tx) => tx.roleAssignment.updateMany({ where: { organisationId }, data: { role: 'reader' } }),
+      () => db.roleAssignment.updateMany({ where: { organisationId }, data: { role: 'admin' } }),
+    ],
+    [
+      'no role',
+      'FORBIDDEN',
+      (tx) => tx.roleAssignment.deleteMany({ where: { organisationId } }),
+      () =>
+        db.roleAssignment.create({
+          data: {
+            id: randomUUID(),
+            scopeType: 'organisation',
+            organisationId,
+            userId: user.id,
+            role: 'admin',
+          },
+        }),
+    ],
+    [
+      'a suspended organisation membership',
+      'FORBIDDEN',
+      (tx) =>
+        tx.organisationMembership.update({ where: membership(), data: { state: 'suspended' } }),
+      () => db.organisationMembership.update({ where: membership(), data: { state: 'active' } }),
+    ],
+    [
+      'a suspended membership of the program, which there was none of before',
+      'FORBIDDEN',
+      (tx) =>
+        tx.workspaceMembership.create({
+          data: { id: randomUUID(), workspaceId, userId: user.id, state: 'suspended' },
+        }),
+      () => db.workspaceMembership.deleteMany({ where: { workspaceId } }),
+    ],
+    [
+      'a suspended account',
+      'FORBIDDEN',
+      (tx) => tx.user.update({ where: { id: user.id }, data: { accountState: 'suspended' } }),
+      () => db.user.update({ where: { id: user.id }, data: { accountState: 'active' } }),
+    ],
+  ];
+  const gate = () => {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { open, opened };
+  };
+  const isWaiting = async (work: Promise<unknown>) =>
+    Promise.race([
+      work.then(
+        () => false,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 300)),
+    ]);
+
+  it.each(changes)('waits for %s already under way, and is then refused', async (...change) => {
+    const [, code, make, undo] = change;
+    const id = await session();
+    const { plan } = await service.preview(workspaceId, 'co_design_session', id, principal);
+    const [made, finish] = [gate(), gate()];
+    const changing = db.$transaction(async (tx) => {
+      await make(tx);
+      made.open();
+      await finish.opened;
+    });
+    await made.opened;
+    const erase = service.erase(workspaceId, 'co_design_session', id, plan, principal);
+    const settled = Promise.allSettled([erase]);
+    try {
+      expect(await isWaiting(erase)).toBe(true);
+      finish.open();
+      await changing;
+      expect(await settled).toMatchObject([
+        { status: 'rejected', reason: { response: { error: { code } } } },
+      ]);
+      expect(await db.coDesignSession.count({ where: { id } })).toBe(1);
+    } finally {
+      finish.open();
+      await Promise.allSettled([changing, settled]);
+      await undo();
+    }
+  });
+
+  it.each(changes)('makes %s wait until a deletion already allowed is done', async (...change) => {
+    const [, , make, undo] = change;
+    const id = await session();
+    const { plan } = await service.preview(workspaceId, 'co_design_session', id, principal);
+    const [allowed, finish] = [gate(), gate()];
+    // Stops once the deletion has been allowed, and before anything is deleted.
+    const pausing = {
+      within: (tx: Tx) => ({
+        decide: async (...asked: Parameters<PolicyEnforcementService['decide']>) => {
+          const decision = await policy.within(tx).decide(...asked);
+          allowed.open();
+          await finish.opened;
+          return decision;
+        },
+      }),
+    } as unknown as PolicyEnforcementService;
+    const erase = new ErasureService(db, storage, pausing, cleanup).erase(
+      workspaceId,
+      'co_design_session',
+      id,
+      plan,
+      principal,
+    );
+    const settled = Promise.allSettled([erase]);
+    await Promise.race([allowed.opened, settled]);
+    const changing = db.$transaction((tx) => make(tx));
+    const changed = Promise.allSettled([changing]);
+    try {
+      expect(await isWaiting(changing)).toBe(true);
+      finish.open();
+      expect(await settled).toMatchObject([{ status: 'fulfilled' }]);
+      expect(await changed).toMatchObject([{ status: 'fulfilled' }]);
+      expect(await db.coDesignSession.count({ where: { id } })).toBe(0);
+    } finally {
+      finish.open();
+      await Promise.allSettled([settled, changed]);
+      await undo();
+    }
   });
 
   it('happens once, however many people confirm it', async () => {

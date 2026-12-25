@@ -101,6 +101,7 @@ export class ErasureService {
     const erasureId = randomUUID();
     await this.prisma.$transaction(
       async (tx) => {
+        await lockAuthority(tx, principal, workspaceId);
         await lockKnowledge(tx, workspaceId, 'alone');
         const plan = await planErasure(tx, workspaceId, type, id, principal.subject);
         if (plan.digest !== reviewed) {
@@ -207,6 +208,27 @@ export class ErasureService {
       error: { code: 'FORBIDDEN', message: 'You may no longer delete this. Nothing was deleted.' },
     });
   }
+}
+
+/**
+ * Holds the period and everything this person's authority rests on until the
+ * deletion ends. A change already under way is waited for, and then seen. A
+ * later one waits, and so comes after a deletion that was allowed when made.
+ */
+async function lockAuthority(tx: Tx, principal: Principal, workspaceId: string): Promise<void> {
+  const userId = principal.subject.replace(/^user:/u, '');
+  await tx.$queryRaw`SELECT 1 FROM "workspace" WHERE "id" = ${workspaceId}::uuid FOR SHARE`;
+  await tx.$queryRaw`
+    SELECT 1 FROM "organisation_membership"
+    WHERE "user_id" = ${userId}::uuid ORDER BY "id" FOR SHARE`;
+  await tx.$queryRaw`
+    SELECT 1 FROM "workspace_membership"
+    WHERE "user_id" = ${userId}::uuid ORDER BY "id" FOR SHARE`;
+  await tx.$queryRaw`
+    SELECT 1 FROM "role_assignment"
+    WHERE "user_id" = ${userId}::uuid ORDER BY "id" FOR SHARE`;
+  // Not only shared: that would let a new membership or role be added for them.
+  await tx.$queryRaw`SELECT 1 FROM "witness_user" WHERE "id" = ${userId}::uuid FOR UPDATE`;
 }
 
 function countsOf({ rows }: ErasurePlan): Record<string, number> {

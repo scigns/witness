@@ -469,6 +469,25 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       where: { id: curated },
       data: { perspectiveTags: ['community_restricted'] },
     });
+    // The same, and only ever proposed. One that a reviewer has decided since is kept.
+    const proposed = async (text: string, evidenceErasedAt: Date | null) => {
+      const id = randomUUID();
+      await db.knowledgeCandidateAssertion.create({
+        data: {
+          ...scope,
+          id,
+          assertionType: 'attribute',
+          payload: { text, entityId: water },
+          sourceEvidenceIds: [agreed],
+          extractionMethod: 'human',
+          proposedById: actor.id,
+          evidenceErasedAt,
+        },
+      });
+      return id;
+    };
+    const waiting = await proposed(secret, now);
+    const decided = await proposed('Still only proposed', null);
     // Lost some of its evidence to a deletion. What is left is not withheld with it.
     const quarantined = await assertion(agreed, water, secret);
     await db.knowledgeAssertion.update({
@@ -487,11 +506,22 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     const { read, raw } = await exportWorkspace();
 
     expect(raw).not.toContain(secret);
-    for (const id of [refused, gone, sacred, tagged, restricted, curated, quarantined, retracted])
+    for (const id of [
+      refused,
+      gone,
+      sacred,
+      tagged,
+      restricted,
+      curated,
+      quarantined,
+      retracted,
+      waiting,
+    ])
       expect(raw).not.toContain(id);
     const ids = (path: string) => read(path).map((row) => row['id']);
     expect(ids('workspace/evidence.json').sort()).toEqual([agreed, observed].sort());
     expect(ids('workspace/knowledge-assertion.json')).toContain(kept);
+    expect(ids('workspace/knowledge-candidate-assertion.json')).toContain(decided);
     expect(read('workspace/knowledge-entity.json')).toMatchObject([
       { id: water, attributes: [{ attributeValue: 'Known openly' }] },
     ]);

@@ -946,6 +946,32 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
     },
   );
 
+  it('leaves out a proposal that lost evidence to a deletion until someone has decided on it', async () => {
+    const [waiting, decided] = [`waiting-${randomUUID()}`, `decided-${randomUUID()}`];
+    const sessionId = await session();
+    const from = await evidence(sessionId, await participant(sessionId, everyUse));
+    for (const text of [waiting, decided]) {
+      await db.knowledgeCandidateAssertion.create({
+        data: {
+          ...(await personal(owner.id)),
+          id: randomUUID(),
+          assertionType: 'claim',
+          payload: { text },
+          sourceEvidenceIds: [from],
+          extractionMethod: 'human',
+          proposedById: (await actorOf(owner)).id,
+          evidenceErasedAt: text === waiting ? new Date() : null,
+        },
+      });
+    }
+
+    const { read, raw } = await download(owner);
+
+    expect(raw).not.toContain(waiting);
+    expect(JSON.stringify(read('workspace/knowledge-candidate-assertion.json'))).toContain(decided);
+    expect(raw).toContain(from);
+  });
+
   it('exports history only for items of the workspace, and says which hashes can be checked', async () => {
     const mine = await personal(owner.id);
     const me = await actorOf(owner);

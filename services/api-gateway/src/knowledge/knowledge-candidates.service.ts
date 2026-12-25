@@ -418,7 +418,12 @@ export class KnowledgeCandidatesService {
               : returnCandidateForCommunityValidation(domainCandidate, reviewer, request.rationale);
         const updated = await tx.knowledgeCandidateAssertion.update({
           where: { id: candidateId },
-          data: { status: transitioned.status, version: transitioned.version },
+          data: {
+            status: transitioned.status,
+            version: transitioned.version,
+            // Asking a question or a community is not yet a decision.
+            ...(request.decision === 'rejected' ? { evidenceErasedAt: null } : {}),
+          },
           include: { proposedBy: true },
         });
         await appendAuditEvent(tx, 'candidate_assertion', candidateId, event, now);
@@ -616,7 +621,7 @@ export class KnowledgeCandidatesService {
 
       const finalCandidate = await tx.knowledgeCandidateAssertion.update({
         where: { id: candidateId },
-        data: { status: 'confirmed', version: candidateRow.version + 1 },
+        data: { status: 'confirmed', evidenceErasedAt: null, version: candidateRow.version + 1 },
         include: { proposedBy: true },
       });
 
@@ -664,7 +669,7 @@ export class KnowledgeCandidatesService {
     );
     const confirmed = await tx.knowledgeCandidateAssertion.update({
       where: { id: candidate.id },
-      data: { status: 'confirmed', version: candidate.version + 1 },
+      data: { status: 'confirmed', evidenceErasedAt: null, version: candidate.version + 1 },
       include: { proposedBy: true },
     });
     await appendOutboxEvent(tx, {
