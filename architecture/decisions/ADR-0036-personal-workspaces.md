@@ -49,6 +49,13 @@ membership cannot affect one.
 
 Anything that enumerates organisations must leave personal ones out.
 
+### Taking a copy out
+
+The owner can download their account, memberships, profiles and everything in the workspace, with
+provenance and audit history, as one ZIP archive. It holds no institutional content, and withholds
+what participants were promised. It is not yet complete: see the outstanding requirements. The
+archive is streamed to its owner, not stored by Witness, and not encrypted.
+
 ### What the isolation covers
 
 - **Through Witness:** no other account can open a personal workspace. That includes an employer, a
@@ -71,7 +78,8 @@ The founder requires these. They are not built, so no test covers them, and pass
 say nothing about them:
 
 - **Record retention:** how long personal content is kept, and how it is deleted.
-- **Personal data export:** the owner taking out everything in the workspace in a usable form.
+- **History of deleted items:** audit events do not record their workspace, so an export cannot find
+  those of an item that is gone. Part of the retention work.
 - **Ownership continuity:** what happens to the workspace when its owner loses their sign-in, or
   their account is suspended or closed.
 

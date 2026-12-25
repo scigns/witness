@@ -1,0 +1,58 @@
+import { Prisma } from '@prisma/client';
+import { describe, expect, it } from 'vitest';
+
+import { NESTED, WORKSPACE_SECTIONS } from './workspace-content.js';
+
+/** Everything an export of a workspace leaves out, and why. */
+const LEFT_OUT: Record<string, string> = {
+  Actor: 'named beside the items they acted on',
+  AuditEvent: 'exported as the history, by the ids of the items',
+  EventLogEntry: 'internal copy of the same changes, for rebuilding the graph',
+  Outbox: 'internal delivery state',
+  KnowledgeGraphProjectionCheckpoint: 'internal delivery state',
+  RelationshipTypeDefinition: 'fixed vocabulary, the same everywhere',
+  ParticipantCaptureToken: 'credential',
+  SessionJoinLink: 'credential',
+  SessionJoinAttempt: 'sign-in security data about other people',
+  AuthSession: 'credential',
+  AuthLoginAttempt: 'credential',
+  StorageReservation: 'internal accounting',
+  // Who may enter, not what is inside.
+  User: 'an account',
+  IdentityLink: 'an account',
+  Organisation: 'its container',
+  OrganisationMembership: 'membership',
+  WorkspaceMembership: 'membership',
+  WorkspaceProfile: 'membership',
+  RoleAssignment: 'membership',
+  WorkspaceInvitation: 'membership',
+  InvitationNotification: 'membership',
+  // The platform's commercial records about an organisation.
+  Tenant: 'commercial',
+  Plan: 'commercial',
+  PlanPrice: 'commercial',
+  EntitlementDefinition: 'commercial',
+  PlanEntitlement: 'commercial',
+  ResourceProfile: 'commercial',
+  BillingAccount: 'commercial',
+  Invoice: 'commercial',
+  InvoiceRemittanceSnapshot: 'commercial',
+  InvoiceLineItem: 'commercial',
+  InvoiceNumberCounter: 'commercial',
+  PurchaseOrder: 'commercial',
+  PaymentMethod: 'commercial',
+  Payment: 'commercial',
+  Receipt: 'commercial',
+  ReceiptNumberCounter: 'commercial',
+  Agreement: 'commercial',
+  CommercialChangeRequest: 'commercial',
+  Subscription: 'commercial',
+  SubscriptionEntitlementOverride: 'commercial',
+};
+
+describe('workspace export', () => {
+  it('decides about every model there is, so a new one cannot be forgotten', () => {
+    const decided = [...Object.keys(WORKSPACE_SECTIONS), ...NESTED, ...Object.keys(LEFT_OUT)];
+    expect(decided.sort()).toEqual(Object.values(Prisma.ModelName).sort());
+  });
+});

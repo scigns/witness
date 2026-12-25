@@ -2742,6 +2742,9 @@ export const authApi = {
     return (await response.json()) as CurrentUserView;
   },
 
+  /** The signed-in person's copy of their own data, as a ZIP archive. */
+  exportPersonalData: (): Promise<Blob> => requestBlob('/api/v1/me/export', null),
+
   /** A person editing their own profile — same no-guard reasoning as `me`. */
   updateProfile: async (body: UpdateOwnProfileRequest): Promise<CurrentUserView> => {
     let response: Response;

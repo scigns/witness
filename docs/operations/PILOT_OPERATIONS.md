@@ -285,9 +285,9 @@ such.** It also holds the personal workspaces of the people in that deployment, 
 and not to the institution
 ([ADR-0036](../../architecture/decisions/ADR-0036-personal-workspaces.md)).
 
-Exports limited to what the person asking may read, for one's own personal data and for a workspace
-or institution, are not built yet. Until they are, Witness has no way to produce an institution's
-export.
+Each person can download their own data from My profile. That copy contains no institution's content.
+An export of a workspace or an institution, limited to what the person asking may read, is not built
+yet. Until it is, Witness has no way to produce an institution's export.
 
 Backups remain for recovery, by the operator of the deployment. On 2026-08-13 a pilot dump was
 restored into an isolated instance sharing nothing with its source, and that instance returned the

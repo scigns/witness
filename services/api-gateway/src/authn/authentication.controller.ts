@@ -43,7 +43,9 @@ import {
 } from './authentication.service.js';
 import { DevelopmentIdentityProviderAdapter } from './development-identity-provider.adapter.js';
 import { IdentityProviderPort } from './identity-provider.port.js';
+import { PersonalExportService } from '../personal-workspaces/personal-export.service.js';
 import { PersonalWorkspacesService } from '../personal-workspaces/personal-workspaces.service.js';
+import { downloadDisposition } from '../storage/upload-metadata.js';
 import { SessionService } from './session.service.js';
 import { BROWSER_SESSION_COOKIE, sessionToken } from './browser-session.js';
 
@@ -215,6 +217,7 @@ export class CurrentUserController {
     private readonly authentication: AuthenticationService,
     private readonly sessions: SessionService,
     private readonly personalWorkspaces: PersonalWorkspacesService,
+    private readonly personalExport: PersonalExportService,
   ) {}
 
   @Get()
@@ -255,6 +258,23 @@ export class CurrentUserController {
     const owner = toCurrentUserView(await this.authentication.getCurrentUser(userId));
     await this.personalWorkspaces.ensure(owner);
     return toCurrentUserView(await this.authentication.getCurrentUser(userId));
+  }
+
+  /** The signed-in person's copy of their own data. It has no input: it can only ever be theirs. */
+  @Get('export')
+  async exportPersonalData(@Req() request: Request, @Res() response: Response): Promise<void> {
+    const userId = await this.requireSessionUserId(request);
+    const owner = toCurrentUserView(await this.authentication.getCurrentUser(userId));
+    await this.personalExport.write(owner, () =>
+      response.set({
+        'Content-Type': 'application/zip',
+        'Content-Disposition': downloadDisposition(
+          `witness-my-data-${new Date().toISOString().slice(0, 10)}.zip`,
+        ),
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      }),
+    );
   }
 
   private async requireSessionUserId(request: Request): Promise<string> {

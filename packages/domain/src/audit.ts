@@ -83,6 +83,7 @@ export const AUDIT_ACTIONS = [
   'platform_role.recovered',
   'user.activated',
   'user.profile_updated',
+  'user.data_exported',
   'identity_link.created',
   'identity_link.removed',
   'authentication.denied',
