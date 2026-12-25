@@ -30,6 +30,12 @@ own subsection, regardless of size — those changes carry obligations for opera
 
 ### Security and migration
 
+- **Item histories identified participants.** Anyone who could read a piece of evidence could learn
+  from its history which participant gave it, even when it was anonymous. A participant's history
+  named the account behind a pseudonym or a restricted identity, and the reason they withdrew. All
+  of this is now left out for readers, and the source of evidence for everyone. A named participant
+  kept to facilitators no longer shows their account to readers either. The stored audit history,
+  and its hashes, are unchanged.
 - **Records were readable across organisations.** `/api/v1/records` accepted any signed-in user with
   a role anywhere. It is replaced by `/api/v1/workspaces/:workspaceId/records`, filtered and
   authorised by workspace (ADR-0035).

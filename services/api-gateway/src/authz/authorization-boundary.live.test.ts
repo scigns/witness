@@ -26,8 +26,11 @@ import type {
   WorkspaceProfileView,
 } from '@witness/contracts';
 
+import { toActorId } from '@witness/domain';
+
 import { AuthenticationService } from '../authn/authentication.service.js';
 import { SessionService } from '../authn/session.service.js';
+import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 
 async function connect(): Promise<PrismaService | null> {
@@ -535,6 +538,141 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     expect(await status(owner, 'GET', `/workspaces/${workspaceA1}/records/${recordId}`)).toBe(403);
     expect(await visibleWorkspaces(owner)).toEqual({ me: [personal], list: [personal] });
   }, 60_000);
+
+  it.each([
+    ['named', 'visible_to_all_participants', true],
+    ['named', 'facilitators_only', false],
+    ['pseudonymous', 'visible_to_all_participants', false],
+    ['pseudonymous', 'facilitators_only', false],
+    ['anonymous', 'visible_to_all_participants', false],
+    ['anonymous', 'facilitators_only', false],
+  ])(
+    'a %s participant, %s: a reader learns their account (%s) from neither item nor history',
+    async (identityMode, identityVisibility, mayKnow) => {
+      const reader = await user('history-reader');
+      await organisationRole(reader, orgA, 'reader');
+      const [sessionId, participantId, evidenceId] = [randomUUID(), randomUUID(), randomUUID()];
+      const scope = { organisationId: orgA, workspaceId: workspaceA1 };
+      const account = `account-${randomUUID()}`;
+      // The database refuses an account for an anonymous participant.
+      const linkedUserId = identityMode === 'anonymous' ? null : outsider;
+      await db.coDesignSession.create({
+        data: {
+          ...scope,
+          id: sessionId,
+          title: 'Listening session',
+          purpose: 'Listening',
+          sessionType: 'interview',
+          deliveryMode: 'in_person',
+          status: 'open',
+          participantVisibility: 'visible',
+          primaryFacilitatorId: orgAdmin,
+        },
+      });
+      await db.sessionParticipant.create({
+        data: {
+          ...scope,
+          id: participantId,
+          sessionId,
+          linkedUserId,
+          displayName: 'Shown name',
+          participantType: 'community_member',
+          participationMode: 'in_person',
+          identityMode,
+          identityVisibility,
+          invitationStatus: 'accepted',
+          attendanceStatus: 'present',
+        },
+      });
+      await db.evidence.create({
+        data: {
+          ...scope,
+          id: evidenceId,
+          sessionId,
+          evidenceType: 'statement',
+          title: 'Said in confidence',
+          content: 'What was said',
+          capturedAt: new Date(),
+          sourceParticipantId: participantId,
+          attributionMode: 'anonymous',
+          identityVisibility: 'visible',
+        },
+      });
+      const self = await db.actor.upsert({
+        where: { subject: `user:${outsider}` },
+        create: {
+          id: randomUUID(),
+          subject: `user:${outsider}`,
+          kind: 'human',
+          displayName: account,
+        },
+        update: { displayName: account },
+      });
+      const actor = { id: toActorId(self.id), kind: 'human', displayName: account } as const;
+      const stored = await db.$transaction(async (tx) => {
+        const at = new Date();
+        const metadata = { sourceParticipantId: participantId };
+        await appendAuditEvent(
+          tx,
+          'evidence',
+          evidenceId,
+          { action: 'evidence.captured', actor, metadata },
+          at,
+        );
+        if (linkedUserId !== null) {
+          await appendAuditEvent(
+            tx,
+            'session_participant',
+            participantId,
+            {
+              action: 'session_participant.linked_user_changed',
+              actor,
+              metadata: { from: '', to: linkedUserId },
+            },
+            at,
+          );
+        }
+        return tx.auditEvent.findMany({
+          where: { subjectId: { in: [evidenceId, participantId] } },
+          orderBy: { sequence: 'asc' },
+        });
+      });
+
+      const session = `/workspaces/${workspaceA1}/sessions/${sessionId}`;
+      const read = async (who: string, path: string) => {
+        const { status: code, body } = await call(who, 'GET', `${session}${path}`);
+        expect(code).toBe(200);
+        return JSON.stringify(body);
+      };
+      const evidence = `/evidence/${evidenceId}`;
+      const participant = `/participants/${participantId}`;
+
+      // Not even a facilitator learns from it who gave anonymous evidence.
+      for (const who of [reader, orgAdmin]) {
+        for (const path of [evidence, `${evidence}/history`]) {
+          expect(await read(who, path)).not.toContain(participantId);
+        }
+      }
+      expect((await read(reader, participant)).includes(outsider)).toBe(mayKnow);
+      const history = await read(reader, `${participant}/history`);
+      expect(history).not.toContain(outsider);
+      if (!mayKnow) {
+        expect(history).not.toContain(account);
+        expect(history).not.toContain(self.id);
+      }
+      // Those who manage participants still see which account it is.
+      if (linkedUserId !== null) {
+        expect(await read(orgAdmin, `${participant}/history`)).toContain(outsider);
+      }
+      // What is stored, and what its hash covers, is untouched.
+      expect(
+        await db.auditEvent.findMany({
+          where: { subjectId: { in: [evidenceId, participantId] } },
+          orderBy: { sequence: 'asc' },
+        }),
+      ).toEqual(stored);
+    },
+  );
 
   it('a record is 404 through any workspace but its own, even one the caller may use', async () => {
     const created = await call(both, 'POST', `/workspaces/${workspaceA1}/records`, RECORD);

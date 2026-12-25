@@ -93,8 +93,16 @@ export class ParticipantsController {
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
     @Param('sessionId', ParseUUIDPipe) sessionId: string,
     @Param('participantId', ParseUUIDPipe) participantId: string,
+    @Req() request: RequestWithPrincipal,
   ): Promise<{ events: SessionLifecycleEventView[] }> {
-    return { events: await this.participants.history(workspaceId, sessionId, participantId) };
+    return {
+      events: await this.participants.history(
+        workspaceId,
+        sessionId,
+        participantId,
+        request.principal!,
+      ),
+    };
   }
 
   @Post()

@@ -311,21 +311,28 @@ describe('ParticipantsService privacy-safe list projection', () => {
     expect(detail).not.toHaveProperty('linkedUserId');
   });
 
-  it('a named participant exposes linkedUserId even to a caller without restricted access', async () => {
-    const { prisma } = fakePrisma('draft');
-    const privileged = new ParticipantsService(prisma, fakePolicyEnforcement(true));
-    const created = await privileged.add(
-      WORKSPACE_1,
-      SESSION_1,
-      addRequest({ linkedUserId: USER_1 }),
-      FACILITATOR,
-    );
+  it.each([
+    ['visible_to_all_participants', true],
+    ['facilitators_only', false],
+  ] as const)(
+    'without restricted access, a named participant who is %s shows linkedUserId: %s',
+    async (identityVisibility, shown) => {
+      const { prisma } = fakePrisma('draft');
+      const privileged = new ParticipantsService(prisma, fakePolicyEnforcement(true));
+      const created = await privileged.add(
+        WORKSPACE_1,
+        SESSION_1,
+        addRequest({ linkedUserId: USER_1, identityVisibility }),
+        FACILITATOR,
+      );
 
-    const unprivileged = new ParticipantsService(prisma, fakePolicyEnforcement(false));
-    const detail = await unprivileged.get(WORKSPACE_1, SESSION_1, created.id, FACILITATOR);
+      const unprivileged = new ParticipantsService(prisma, fakePolicyEnforcement(false));
+      const detail = await unprivileged.get(WORKSPACE_1, SESSION_1, created.id, FACILITATOR);
 
-    expect(detail.linkedUserId).toBe(USER_1);
-  });
+      expect('linkedUserId' in detail).toBe(shown);
+      if (shown) expect(detail.linkedUserId).toBe(USER_1);
+    },
+  );
 
   it('export is redacted even for a caller who could otherwise see restricted fields', async () => {
     const { prisma } = fakePrisma('draft');
@@ -581,7 +588,7 @@ describe('ParticipantsService.history', () => {
       FACILITATOR,
     );
 
-    const history = await service.history(WORKSPACE_1, SESSION_1, created.id);
+    const history = await service.history(WORKSPACE_1, SESSION_1, created.id, FACILITATOR);
 
     expect(history.map((e) => e.action)).toEqual([
       'session_participant.added',
