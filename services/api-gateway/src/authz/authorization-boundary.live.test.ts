@@ -1,0 +1,368 @@
+/**
+ * The authorisation boundary as a client meets it: the built API runs as its
+ * own process and is called over HTTP with real session tokens, so every
+ * answer below has passed through the real middleware, guard, policy engine,
+ * controller, service and PostgreSQL (ADR-0035).
+ *
+ * Runs against `dist/`, because Nest's injection needs the decorator metadata
+ * only `tsc` emits: build first (`pnpm --filter @witness/api build`). Skips
+ * itself when DATABASE_URL is unset or PostgreSQL is unreachable.
+ */
+
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createServer, type AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
+
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import type { CurrentUserView, WitnessRole } from '@witness/contracts';
+
+import { SessionService } from '../authn/session.service.js';
+import { PrismaService } from '../infrastructure/prisma.service.js';
+
+async function connect(): Promise<PrismaService | null> {
+  if ((process.env['DATABASE_URL'] ?? '') === '') {
+    // eslint-disable-next-line no-console
+    console.log('[authorization-boundary.live] skipping: set DATABASE_URL to run this suite.');
+    return null;
+  }
+  const prisma = new PrismaService();
+  try {
+    await prisma.$connect();
+    return prisma;
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.log('[authorization-boundary.live] skipping: could not reach PostgreSQL.', error);
+    await prisma.$disconnect().catch(() => undefined);
+    return null;
+  }
+}
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const { port } = probe.address() as AddressInfo;
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
+const prisma = await connect();
+
+const RECORD = {
+  title: 'Boundary check',
+  body: 'Synthetic.',
+  source: { kind: 'meeting', label: 'Synthetic meeting', occurredAt: '2026-03-14T09:00:00Z' },
+};
+
+const PAST = () => new Date(Date.now() - 1_000);
+
+describe.skipIf(prisma === null)('authorisation boundary over HTTP (live PostgreSQL)', () => {
+  const db = prisma as PrismaService;
+  const sessions = new SessionService(db);
+
+  const run = randomUUID();
+  const orgA = randomUUID();
+  const orgB = randomUUID();
+  const workspaceA1 = randomUUID();
+  const workspaceA2 = randomUUID();
+  const workspaceB = randomUUID();
+  const workspaceIds = [workspaceA1, workspaceA2, workspaceB];
+
+  const tokens = new Map<string, string>();
+  const userIds: string[] = [];
+  let api: ChildProcess;
+  let output = '';
+  let base = '';
+
+  /** Organisation administrator of A, never added to any workspace. */
+  let orgAdmin = '';
+  /** Second organisation administrator of A. */
+  let otherOrgAdmin = '';
+  /** Holds an organisation-wide role in A *and* a direct membership of A1. */
+  let both = '';
+  /** Administrator of A1 only, from outside organisation A. */
+  let workspaceAdmin = '';
+  /** Knowledge steward of A1 only, from outside organisation A. */
+  let steward = '';
+  /** Administrator of the unrelated organisation B. */
+  let outsider = '';
+
+  async function user(name: string): Promise<string> {
+    const id = randomUUID();
+    userIds.push(id);
+    await db.user.create({
+      data: {
+        id,
+        email: `${name}-${id}@test.example`,
+        displayName: `${name} ${id}`,
+        accountState: 'active',
+      },
+    });
+    tokens.set(id, (await sessions.issue(id, 30)).token);
+    return id;
+  }
+
+  async function organisationRole(userId: string, organisationId: string, role: WitnessRole) {
+    await db.organisationMembership.create({
+      data: { id: randomUUID(), organisationId, userId, state: 'active' },
+    });
+    await db.roleAssignment.create({
+      data: { id: randomUUID(), scopeType: 'organisation', organisationId, userId, role },
+    });
+  }
+
+  async function workspaceRole(userId: string, workspaceId: string, role: WitnessRole) {
+    await db.workspaceMembership.create({
+      data: { id: randomUUID(), workspaceId, userId, state: 'active' },
+    });
+    await db.roleAssignment.create({
+      data: { id: randomUUID(), scopeType: 'workspace', workspaceId, userId, role },
+    });
+  }
+
+  async function membershipId(userId: string, workspaceId: string): Promise<string> {
+    const row = await db.workspaceMembership.findUniqueOrThrow({
+      where: { workspaceId_userId: { workspaceId, userId } },
+    });
+    return row.id;
+  }
+
+  async function call(userId: string | null, method: string, path: string, body?: unknown) {
+    const response = await fetch(`${base}/api/v1${path}`, {
+      method,
+      headers: {
+        ...(userId === null ? {} : { authorization: `Bearer ${tokens.get(userId)}` }),
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await response.text();
+    return { status: response.status, body: (text === '' ? null : JSON.parse(text)) as never };
+  }
+  const status = async (...args: Parameters<typeof call>) => (await call(...args)).status;
+
+  /** Every place a person's workspaces are listed for them. */
+  async function visibleWorkspaces(userId: string): Promise<{ me: string[]; list: string[] }> {
+    const me = (await call(userId, 'GET', '/me')).body as CurrentUserView;
+    const list = (await call(userId, 'GET', '/workspaces')).body as {
+      workspaces: { id: string }[];
+    };
+    return { me: me.workspaces.map((w) => w.id), list: list.workspaces.map((w) => w.id) };
+  }
+
+  beforeAll(async () => {
+    await db.organisation.createMany({
+      data: [
+        { id: orgA, name: `Boundary A ${run}` },
+        { id: orgB, name: `Boundary B ${run}` },
+      ],
+    });
+    await db.workspace.createMany({
+      data: [
+        { id: workspaceA1, name: 'A1', organisationId: orgA },
+        { id: workspaceA2, name: 'A2', organisationId: orgA },
+        { id: workspaceB, name: 'B', organisationId: orgB },
+      ],
+    });
+
+    orgAdmin = await user('org-admin');
+    otherOrgAdmin = await user('other-org-admin');
+    both = await user('both');
+    workspaceAdmin = await user('workspace-admin');
+    steward = await user('steward');
+    outsider = await user('outsider');
+
+    await organisationRole(orgAdmin, orgA, 'admin');
+    await organisationRole(otherOrgAdmin, orgA, 'admin');
+    await organisationRole(both, orgA, 'facilitator');
+    await organisationRole(outsider, orgB, 'admin');
+    await workspaceRole(both, workspaceA1, 'reviewer');
+    await workspaceRole(workspaceAdmin, workspaceA1, 'admin');
+    await workspaceRole(steward, workspaceA1, 'steward');
+
+    const port = await freePort();
+    base = `http://127.0.0.1:${port}`;
+    api = spawn(process.execPath, [fileURLToPath(new URL('../../dist/main.js', import.meta.url))], {
+      env: {
+        ...process.env,
+        WITNESS_API_PORT: String(port),
+        WITNESS_DEPLOYMENT_PROFILE: 'development',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    api.stdout?.on('data', (chunk: Buffer) => (output += chunk.toString()));
+    api.stderr?.on('data', (chunk: Buffer) => (output += chunk.toString()));
+
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (api.exitCode !== null) break;
+      const ready = await fetch(`${base}/health`).then(
+        (r) => r.ok,
+        () => false,
+      );
+      if (ready) return;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new Error(`The built API did not start. Build it first. Output:\n${output}`);
+  });
+
+  afterAll(async () => {
+    api?.kill();
+    const records = await db.record.findMany({ where: { workspaceId: { in: workspaceIds } } });
+    const memberships = await db.workspaceMembership.findMany({
+      where: { workspaceId: { in: workspaceIds } },
+    });
+    await db.auditEvent.deleteMany({
+      where: { subjectId: { in: [...records, ...memberships].map((row) => row.id) } },
+    });
+    await db.record.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
+    await db.source.deleteMany({ where: { id: { in: records.map((r) => r.sourceId) } } });
+    await db.roleAssignment.deleteMany({ where: { userId: { in: userIds } } });
+    await db.workspaceMembership.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
+    await db.organisationMembership.deleteMany({ where: { userId: { in: userIds } } });
+    await db.workspace.deleteMany({ where: { id: { in: workspaceIds } } });
+    await db.organisation.deleteMany({ where: { id: { in: [orgA, orgB] } } });
+    await db.authSession.deleteMany({ where: { userId: { in: userIds } } });
+    await db.user.deleteMany({ where: { id: { in: userIds } } });
+    await db.$disconnect();
+  });
+
+  beforeEach(async () => {
+    await db.workspaceMembership.updateMany({
+      where: { workspaceId: { in: workspaceIds } },
+      data: { state: 'active', expiresAt: null },
+    });
+    await db.workspaceMembership.deleteMany({ where: { userId: { in: [orgAdmin] } } });
+  });
+
+  it('refuses a caller with no session, and the retired unscoped records route', async () => {
+    expect(await status(null, 'GET', `/workspaces/${workspaceA1}/records`)).toBe(401);
+    expect(await status(orgAdmin, 'GET', '/records')).toBe(404);
+    expect(await status(orgAdmin, 'POST', '/records', RECORD)).toBe(404);
+  });
+
+  it('ATTACK — an administrator of another organisation reaches nothing', async () => {
+    for (const [method, path, body] of [
+      ['GET', `/workspaces/${workspaceA1}`, undefined],
+      ['GET', `/workspaces/${workspaceA1}/records`, undefined],
+      ['POST', `/workspaces/${workspaceA1}/records`, RECORD],
+      ['GET', `/workspaces/${workspaceA1}/memberships`, undefined],
+      ['GET', `/workspaces/${workspaceA1}/sessions`, undefined],
+      ['GET', `/organisations/${orgA}/memberships`, undefined],
+    ] as const) {
+      expect([path, await status(outsider, method, path, body)]).toEqual([path, 403]);
+    }
+    expect(await visibleWorkspaces(outsider)).toEqual({ me: [workspaceB], list: [workspaceB] });
+  });
+
+  it('ATTACK — naming your own organisation beside another organisation’s workspace grants nothing', async () => {
+    for (const resource of ['domains', 'entities', 'candidates', 'graph/search?q=a']) {
+      const path = `/organisations/${orgB}/workspaces/${workspaceA1}/knowledge/${resource}`;
+      expect([path, await status(outsider, 'GET', path)]).toEqual([path, 403]);
+    }
+    const own = `/organisations/${orgB}/workspaces/${workspaceB}/knowledge/domains`;
+    expect(await status(outsider, 'GET', own)).toBe(200);
+  });
+
+  it('a workspace steward from outside the organisation works in that workspace’s knowledge only', async () => {
+    const path = (workspaceId: string) =>
+      `/organisations/${orgA}/workspaces/${workspaceId}/knowledge/domains`;
+    expect(await status(steward, 'GET', path(workspaceA1))).toBe(200);
+    expect(await status(steward, 'GET', path(workspaceA2))).toBe(403);
+    expect(await status(steward, 'GET', `/organisations/${orgA}/memberships`)).toBe(403);
+  });
+
+  it('ATTACK — provenance is not reachable through a workspace the item is not in', async () => {
+    const base = `/organisations/${orgA}/workspaces/${workspaceA1}/knowledge/graph`;
+    for (const path of [
+      `${base}/entities/${randomUUID()}/provenance`,
+      `${base}/entities/${randomUUID()}/neighbourhood`,
+      `${base}/relationships/${randomUUID()}/provenance`,
+    ]) {
+      expect([path, await status(steward, 'GET', path)]).toEqual([path, 404]);
+    }
+  });
+
+  it('a record is 404 through any workspace but its own, even one the caller may use', async () => {
+    const created = await call(both, 'POST', `/workspaces/${workspaceA1}/records`, RECORD);
+    expect(created.status).toBe(201);
+    const { id } = created.body as { id: string };
+
+    expect(await status(both, 'GET', `/workspaces/${workspaceA1}/records/${id}`)).toBe(200);
+    expect(await status(both, 'GET', `/workspaces/${workspaceA2}/records/${id}`)).toBe(404);
+    expect(await status(outsider, 'GET', `/workspaces/${workspaceB}/records/${id}`)).toBe(404);
+    expect(
+      await status(outsider, 'POST', `/workspaces/${workspaceB}/records/${id}/review`, {
+        action: 'submit',
+      }),
+    ).toBe(404);
+  });
+
+  it.each([
+    ['suspended', () => ({ state: 'suspended' })],
+    ['revoked', () => ({ state: 'revoked' })],
+    ['expired', () => ({ expiresAt: PAST() })],
+  ])(
+    'ATTACK — a %s member does not get back in through their organisation role',
+    async (_name, change) => {
+      expect(await status(both, 'GET', `/workspaces/${workspaceA1}/records`)).toBe(200);
+      expect((await visibleWorkspaces(both)).me.sort()).toEqual([workspaceA1, workspaceA2].sort());
+
+      await db.workspaceMembership.update({
+        where: { workspaceId_userId: { workspaceId: workspaceA1, userId: both } },
+        data: change(),
+      });
+
+      for (const path of [
+        `/workspaces/${workspaceA1}`,
+        `/workspaces/${workspaceA1}/records`,
+        `/workspaces/${workspaceA1}/sessions`,
+        `/organisations/${orgA}/workspaces/${workspaceA1}/knowledge/domains`,
+      ]) {
+        expect([path, await status(both, 'GET', path)]).toEqual([path, 403]);
+      }
+
+      // Only that workspace closes: the organisation role still works elsewhere.
+      expect(await visibleWorkspaces(both)).toEqual({ me: [workspaceA2], list: [workspaceA2] });
+      expect(await status(both, 'GET', `/workspaces/${workspaceA2}/records`)).toBe(200);
+    },
+  );
+
+  it('an organisation administrator still administers workspaces they were never added to', async () => {
+    expect((await visibleWorkspaces(orgAdmin)).me.sort()).toEqual(
+      [workspaceA1, workspaceA2].sort(),
+    );
+    const path = `/workspaces/${workspaceA1}/memberships/${await membershipId(both, workspaceA1)}/status`;
+
+    expect(await status(orgAdmin, 'POST', path, { action: 'suspend' })).toBe(200);
+    expect(await status(both, 'GET', `/workspaces/${workspaceA1}/records`)).toBe(403);
+    expect(await status(orgAdmin, 'POST', path, { action: 'activate' })).toBe(200);
+    expect(await status(both, 'GET', `/workspaces/${workspaceA1}/records`)).toBe(200);
+
+    expect(await status(orgAdmin, 'POST', path, { action: 'revoke' })).toBe(200);
+    expect(await status(orgAdmin, 'POST', path, { action: 'activate' })).toBe(400);
+    expect(
+      await status(orgAdmin, 'POST', path.replace('/status', '/expiry'), { expiresAt: null }),
+    ).toBe(400);
+    expect(await status(both, 'GET', `/workspaces/${workspaceA1}/records`)).toBe(403);
+  });
+
+  it('ATTACK — a workspace administrator cannot shut out an organisation administrator', async () => {
+    const id = randomUUID();
+    await db.workspaceMembership.create({
+      data: { id, workspaceId: workspaceA1, userId: orgAdmin, state: 'active' },
+    });
+    const path = `/workspaces/${workspaceA1}/memberships/${id}`;
+    const soon = { expiresAt: new Date(Date.now() + 60_000).toISOString() };
+
+    expect(await status(workspaceAdmin, 'POST', `${path}/status`, { action: 'revoke' })).toBe(403);
+    expect(await status(workspaceAdmin, 'POST', `${path}/expiry`, soon)).toBe(403);
+    expect(await status(orgAdmin, 'GET', `/workspaces/${workspaceA1}/records`)).toBe(200);
+
+    // Another organisation administrator may, and only someone else can undo it.
+    expect(await status(otherOrgAdmin, 'POST', `${path}/status`, { action: 'suspend' })).toBe(200);
+    expect(await status(orgAdmin, 'POST', `${path}/status`, { action: 'activate' })).toBe(403);
+    expect(await status(otherOrgAdmin, 'POST', `${path}/status`, { action: 'activate' })).toBe(200);
+    expect(await status(orgAdmin, 'GET', `/workspaces/${workspaceA1}/records`)).toBe(200);
+  });
+});

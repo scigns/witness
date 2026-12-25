@@ -11,7 +11,7 @@
  * enforced as genuinely separate gates — see the controller.
  */
 
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
 
 import {
   Neo4jGraphRepository,
@@ -19,6 +19,8 @@ import {
   type GraphNode,
   type ProvenanceRecord,
 } from '@witness/knowledge-graph';
+
+import { PrismaService } from '../infrastructure/prisma.service.js';
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -31,6 +33,34 @@ function requiredEnv(name: string): string {
 @Injectable()
 export class KnowledgeGraphQueryService implements OnModuleDestroy {
   private repository: Neo4jGraphRepository | null = null;
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * The graph filters by organisation, and a caller is authorised for one
+   * workspace. PostgreSQL, the system of record, says which workspace an id
+   * belongs to before the graph is asked about it; relationships never cross
+   * workspaces, so a traversal that starts inside one stays inside it.
+   */
+  private async requireInWorkspace(
+    kind: 'entity' | 'relationship',
+    workspaceId: string,
+    id: string,
+  ): Promise<void> {
+    const query = { where: { id, workspaceId }, select: { id: true } };
+    const row =
+      kind === 'entity'
+        ? await this.prisma.knowledgeEntity.findFirst(query)
+        : await this.prisma.knowledgeRelationship.findFirst(query);
+    if (row === null) {
+      throw new NotFoundException({
+        error: {
+          code: 'KNOWLEDGE_ITEM_NOT_FOUND',
+          message: `No knowledge ${kind} '${id}' in workspace '${workspaceId}'.`,
+        },
+      });
+    }
+  }
 
   private getRepository(): Neo4jGraphRepository {
     if (this.repository === null) {
@@ -67,6 +97,7 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
     depth?: number,
     relationshipTypes?: string[],
   ): Promise<{ nodes: readonly GraphNode[]; edges: readonly GraphEdge[] }> {
+    await this.requireInWorkspace('entity', workspaceId, entityId);
     return this.getRepository().neighbourhood({
       organisationId,
       workspaceId,
@@ -79,15 +110,19 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
 
   async provenanceForNode(
     organisationId: string,
+    workspaceId: string,
     entityId: string,
   ): Promise<readonly ProvenanceRecord[]> {
+    await this.requireInWorkspace('entity', workspaceId, entityId);
     return this.getRepository().provenanceForNode({ organisationId }, entityId);
   }
 
   async provenanceForEdge(
     organisationId: string,
+    workspaceId: string,
     relationshipId: string,
   ): Promise<readonly ProvenanceRecord[]> {
+    await this.requireInWorkspace('relationship', workspaceId, relationshipId);
     return this.getRepository().provenanceForEdge({ organisationId }, relationshipId);
   }
 

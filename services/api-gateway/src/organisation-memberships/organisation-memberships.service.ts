@@ -23,6 +23,7 @@ import type { MembershipAction, OrganisationMembershipView } from '@witness/cont
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
+import { lockOrganisationMembership } from '../infrastructure/membership-lock.helper.js';
 import {
   MEMBERSHIP_ACTION_TO_STATE,
   permittedMembershipActionNames,
@@ -118,39 +119,44 @@ export class OrganisationMembershipsService {
     action: MembershipAction,
     principal: Principal,
   ): Promise<OrganisationMembershipView> {
-    const row = await this.prisma.organisationMembership.findUnique({
-      where: { id: membershipId },
-      include: { user: { select: { email: true, displayName: true, bio: true } } },
-    });
-
-    if (row === null || row.organisationId !== organisationId) {
-      throw new NotFoundException({
-        error: {
-          code: 'MEMBERSHIP_NOT_FOUND',
-          message: `No membership '${membershipId}' in organisation '${organisationId}'.`,
-        },
-      });
-    }
-
-    const current: OrganisationMembership = {
-      id: toOrganisationMembershipId(row.id),
-      organisationId: toOrganisationId(row.organisationId),
-      userId: toUserId(row.userId),
-      state: row.state as MembershipState,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-    };
-
     const actor = await resolveActor(this.prisma, principal);
-    const now = new Date();
-    const outcome = transitionOrganisationMembership(
-      current,
-      MEMBERSHIP_ACTION_TO_STATE[action.action],
-      actor,
-      now,
-    );
 
-    await this.prisma.$transaction(async (tx) => {
+    // Read, decide and write under one row lock, so a concurrent change
+    // cannot write over a revocation (`membership-lock.helper.ts`).
+    return this.prisma.$transaction(async (tx) => {
+      await lockOrganisationMembership(tx, membershipId);
+
+      const row = await tx.organisationMembership.findUnique({
+        where: { id: membershipId },
+        include: { user: { select: { email: true, displayName: true, bio: true } } },
+      });
+
+      if (row === null || row.organisationId !== organisationId) {
+        throw new NotFoundException({
+          error: {
+            code: 'MEMBERSHIP_NOT_FOUND',
+            message: `No membership '${membershipId}' in organisation '${organisationId}'.`,
+          },
+        });
+      }
+
+      const current: OrganisationMembership = {
+        id: toOrganisationMembershipId(row.id),
+        organisationId: toOrganisationId(row.organisationId),
+        userId: toUserId(row.userId),
+        state: row.state as MembershipState,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      };
+
+      const now = new Date();
+      const outcome = transitionOrganisationMembership(
+        current,
+        MEMBERSHIP_ACTION_TO_STATE[action.action],
+        actor,
+        now,
+      );
+
       await tx.organisationMembership.update({
         where: { id: row.id },
         data: { state: outcome.membership.state, updatedAt: outcome.membership.updatedAt },
@@ -163,9 +169,9 @@ export class OrganisationMembershipsService {
         outcome.event,
         now,
       );
-    });
 
-    return toView({ ...outcome.membership, user: row.user });
+      return toView({ ...outcome.membership, user: row.user });
+    });
   }
 
   private async requireOrganisation(organisationId: string): Promise<void> {

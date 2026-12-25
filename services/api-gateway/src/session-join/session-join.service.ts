@@ -41,6 +41,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Request } from 'express';
 
 import {
+  isWorkspaceAccessRestricted,
+  type MembershipState,
   addParticipant,
   assertSessionJoinLinkUsable,
   createSessionJoinLink,
@@ -476,18 +478,33 @@ export class SessionJoinService {
       });
     }
 
-    if (governanceMode === 'invited_only') {
-      const membership = await this.prisma.workspaceMembership.findUnique({
-        where: { workspaceId_userId: { workspaceId, userId: user.id } },
+    const membership = await this.prisma.workspaceMembership.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId: user.id } },
+      select: { state: true, expiresAt: true },
+    });
+    const direct =
+      membership === null
+        ? null
+        : { state: membership.state as MembershipState, expiresAt: membership.expiresAt };
+
+    // Checked in both verified modes: being signed in as a guest must not be a
+    // way back into a workspace this person's own access was ended in.
+    if (isWorkspaceAccessRestricted(direct, new Date())) {
+      throw new ForbiddenException({
+        error: {
+          code: 'WORKSPACE_ACCESS_ENDED',
+          message: 'Your access to this workspace has ended, so you cannot join this session.',
+        },
       });
-      if (membership === null || membership.state !== 'active') {
-        throw new ForbiddenException({
-          error: {
-            code: 'NOT_INVITED',
-            message: 'Only people already invited into this workspace can join this session.',
-          },
-        });
-      }
+    }
+
+    if (governanceMode === 'invited_only' && direct?.state !== 'active') {
+      throw new ForbiddenException({
+        error: {
+          code: 'NOT_INVITED',
+          message: 'Only people already invited into this workspace can join this session.',
+        },
+      });
     }
 
     const actor = await resolveActor(this.prisma, {

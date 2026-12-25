@@ -16,12 +16,14 @@ import {
   createOrganisation,
   crossedThreshold,
   FREE_PLAN_ID,
+  isInGoodStanding,
   updateStorageQuota,
   toActorId,
   toAuditEventId,
   toOrganisationId,
   type Actor,
   type InstitutionalProfile,
+  type MembershipState,
   type TenantId,
 } from '@witness/domain';
 import type { OrganisationStorageUsage, OrganisationSummary } from '@witness/contracts';
@@ -60,8 +62,8 @@ export class OrganisationsService {
   ) {}
 
   /**
-   * A real, verified session only sees organisations it has a membership
-   * row in — otherwise the list itself is a cross-organisation information
+   * A real, verified session only sees organisations it is a member of in
+   * good standing (a suspended or revoked row is not enough) — otherwise the list itself is a cross-organisation information
    * leak, independent of what any single record's authorisation check would
    * allow. The unverified `X-Witness-Dev-User` path is untouched (returns
    * everything, as it always has): scoping is a property of real identity,
@@ -91,9 +93,11 @@ export class OrganisationsService {
     const userId = principal.subject.slice('user:'.length);
     const memberships = await this.prisma.organisationMembership.findMany({
       where: { userId },
-      select: { organisationId: true },
+      select: { organisationId: true, state: true },
     });
-    return memberships.map((m) => m.organisationId);
+    return memberships
+      .filter((m) => isInGoodStanding(m.state as MembershipState))
+      .map((m) => m.organisationId);
   }
 
   /**

@@ -59,6 +59,7 @@ export const AUDIT_ACTIONS = [
   'organisation_membership.state_changed',
   'workspace_membership.created',
   'workspace_membership.state_changed',
+  'workspace_membership.expiry_changed',
   'role_assignment.created',
   'role_assignment.changed',
   'role_assignment.removed',

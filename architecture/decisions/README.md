@@ -46,6 +46,7 @@ record of having been wrong is part of the value.
 | [0028](ADR-0028-organisation-workspace-session-participant-model.md) | Organisation → Workspace → Session → Participant model, and external collaboration | Accepted | P1, P3, P6 |
 | [0029](ADR-0029-development-environment-strategy.md) | Development environment strategy — Codespaces-first, CI-verified, local-optional | Accepted | P1, P6 |
 | [0034](ADR-0034-tenant-as-technical-isolation-boundary.md) | Tenant as the technical isolation boundary; Organisation remains the commercial/governance identity | Proposed | P1, P6, P7 |
+| [0035](ADR-0035-active-workspace-and-workspace-scoped-records.md) | The URL names the active workspace, and every record belongs to one | Proposed | P1, P3, P6 |
 
 Bold principles indicate an ADR that is a primary expression of that principle. Changing one of
 those requires Steering Committee approval, and where consent, provenance or Indigenous data

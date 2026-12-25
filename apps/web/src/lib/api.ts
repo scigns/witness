@@ -61,6 +61,7 @@ import type {
   HealthResponse,
   InviteOrganisationUserRequest,
   MembershipAction,
+  SetMembershipExpiryRequest,
   OrganisationInvitationView,
   SessionSummaryView,
   TranscriptVersionRequest,
@@ -637,23 +638,39 @@ export const api = {
   getOperatorHealth: (user: ActingUser): Promise<OperatorHealthView> =>
     request('/api/v1/operator/health', user),
 
-  listRecords: (user: ActingUser): Promise<{ records: RecordSummary[] }> =>
-    request<{ records: RecordSummary[] }>('/api/v1/records', user),
+  listRecords: (workspaceId: string, user: ActingUser): Promise<{ records: RecordSummary[] }> =>
+    request<{ records: RecordSummary[] }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/records`,
+      user,
+    ),
 
-  getRecord: (id: string, user: ActingUser): Promise<RecordDetail> =>
-    request<RecordDetail>(`/api/v1/records/${id}`, user),
+  getRecord: (workspaceId: string, id: string, user: ActingUser): Promise<RecordDetail> =>
+    request<RecordDetail>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/records/${encodeURIComponent(id)}`,
+      user,
+    ),
 
-  createRecord: (body: CreateRecordRequest, user: ActingUser): Promise<RecordDetail> =>
-    request<RecordDetail>('/api/v1/records', user, {
+  createRecord: (
+    workspaceId: string,
+    body: CreateRecordRequest,
+    user: ActingUser,
+  ): Promise<RecordDetail> =>
+    request<RecordDetail>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/records`, user, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
-  review: (id: string, action: ReviewAction, user: ActingUser): Promise<RecordDetail> =>
-    request<RecordDetail>(`/api/v1/records/${id}/review`, user, {
-      method: 'POST',
-      body: JSON.stringify(action),
-    }),
+  review: (
+    workspaceId: string,
+    id: string,
+    action: ReviewAction,
+    user: ActingUser,
+  ): Promise<RecordDetail> =>
+    request<RecordDetail>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/records/${encodeURIComponent(id)}/review`,
+      user,
+      { method: 'POST', body: JSON.stringify(action) },
+    ),
 
   listOrganisations: (user: ActingUser): Promise<{ organisations: OrganisationSummary[] }> =>
     request<{ organisations: OrganisationSummary[] }>('/api/v1/organisations', user),
@@ -829,6 +846,18 @@ export const api = {
       `/api/v1/workspaces/${workspaceId}/memberships/${membershipId}/status`,
       user,
       { method: 'POST', body: JSON.stringify(action) },
+    ),
+
+  setWorkspaceMembershipExpiry: (
+    workspaceId: string,
+    membershipId: string,
+    body: SetMembershipExpiryRequest,
+    user: ActingUser,
+  ): Promise<WorkspaceMembershipView> =>
+    request<WorkspaceMembershipView>(
+      `/api/v1/workspaces/${workspaceId}/memberships/${membershipId}/expiry`,
+      user,
+      { method: 'POST', body: JSON.stringify(body) },
     ),
 
   listRoles: (user: ActingUser): Promise<{ roles: RoleDefinition[] }> =>

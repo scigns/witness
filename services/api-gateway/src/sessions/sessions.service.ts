@@ -28,6 +28,7 @@ import {
   changeSessionFacilitator,
   closeSession,
   isInGoodStanding,
+  isWorkspaceAccessRestricted,
   openSession,
   permittedSessionTransitions,
   reopenSession,
@@ -126,7 +127,11 @@ export class SessionsService {
     principal: Principal,
   ): Promise<CoDesignSessionDetail> {
     const workspace = await this.requireWorkspace(workspaceId);
-    await this.requireFacilitator(workspace.organisationId, request.primaryFacilitatorId);
+    await this.requireFacilitator(
+      workspace.organisationId,
+      workspaceId,
+      request.primaryFacilitatorId,
+    );
 
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
@@ -202,7 +207,11 @@ export class SessionsService {
     }
 
     if (hasFacilitatorChange) {
-      await this.requireFacilitator(session.organisationId, request.primaryFacilitatorId!);
+      await this.requireFacilitator(
+        session.organisationId,
+        workspaceId,
+        request.primaryFacilitatorId!,
+      );
     }
 
     const outcomes: CoDesignSessionOutcome[] = [];
@@ -355,13 +364,43 @@ export class SessionsService {
    * only that the user id exists (as a plain `user.findUnique` would) lets a
    * caller name someone from a completely unrelated organisation as the
    * facilitator of a session they have no relationship to; scoping the
-   * lookup to `OrganisationMembership` closes that.
+   * lookup to `OrganisationMembership` closes that. Someone whose own access
+   * to this workspace is suspended, revoked or expired is not eligible either:
+   * they could not open the session they were named to run (ADR-0035).
    */
-  private async requireFacilitator(organisationId: string, userId: string): Promise<void> {
-    const membership = await this.prisma.organisationMembership.findUnique({
-      where: { organisationId_userId: { organisationId, userId } },
-      select: { state: true },
-    });
+  private async requireFacilitator(
+    organisationId: string,
+    workspaceId: string,
+    userId: string,
+  ): Promise<void> {
+    const [membership, workspaceMembership] = await Promise.all([
+      this.prisma.organisationMembership.findUnique({
+        where: { organisationId_userId: { organisationId, userId } },
+        select: { state: true },
+      }),
+      this.prisma.workspaceMembership.findUnique({
+        where: { workspaceId_userId: { workspaceId, userId } },
+        select: { state: true, expiresAt: true },
+      }),
+    ]);
+
+    if (
+      workspaceMembership !== null &&
+      isWorkspaceAccessRestricted(
+        {
+          state: workspaceMembership.state as MembershipState,
+          expiresAt: workspaceMembership.expiresAt,
+        },
+        new Date(),
+      )
+    ) {
+      throw new NotFoundException({
+        error: {
+          code: 'FACILITATOR_NOT_ELIGIBLE',
+          message: `User '${userId}' no longer has access to this workspace, and cannot be the primary facilitator of a session there.`,
+        },
+      });
+    }
 
     if (membership === null || !isInGoodStanding(membership.state as MembershipState)) {
       throw new NotFoundException({

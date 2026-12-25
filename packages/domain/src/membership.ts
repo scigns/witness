@@ -55,3 +55,40 @@ export function permittedMembershipTransitions(from: MembershipState): readonly 
 export function isInGoodStanding(state: MembershipState): boolean {
   return state === 'invited' || state === 'active';
 }
+
+/**
+ * Whether a time-limited membership may be used *right now*: in good standing
+ * and not past its end date. Expiry is evaluated on every read rather than
+ * written back by a scheduled job, so access ends at the stated moment even if
+ * no background process is running. The end date itself is exclusive.
+ */
+export function isMembershipUsable(
+  membership: { readonly state: MembershipState; readonly expiresAt?: Date | null | undefined },
+  now: Date,
+): boolean {
+  if (!isInGoodStanding(membership.state)) return false;
+  const expiresAt = membership.expiresAt ?? null;
+  return expiresAt === null || expiresAt.getTime() > now.getTime();
+}
+
+/**
+ * Whether a direct workspace membership *closes* the workspace to its holder.
+ *
+ * The one rule for combining direct and inherited authority (ADR-0035): a
+ * workspace membership that is suspended, revoked or past its end date
+ * overrides every role inherited from the parent organisation. Having no
+ * direct membership (`null`) is not a restriction, which is how an
+ * organisation administrator reaches a workspace they were never added to.
+ *
+ * There is no override. Another administrator can reinstate a suspended or
+ * expired membership; `revoked` stays terminal.
+ */
+export function isWorkspaceAccessRestricted(
+  membership: {
+    readonly state: MembershipState;
+    readonly expiresAt?: Date | null | undefined;
+  } | null,
+  now: Date,
+): boolean {
+  return membership !== null && !isMembershipUsable(membership, now);
+}

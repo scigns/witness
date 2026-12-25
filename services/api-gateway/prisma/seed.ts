@@ -299,10 +299,20 @@ async function main(): Promise<void> {
     });
   }
 
+  // Creates the workspace the records below belong to.
+  await seedModernFixtures();
+
   for (const fixture of FIXTURES) {
     const existing = await prisma.record.findUnique({ where: { id: fixture.recordId } });
 
     if (existing !== null) {
+      // A database seeded before records were workspace-scoped (ADR-0035).
+      if (existing.workspaceId === null) {
+        await prisma.record.update({
+          where: { id: existing.id },
+          data: { workspaceId: WORKSPACE_ID },
+        });
+      }
       process.stdout.write(`  = ${fixture.title.slice(0, 50)}... (already present)\n`);
       continue;
     }
@@ -322,6 +332,7 @@ async function main(): Promise<void> {
     await prisma.record.create({
       data: {
         id: fixture.recordId,
+        workspaceId: WORKSPACE_ID,
         title: fixture.title,
         body: fixture.body,
         reviewState: fixture.state,
@@ -400,8 +411,6 @@ async function main(): Promise<void> {
 
     process.stdout.write(`  + ${fixture.title.slice(0, 50)}... (${fixture.state})\n`);
   }
-
-  await seedModernFixtures();
 
   process.stdout.write('\nSeed complete. All fixtures are synthetic.\n');
 }

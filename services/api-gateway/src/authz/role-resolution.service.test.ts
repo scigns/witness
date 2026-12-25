@@ -21,7 +21,7 @@ const WORKSPACE_2 = 'workspace-2';
 function fakePrisma(options: {
   roleAssignments?: { role: string; organisationId: string | null; workspaceId: string | null }[];
   organisationMemberships?: { organisationId: string; state: string }[];
-  workspaceMemberships?: { workspaceId: string; state: string }[];
+  workspaceMemberships?: { workspaceId: string; state: string; expiresAt?: Date }[];
   workspaces?: { id: string; organisationId: string }[];
 }) {
   const roleAssignments = options.roleAssignments ?? [];
@@ -69,12 +69,16 @@ function fakePrisma(options: {
         const m = workspaceMemberships.find(
           (wm) => wm.workspaceId === where.workspaceId_userId.workspaceId,
         );
-        return m === undefined ? null : { state: m.state };
+        return m === undefined ? null : { state: m.state, expiresAt: m.expiresAt ?? null };
       },
       findMany: async ({ where }: { where: { workspaceId: { in: string[] } } }) =>
         workspaceMemberships
           .filter((wm) => where.workspaceId.in.includes(wm.workspaceId))
-          .map((wm) => ({ workspaceId: wm.workspaceId, state: wm.state })),
+          .map((wm) => ({
+            workspaceId: wm.workspaceId,
+            state: wm.state,
+            expiresAt: wm.expiresAt ?? null,
+          })),
     },
     workspace: {
       findUnique: async ({ where }: { where: { id: string } }) => {
@@ -317,5 +321,76 @@ describe('globalGrantTiers', () => {
     const service = new RoleResolutionService(prisma);
 
     expect(await service.globalGrantTiers(USER_1)).toEqual([]);
+  });
+});
+
+describe('RoleResolutionService — time-limited workspace membership', () => {
+  const withEndDate = (expiresAt: Date) =>
+    new RoleResolutionService(
+      fakePrisma({
+        roleAssignments: [{ role: 'reviewer', organisationId: null, workspaceId: WORKSPACE_1 }],
+        workspaceMemberships: [{ workspaceId: WORKSPACE_1, state: 'active', expiresAt }],
+      }),
+    );
+  const scope = { type: 'workspace' as const, workspaceId: WORKSPACE_1 };
+
+  it('grants the role until the end date', async () => {
+    const service = withEndDate(new Date(Date.now() + 60_000));
+    expect(await service.scopedGrantTiers(USER_1, scope)).toEqual(['reviewer']);
+    expect(await service.globalGrantTiers(USER_1)).toEqual(['reviewer']);
+  });
+
+  it('ATTACK — grants nothing once it has passed, though the row still says active', async () => {
+    const service = withEndDate(new Date(Date.now() - 1));
+    expect(await service.scopedGrantTiers(USER_1, scope)).toEqual([]);
+    expect(await service.globalGrantTiers(USER_1)).toEqual([]);
+  });
+});
+
+describe('RoleResolutionService — a direct restriction overrides an inherited role (ADR-0035)', () => {
+  const scope = { type: 'workspace' as const, workspaceId: WORKSPACE_1 };
+  const PAST = new Date(Date.now() - 1);
+  const withDirect = (workspaceMemberships: { state: string; expiresAt?: Date }[]) =>
+    new RoleResolutionService(
+      fakePrisma({
+        roleAssignments: [
+          { role: 'admin', organisationId: ORG_1, workspaceId: null },
+          { role: 'reviewer', organisationId: null, workspaceId: WORKSPACE_1 },
+        ],
+        organisationMemberships: [{ organisationId: ORG_1, state: 'active' }],
+        workspaceMemberships: workspaceMemberships.map((m) => ({ workspaceId: WORKSPACE_1, ...m })),
+      }),
+    );
+
+  it.each([
+    ['suspended', { state: 'suspended' }],
+    ['revoked', { state: 'revoked' }],
+    ['expired', { state: 'active', expiresAt: PAST }],
+  ])('ATTACK — %s closes the workspace even to an organisation administrator', async (_n, m) => {
+    expect(await withDirect([m]).scopedGrantTiers(USER_1, scope)).toEqual([]);
+  });
+
+  it('leaves the organisation scope itself untouched', async () => {
+    const service = withDirect([{ state: 'revoked' }]);
+    expect(
+      await service.scopedGrantTiers(USER_1, { type: 'organisation', organisationId: ORG_1 }),
+    ).toEqual(['admin']);
+  });
+
+  it('no direct membership is not a restriction, and a usable one combines both roles', async () => {
+    expect(await withDirect([]).scopedGrantTiers(USER_1, scope)).toEqual(['admin']);
+    expect(
+      (await withDirect([{ state: 'active' }]).scopedGrantTiers(USER_1, scope)).sort(),
+    ).toEqual(['admin', 'reviewer']);
+  });
+
+  it('ATTACK — a workspace named beside an organisation it does not belong to grants nothing', async () => {
+    const service = withDirect([]);
+    expect(
+      await service.scopedGrantTiers(USER_1, { ...scope, withinOrganisationId: ORG_2 }),
+    ).toEqual([]);
+    expect(
+      await service.scopedGrantTiers(USER_1, { ...scope, withinOrganisationId: ORG_1 }),
+    ).toEqual(['admin']);
   });
 });

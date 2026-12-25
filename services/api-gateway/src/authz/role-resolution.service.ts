@@ -36,14 +36,29 @@
 
 import { Injectable } from '@nestjs/common';
 
-import { isInGoodStanding, type MembershipState, type WitnessRole } from '@witness/domain';
+import {
+  isInGoodStanding,
+  isMembershipUsable,
+  isWorkspaceAccessRestricted,
+  type MembershipState,
+  type WitnessRole,
+} from '@witness/domain';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 
 export type ResourceScope =
   | { readonly type: 'global' }
   | { readonly type: 'organisation'; readonly organisationId: string }
-  | { readonly type: 'workspace'; readonly workspaceId: string };
+  | {
+      readonly type: 'workspace';
+      readonly workspaceId: string;
+      /**
+       * Set when the route names a parent organisation as well. The workspace
+       * must really belong to it, or nothing is granted: otherwise a role in
+       * one organisation could be paired with another organisation's workspace.
+       */
+      readonly withinOrganisationId?: string;
+    };
 
 /**
  * `WitnessRole` (the six product-facing roles, `packages/domain/src/role.ts`)
@@ -145,7 +160,8 @@ export class RoleResolutionService {
    * Every tier this user holds in exactly this scope — `admin` included.
    * A workspace scope also honours a `RoleAssignment` on the workspace's
    * *parent* organisation (an organisation administrator's remit extends to
-   * the workspaces under their organisation).
+   * the workspaces under their organisation) — unless their own membership of
+   * that workspace is suspended, revoked or expired, which overrides it.
    *
    * There is deliberately no `'global'` case here — `admin` must never be
    * included for an unscoped decision, and `globalGrantTiers` is the only
@@ -161,7 +177,7 @@ export class RoleResolutionService {
       return this.tiersForOrganisation(userId, scope.organisationId);
     }
 
-    return this.tiersForWorkspace(userId, scope.workspaceId);
+    return this.tiersForWorkspace(userId, scope.workspaceId, scope.withinOrganisationId);
   }
 
   private async tiersForOrganisation(userId: string, organisationId: string): Promise<string[]> {
@@ -182,12 +198,19 @@ export class RoleResolutionService {
     return [...new Set(assignments.map((a) => ROLE_TO_TIER[a.role as WitnessRole]))];
   }
 
-  private async tiersForWorkspace(userId: string, workspaceId: string): Promise<string[]> {
+  private async tiersForWorkspace(
+    userId: string,
+    workspaceId: string,
+    withinOrganisationId?: string,
+  ): Promise<string[]> {
     const workspace = await this.prisma.workspace.findUnique({
       where: { id: workspaceId },
       select: { organisationId: true },
     });
     if (workspace === null) return [];
+    if (withinOrganisationId !== undefined && workspace.organisationId !== withinOrganisationId) {
+      return [];
+    }
 
     const [
       workspaceAssignments,
@@ -201,7 +224,7 @@ export class RoleResolutionService {
       }),
       this.prisma.workspaceMembership.findUnique({
         where: { workspaceId_userId: { workspaceId, userId } },
-        select: { state: true },
+        select: { state: true, expiresAt: true },
       }),
       this.prisma.roleAssignment.findMany({
         where: { userId, organisationId: workspace.organisationId },
@@ -215,13 +238,21 @@ export class RoleResolutionService {
       }),
     ]);
 
+    const directMembership =
+      workspaceMembership === null
+        ? null
+        : {
+            state: workspaceMembership.state as MembershipState,
+            expiresAt: workspaceMembership.expiresAt,
+          };
+
+    // Before either source of authority is read: a direct restriction closes
+    // the workspace to inherited organisation roles too (ADR-0035).
+    if (isWorkspaceAccessRestricted(directMembership, new Date())) return [];
+
     const tiers = new Set<string>();
 
-    if (
-      workspaceAssignments.length > 0 &&
-      workspaceMembership !== null &&
-      isInGoodStanding(workspaceMembership.state as MembershipState)
-    ) {
+    if (directMembership !== null) {
       for (const a of workspaceAssignments) tiers.add(ROLE_TO_TIER[a.role as WitnessRole]);
     }
 
@@ -260,9 +291,11 @@ export class RoleResolutionService {
         ? Promise.resolve([])
         : this.prisma.workspaceMembership.findMany({
             where: { userId, workspaceId: { in: workspaceIds } },
-            select: { workspaceId: true, state: true },
+            select: { workspaceId: true, state: true, expiresAt: true },
           }),
     ]);
+
+    const now = new Date();
 
     return {
       goodOrganisations: new Set(
@@ -272,7 +305,9 @@ export class RoleResolutionService {
       ),
       goodWorkspaces: new Set(
         workspaceMemberships
-          .filter((m) => isInGoodStanding(m.state as MembershipState))
+          .filter((m) =>
+            isMembershipUsable({ state: m.state as MembershipState, expiresAt: m.expiresAt }, now),
+          )
           .map((m) => m.workspaceId),
       ),
     };

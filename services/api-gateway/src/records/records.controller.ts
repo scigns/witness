@@ -4,6 +4,10 @@
  * Thin by design (ADR-0003): parse, authorise, delegate, serialise. No rule is
  * expressed here that is not also expressed in the domain, because a rule that
  * lives only in a controller is a rule that a second controller will not have.
+ *
+ * Nested under a workspace (ADR-0035) so that `AuthorizationGuard` resolves
+ * every request to that workspace's own roles. There is deliberately no
+ * unscoped `/api/v1/records` route.
  */
 
 import {
@@ -13,6 +17,7 @@ import {
   Get,
   HttpCode,
   Param,
+  ParseUUIDPipe,
   Post,
   Req,
   UseGuards,
@@ -33,26 +38,35 @@ import {
 } from '../authz/authorization.guard.js';
 import { RecordsService } from './records.service.js';
 
-@Controller('api/v1/records')
+@Controller('api/v1/workspaces/:workspaceId/records')
 @UseGuards(AuthorizationGuard)
 export class RecordsController {
   constructor(private readonly records: RecordsService) {}
 
   @Get()
   @Requires('record:read')
-  async list(): Promise<{ records: RecordSummary[] }> {
-    return { records: await this.records.list() };
+  async list(
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+  ): Promise<{ records: RecordSummary[] }> {
+    return { records: await this.records.list(workspaceId) };
   }
 
   @Get(':id')
   @Requires('record:read')
-  async get(@Param('id') id: string): Promise<RecordDetail> {
-    return this.records.get(id);
+  async get(
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<RecordDetail> {
+    return this.records.get(workspaceId, id);
   }
 
   @Post()
   @Requires('record:create')
-  async create(@Body() body: unknown, @Req() request: RequestWithPrincipal): Promise<RecordDetail> {
+  async create(
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Body() body: unknown,
+    @Req() request: RequestWithPrincipal,
+  ): Promise<RecordDetail> {
     const parsed = createRecordRequestSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -65,14 +79,17 @@ export class RecordsController {
       });
     }
 
-    return this.translateDomainErrors(() => this.records.create(parsed.data, request.principal!));
+    return this.translateDomainErrors(() =>
+      this.records.create(workspaceId, parsed.data, request.principal!),
+    );
   }
 
   @Post(':id/review')
   @HttpCode(200)
   @Requires('record:review')
   async review(
-    @Param('id') id: string,
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: unknown,
     @Req() request: RequestWithPrincipal,
   ): Promise<RecordDetail> {
@@ -89,7 +106,7 @@ export class RecordsController {
     }
 
     return this.translateDomainErrors(() =>
-      this.records.review(id, parsed.data, request.principal!),
+      this.records.review(workspaceId, id, parsed.data, request.principal!),
     );
   }
 

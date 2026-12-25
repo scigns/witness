@@ -12,6 +12,39 @@ own subsection, regardless of size — those changes carry obligations for opera
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- Workspace switcher: one signed-in identity can move between every workspace it belongs to, across
+  organisations, and always sees the active workspace, organisation and role.
+- Optional last day of access on a workspace membership, set from the program's Manage page.
+
+### Security and migration
+
+- **Records were readable across organisations.** `/api/v1/records` accepted any signed-in user with
+  a role anywhere. It is replaced by `/api/v1/workspaces/:workspaceId/records`, filtered and
+  authorised by workspace (ADR-0035).
+- **Knowledge was reachable across organisations.** Knowledge routes authorised only the organisation
+  in the URL, so a member of one organisation could name another organisation's workspace beside it.
+  They are now authorised for the workspace, which must belong to that organisation. Provenance and
+  neighbourhood lookups are limited to that workspace too.
+- A suspended, revoked or expired workspace membership now closes that workspace even to someone
+  with an organisation role. Only an organisation administrator can restrict another one (ADR-0035).
+- Concurrent membership changes can no longer undo a revocation.
+- Workspace and organisation lists no longer include places where the caller's membership is
+  suspended, revoked or expired.
+- Migration `20261225050000_workspace_scoped_records_and_membership_expiry` is additive.
+
+### Operator actions required
+
+- Run `scripts/ops/preflight-workspace-scoping.sql` (read-only) before migrating. It lists records
+  that need a workspace, knowledge rows written across organisations, and people who will lose access.
+- Records created before this migration have no workspace and are withheld from every user. Decide
+  which workspace each belongs to and set `record.workspace_id`. Nothing is deleted or guessed.
+
+---
+
 ## [0.4.0] — 2026-09-01 — Controlled Commercial Settlement Release
 
 > **Witness Institutional Pilot — provider-neutral paid activation under explicit operator control.**

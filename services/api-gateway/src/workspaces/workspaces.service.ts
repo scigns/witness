@@ -14,6 +14,9 @@ import {
   createActor,
   createAuditEvent,
   createWorkspace,
+  isInGoodStanding,
+  isMembershipUsable,
+  isWorkspaceAccessRestricted,
   reopenWorkspace,
   toActorId,
   toAuditEventId,
@@ -22,6 +25,7 @@ import {
   transitionWorkspace,
   updateWorkspaceDetails,
   type Actor,
+  type MembershipState,
   type Workspace,
   type WorkspaceOutcome,
   type WorkspaceStatus as DomainWorkspaceStatus,
@@ -38,11 +42,13 @@ export class WorkspacesService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * A real, verified session only sees workspaces it can reach: a direct
-   * workspace membership, or membership in the workspace's parent
-   * organisation (mirrors the "an organisation administrator's remit
-   * extends to the workspaces under their organisation" cascade in
-   * `RoleResolutionService`). The unverified `X-Witness-Dev-User` path is
+   * A real, verified session only sees workspaces it can reach: a usable
+   * direct workspace membership, or a *role* in the workspace's parent
+   * organisation backed by a membership in good standing (exactly the cascade
+   * `RoleResolutionService.tiersForWorkspace` applies). Suspended, revoked and
+   * expired memberships reach nothing, even through an organisation role, and organisation membership with no
+   * role grants nothing (ADR-0028), so neither may surface a workspace's name
+   * or description here. The unverified `X-Witness-Dev-User` path is
    * untouched — see `OrganisationsService.list` for why.
    */
   async list(principal: Principal): Promise<WorkspaceSummary[]> {
@@ -55,7 +61,10 @@ export class WorkspacesService {
           : {
               OR: [
                 { id: { in: reach.workspaceIds } },
-                { organisationId: { in: reach.organisationIds } },
+                {
+                  organisationId: { in: reach.organisationIds },
+                  id: { notIn: reach.restrictedWorkspaceIds },
+                },
               ],
             },
       orderBy: { createdAt: 'desc' },
@@ -66,26 +75,50 @@ export class WorkspacesService {
   }
 
   /** `null` means "unscoped — return everything" (the dev-header path). */
-  private async memberReach(
-    principal: Principal,
-  ): Promise<{ workspaceIds: string[]; organisationIds: string[] } | null> {
+  private async memberReach(principal: Principal): Promise<{
+    workspaceIds: string[];
+    restrictedWorkspaceIds: string[];
+    organisationIds: string[];
+  } | null> {
     if (!principal.subject.startsWith('user:')) return null;
 
     const userId = principal.subject.slice('user:'.length);
-    const [workspaceMemberships, organisationMemberships] = await Promise.all([
+    const [workspaceMemberships, organisationMemberships, organisationRoles] = await Promise.all([
       this.prisma.workspaceMembership.findMany({
         where: { userId },
-        select: { workspaceId: true },
+        select: { workspaceId: true, state: true, expiresAt: true },
       }),
       this.prisma.organisationMembership.findMany({
         where: { userId },
+        select: { organisationId: true, state: true },
+      }),
+      this.prisma.roleAssignment.findMany({
+        where: { userId, organisationId: { not: null } },
         select: { organisationId: true },
       }),
     ]);
 
+    const now = new Date();
+    const organisationsWithRole = new Set(organisationRoles.map((r) => r.organisationId));
+
+    const direct = workspaceMemberships.map((m) => ({
+      workspaceId: m.workspaceId,
+      state: m.state as MembershipState,
+      expiresAt: m.expiresAt,
+    }));
+
     return {
-      workspaceIds: workspaceMemberships.map((m) => m.workspaceId),
-      organisationIds: organisationMemberships.map((m) => m.organisationId),
+      workspaceIds: direct.filter((m) => isMembershipUsable(m, now)).map((m) => m.workspaceId),
+      restrictedWorkspaceIds: direct
+        .filter((m) => isWorkspaceAccessRestricted(m, now))
+        .map((m) => m.workspaceId),
+      organisationIds: organisationMemberships
+        .filter(
+          (m) =>
+            isInGoodStanding(m.state as MembershipState) &&
+            organisationsWithRole.has(m.organisationId),
+        )
+        .map((m) => m.organisationId),
     };
   }
 
