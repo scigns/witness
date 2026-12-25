@@ -487,7 +487,7 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
     expect(account['profiles']).toMatchObject([{ title: 'My own title' }]);
     expect(read('account-history.json').at(-1)).toMatchObject({ action: 'user.data_exported' });
 
-    expect(read<Json>('manifest.json')['notIncluded']).toContain('history_of_deleted_items');
+    expect(read<Json>('manifest.json')['notIncluded']).toContain('deleted_items');
 
     expect(raw).not.toContain(foreign);
     expect(raw).not.toContain(colleague.id);

@@ -53,7 +53,7 @@ describe('organisation data export', () => {
     const fetched = vi.spyOn(api, 'exportOrganisation').mockResolvedValue(new Blob(['zip']));
     await open();
 
-    expect(screen.getByText(/not yet a complete copy/u)).toBeTruthy();
+    expect(screen.getByText(/Of deleted items, only the history is/u)).toBeTruthy();
     expect(screen.getByText(/do not now agree to your own use/u)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: NAME }));
     await waitFor(() => expect(screen.getByText('Your copy has been downloaded.')).toBeTruthy());

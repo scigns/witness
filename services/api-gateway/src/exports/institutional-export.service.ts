@@ -25,13 +25,14 @@ import {
   type NamePerson,
   type WorkspaceArchive,
 } from './exports.service.js';
+import { deletedFrom } from './deleted-items.js';
 import type { AuditSubjects, ExportTransaction } from './workspace-content.js';
 import type { ZipDownload } from './zip-download.js';
 
 const WORKSPACE_FILES = `*.json                 Everything in the workspace, one file per kind of item.
 files/                 Files uploaded there.
 members.json           Who belongs or belonged to it, and their roles.
-history.json           Its audit trail.
+history.json           Its audit trail, including that of items since deleted.
 people.json            Who or what the ids ending in "ById" refer to. Empty
                        where that may be a participant. The others are user
                        ids: members.json names the members.`;
@@ -54,8 +55,7 @@ withdrawing.
 Personal workspaces, which belong to their owners. Profiles, which belong to the
 people who wrote them. Invitations, join links and other credentials. Billing.
 
-The history of items since deleted. Witness still holds it, but cannot yet tell
-which workspace it came from. This copy is incomplete in that respect.
+Items since deleted. Only their history is here.
 `;
 
 const WORKSPACE_README = `A Witness workspace
@@ -97,7 +97,7 @@ const NOT_INCLUDED = [
   'member_profiles',
   'invitations_and_credentials',
   'billing',
-  'history_of_deleted_items',
+  'deleted_items',
 ] as const;
 
 interface CollectedWorkspace {
@@ -253,6 +253,7 @@ export class InstitutionalExportService {
             { type: 'organisation', ids: [organisationId] },
             { type: 'consent_template', ids: consentTemplates.map(({ id }) => id) },
             ...membershipSubjects('organisation_membership', members),
+            ...(await deletedFrom(tx, { organisationId: [organisationId] })),
           ],
           nameStaff,
         ),

@@ -121,7 +121,7 @@ function PersonalDataExport({ hasPersonalWorkspace }: { hasPersonalWorkspace: bo
           ? ', and everything in your personal workspace with its files and history'
           : ''}
         . Your organisations’ content is not included, even what you contributed. Ask them for that.
-        Nor, for now, is the history of items you have deleted.
+        Of items you have deleted, only the history is included.
       </p>
       {hasPersonalWorkspace && (
         <p>

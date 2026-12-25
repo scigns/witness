@@ -36,7 +36,8 @@ account-history.json     The audit trail of your account and profiles.
 workspace/               Everything in your personal workspace, one file per
                          kind of item. Missing if you never created one.
 workspace/files/         Files you uploaded there.
-workspace/history.json   The audit trail of that workspace.
+workspace/history.json   The audit trail of that workspace, including that of
+                         items since deleted.
 workspace/people.json    Who or what the ids ending in "ById" refer to. Empty
                          where that is another person.
 manifest.json            Every file here with its size and SHA-256 checksum,
@@ -55,9 +56,7 @@ account of any participant not openly named, which participant gave evidence
 that is not attributed to them, notes about participants, and the detail of
 their consent decisions.
 
-The history of items you have since deleted. Witness still holds it, but
-cannot yet tell which workspace it came from. This copy is incomplete in that
-respect.
+Items you have since deleted. Only their history is here.
 `;
 
 /** For software reading the archive: the same as the README says to a person. */
@@ -66,7 +65,7 @@ const NOT_INCLUDED = [
   'other_people_in_history',
   'restricted_participant_details',
   'content_without_participant_consent',
-  'history_of_deleted_items',
+  'deleted_items',
 ] as const;
 
 interface Collected {
