@@ -38,6 +38,11 @@ function fakePrisma() {
   const actors: Record<string, unknown>[] = [];
   const auditEvents: Record<string, unknown>[] = [];
 
+  const memberUser = (row: Record<string, unknown>) => ({
+    ...users.find((u) => u['id'] === row['userId']),
+    organisationMemberships: [{ state: 'active' }],
+  });
+
   const prisma = {
     workspace: {
       findUnique: async ({ where }: { where: { id: string } }) => {
@@ -80,12 +85,12 @@ function fakePrisma() {
                   m['userId'] === where.workspaceId_userId!.userId,
               );
         if (row === undefined) return null;
-        return { ...row, user: users.find((u) => u['id'] === row['userId']) };
+        return { ...row, user: memberUser(row) };
       },
       findMany: async ({ where }: { where: { workspaceId: string } }) =>
         workspaceMemberships
           .filter((m) => m['workspaceId'] === where.workspaceId)
-          .map((m) => ({ ...m, user: users.find((u) => u['id'] === m['userId']) })),
+          .map((m) => ({ ...m, user: memberUser(m) })),
       create: async ({ data }: { data: Record<string, unknown> }) => {
         // Columns the caller omitted come back as NULL, as PostgreSQL returns them.
         workspaceMemberships.push({

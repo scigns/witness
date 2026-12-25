@@ -72,11 +72,43 @@ export function isMembershipUsable(
 }
 
 /**
+ * What decides whether a direct workspace membership still gives access.
+ * `organisationState` is the holder's membership of the workspace's own
+ * organisation, or `null` if they have none.
+ */
+export interface WorkspaceStanding {
+  readonly state: MembershipState;
+  readonly expiresAt: Date | null;
+  /** Set only for an external collaborator (ADR-0028). */
+  readonly affiliationType: string | null;
+  readonly organisationState: MembershipState | null;
+}
+
+/**
+ * Whether an internal workspace membership has lost the organisation
+ * membership it was granted on. An internal member is in the workspace
+ * *because* they belong to its organisation, so that access ends with it. An
+ * external collaborator was authorised on their own invitation and is judged
+ * on their own membership alone.
+ */
+export function hasLostInstitutionalStanding(membership: WorkspaceStanding): boolean {
+  return (
+    membership.affiliationType === null &&
+    (membership.organisationState === null || !isInGoodStanding(membership.organisationState))
+  );
+}
+
+/** Whether a direct workspace membership gives access right now. */
+export function isWorkspaceMembershipUsable(membership: WorkspaceStanding, now: Date): boolean {
+  return isMembershipUsable(membership, now) && !hasLostInstitutionalStanding(membership);
+}
+
+/**
  * Whether a direct workspace membership *closes* the workspace to its holder.
  *
  * The one rule for combining direct and inherited authority (ADR-0035): a
- * workspace membership that is suspended, revoked or past its end date
- * overrides every role inherited from the parent organisation. Having no
+ * workspace membership that is suspended, revoked, past its end date or left
+ * without the organisation membership it depended on overrides every role inherited from the parent organisation. Having no
  * direct membership (`null`) is not a restriction, which is how an
  * organisation administrator reaches a workspace they were never added to.
  *
@@ -84,11 +116,8 @@ export function isMembershipUsable(
  * expired membership; `revoked` stays terminal.
  */
 export function isWorkspaceAccessRestricted(
-  membership: {
-    readonly state: MembershipState;
-    readonly expiresAt?: Date | null | undefined;
-  } | null,
+  membership: WorkspaceStanding | null,
   now: Date,
 ): boolean {
-  return membership !== null && !isMembershipUsable(membership, now);
+  return membership !== null && !isWorkspaceMembershipUsable(membership, now);
 }

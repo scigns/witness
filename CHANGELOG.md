@@ -32,6 +32,11 @@ own subsection, regardless of size — those changes carry obligations for opera
 - A suspended, revoked or expired workspace membership now closes that workspace even to someone
   with an organisation role. Only an organisation administrator can restrict another one (ADR-0035).
 - Concurrent membership changes can no longer undo a revocation.
+- **Leaving an organisation ends the workspace access that came from it.** External collaborators and
+  memberships of other organisations are unaffected. Someone who left can return through a new
+  external invitation, with only the role it names. A capture link
+  minted by a signed-in join stops working when that person's access ends. The members list marks memberships that no
+  longer give access.
 - **Audit actors are identified by an immutable internal reference, not by display name.** Two people
   with the same name shared one audit identity, and a session participant could choose a pseudonym
   that matched a real member. Migration `20261225060000_actor_identity` is additive. Actors recorded

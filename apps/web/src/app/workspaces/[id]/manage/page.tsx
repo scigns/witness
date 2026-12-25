@@ -739,6 +739,11 @@ export default function ManageWorkspacePage({ params }: { params: Promise<{ id: 
                       </td>
                       <td className="py-3 pr-4">
                         <MembershipStateBadge state={membership.state} />
+                        {membership.organisationAccessEnded && (
+                          <p className="mt-1 text-xs font-medium">
+                            No access: organisation membership is not active
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 pr-4">
                         <RoleAssignmentControl

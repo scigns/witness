@@ -417,6 +417,71 @@ describe.skipIf(prisma === null)(
       }
     });
 
+    it.each([
+      ['the workspace', 'workspace'],
+      ['the organisation', 'organisation'],
+    ])(
+      'THREAT: a capture link stops working when its holder is removed from %s',
+      async (_name, from) => {
+        const userId = randomUUID();
+        await db.user.create({
+          data: {
+            id: userId,
+            email: `${userId}@test.example`,
+            displayName: 'Leaver',
+            accountState: 'active',
+          },
+        });
+        try {
+          await db.organisationMembership.create({
+            data: { id: randomUUID(), organisationId, userId, state: 'active' },
+          });
+          await db.workspaceMembership.create({
+            data: { id: randomUUID(), workspaceId, userId, state: 'active' },
+          });
+          const sessionId = await createOpenSessionWithConsent();
+          const link = await joinService.create(
+            workspaceId,
+            sessionId,
+            { governanceMode: 'invited_only', expiresInMinutes: 60 },
+            FACILITATOR,
+          );
+          const { token } = await new SessionService(db).issue(userId, 60);
+          const { captureToken } = await joinService.join(
+            link.token,
+            { clientRequestId: randomUUID() },
+            { ...fakeHttpRequest(), headers: { authorization: `Bearer ${token}` } } as never,
+          );
+          expect((await capture.context(captureToken)).sessionId).toBe(sessionId);
+
+          if (from === 'workspace') {
+            await db.workspaceMembership.updateMany({
+              where: { userId },
+              data: { state: 'revoked' },
+            });
+          } else {
+            await db.organisationMembership.updateMany({
+              where: { userId },
+              data: { state: 'revoked' },
+            });
+          }
+
+          await expect(capture.context(captureToken)).rejects.toMatchObject({
+            response: { error: { code: 'WORKSPACE_ACCESS_ENDED' } },
+          });
+        } finally {
+          await db.authSession.deleteMany({ where: { userId } });
+          await db.workspaceMembership.deleteMany({ where: { userId } });
+          await db.organisationMembership.deleteMany({ where: { userId } });
+          await db.sessionParticipant.updateMany({
+            where: { linkedUserId: userId },
+            data: { linkedUserId: null },
+          });
+          await db.user.delete({ where: { id: userId } });
+        }
+      },
+    );
+
     it('THREAT: an invalid capture token is rejected', async () => {
       await expect(
         capture.captureEvidence('not-a-real-token', {

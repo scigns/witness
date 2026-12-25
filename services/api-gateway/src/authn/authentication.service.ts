@@ -19,7 +19,6 @@ import {
   activateAccount,
   assertAccountAccessible,
   isInGoodStanding,
-  isMembershipUsable,
   isWorkspaceAccessRestricted,
   linkIdentity,
   normaliseEmail,
@@ -32,6 +31,7 @@ import {
   type MembershipState,
   type User,
   type WitnessRole,
+  type WorkspaceStanding,
 } from '@witness/domain';
 import type {
   CurrentUserView,
@@ -451,10 +451,17 @@ export class AuthenticationService {
         : null;
 
     const now = new Date();
+    const organisationStates = new Map(
+      organisationMemberships.map((m) => [m.organisation.id, m.state as MembershipState]),
+    );
+    const standingOf = (m: (typeof workspaceMemberships)[number]): WorkspaceStanding => ({
+      state: m.state as MembershipState,
+      expiresAt: m.expiresAt,
+      affiliationType: m.affiliationType,
+      organisationState: organisationStates.get(m.workspace.organisationId) ?? null,
+    });
     const explicitWorkspaces = workspaceMemberships
-      .filter((m) =>
-        isMembershipUsable({ state: m.state as MembershipState, expiresAt: m.expiresAt }, now),
-      )
+      .filter((m) => !isWorkspaceAccessRestricted(standingOf(m), now))
       .map((m) => ({
         id: m.workspace.id,
         name: m.workspace.name,
@@ -483,12 +490,7 @@ export class AuthenticationService {
     // Must not reappear below through an organisation role (ADR-0035).
     const restrictedWorkspaceIds = new Set(
       workspaceMemberships
-        .filter((m) =>
-          isWorkspaceAccessRestricted(
-            { state: m.state as MembershipState, expiresAt: m.expiresAt },
-            now,
-          ),
-        )
+        .filter((m) => isWorkspaceAccessRestricted(standingOf(m), now))
         .map((m) => m.workspace.id),
     );
 

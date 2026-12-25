@@ -55,6 +55,8 @@ function fakePrisma(options: {
   const workspaceMemberships = (options.workspaceMemberships ?? []).map((m) => ({
     state: 'active',
     expiresAt: null,
+    affiliationType: 'independent',
+    workspace: { organisationId: ORG_1 },
     ...m,
   }));
   const organisationMemberships = (options.organisationMemberships ?? []).map((m) => ({

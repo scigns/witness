@@ -1,15 +1,15 @@
 # ADR-0035: The URL names the active workspace, and every record belongs to one
 
-| | |
-|---|---|
-| **Status** | Proposed |
-| **Date** | 2026-12-25 |
-| **Deciders** | Engineering (this slice), pending founder ratification |
-| **Consulted** | `docs/architecture/TENANCY_RECONCILIATION_RECOMMENDATION.md` |
-| **Informed** | Architecture, Security, Mobile |
-| **Supersedes** | — |
-| **Related** | ADR-0013, ADR-0028, ADR-0034 |
-| **Principles engaged** | P1, P3, P6 |
+|                        |                                                              |
+| ---------------------- | ------------------------------------------------------------ |
+| **Status**             | Proposed                                                     |
+| **Date**               | 2026-12-25                                                   |
+| **Deciders**           | Engineering (this slice), pending founder ratification       |
+| **Consulted**          | `docs/architecture/TENANCY_RECONCILIATION_RECOMMENDATION.md` |
+| **Informed**           | Architecture, Security, Mobile                               |
+| **Supersedes**         | —                                                            |
+| **Related**            | ADR-0013, ADR-0028, ADR-0034                                 |
+| **Principles engaged** | P1, P3, P6                                                   |
 
 ## Context
 
@@ -56,12 +56,19 @@ External collaborators also had no end date: access lasted until somebody rememb
    the workspace is not in that organisation.
 7. **Membership changes are serialised.** The row is locked, read, decided and written in one
    transaction, so nothing can write over a revocation.
-8. **Clients may remember the last workspace as a convenience only.** With several workspaces and
+8. **Access derived from an organisation ends with it** (founder decision, 2026-12-25). An internal
+   workspace membership gives nothing once its holder's membership of that workspace's organisation
+   is revoked or suspended. External collaborators (ADR-0028) are judged on their own membership,
+   and other organisations are unaffected. It is evaluated on read, so there is no cascade to fail
+   part way. Someone who left may return only by accepting a new external invitation, on its terms.
+   A capture token minted by a signed-in join is checked the same way on every use.
+9. **Clients may remember the last workspace as a convenience only.** With several workspaces and
    none remembered, the person chooses. The browser and the mobile app read the same `/api/v1/me`
    contract.
 
-This amends ADR-0028 in one respect: role resolution now considers a restricting workspace
-membership before inherited roles. How memberships and roles come to exist is unchanged.
+This amends ADR-0028 in two respects: role resolution considers a restricting workspace membership
+before inherited roles, and internal workspace access no longer outlives organisation membership.
+How memberships and roles come to exist is unchanged.
 
 ## Options considered
 
@@ -90,9 +97,9 @@ re-admitted to the same workspace, because membership is unique per person and w
 
 ### Not decided here
 
-- Whether losing organisation membership should also end an internal member's direct workspace
-  access. Today it does not (ADR-0028), so both must be revoked.
-- Whether a revoked person can be re-admitted, and whether an institutional override is wanted.
+- Whether a person revoked from a workspace itself can be re-admitted.
+- An institutional override, deferred to the delegated governance work. No administrator bypass is
+  to be added before then.
 - Personal workspaces, per-workspace profiles, end dates on organisation
   memberships, and database row-level security.
 

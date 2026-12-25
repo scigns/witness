@@ -297,6 +297,66 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
       expect(roleAudit.map((e) => e.action)).toContain('role_assignment.created');
     });
 
+    it('someone who left the organisation returns only on the terms of a new invitation', async () => {
+      const email = `former-${randomUUID()}@org-a.example`;
+      const userId = await createUser(email);
+      const principal: Principal = {
+        subject: `user:${userId}`,
+        displayName: 'Former member',
+        kind: 'human',
+        roles: [],
+      };
+      const organisation = { organisationId: organisationAId, userId };
+      await db.organisationMembership.create({
+        data: { id: randomUUID(), ...organisation, state: 'active' },
+      });
+      const membershipId = randomUUID();
+      await db.workspaceMembership.create({
+        data: { id: membershipId, workspaceId: workspaceA2Id, userId, state: 'active' },
+      });
+      await db.roleAssignment.create({
+        data: {
+          id: randomUUID(),
+          scopeType: 'workspace',
+          workspaceId: workspaceA2Id,
+          userId,
+          role: 'facilitator',
+        },
+      });
+      const { svc, tokens } = spyingService();
+      await svc.create(
+        workspaceA2Id,
+        { invitedEmail: email, role: 'reader', affiliationType: 'independent' },
+        ADMIN_PRINCIPAL,
+      );
+      const accept = () => svc.accept(tokens[0] as string, userId, email, principal);
+      const tiers = () =>
+        new RoleResolutionService(db).scopedGrantTiers(userId, {
+          type: 'workspace',
+          workspaceId: workspaceA2Id,
+        });
+
+      // Still an internal member: an invitation must not rewrite that.
+      await expect(accept()).rejects.toMatchObject({
+        response: { error: { code: 'DUPLICATE_MEMBERSHIP' } },
+      });
+
+      await db.organisationMembership.update({
+        where: { organisationId_userId: organisation },
+        data: { state: 'revoked' },
+      });
+      expect(await tiers()).toEqual([]);
+
+      await accept();
+      expect(await tiers()).toEqual(['reader']);
+      expect(
+        await db.auditEvent.count({
+          where: { subjectId: membershipId, action: 'workspace_membership.became_external' },
+        }),
+      ).toBe(1);
+      await db.auditEvent.deleteMany({ where: { subjectId: membershipId } });
+    });
+
     it('1: an expired invitation cannot be accepted, even while its stored status is still pending', async () => {
       const email = `expired-${randomUUID()}@partner.example`;
       const { svc, tokens } = spyingService();

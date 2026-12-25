@@ -88,7 +88,13 @@ function fakePrisma(options: {
       findMany: async ({ where }: { where: { userId: string; workspaceId: { in: string[] } } }) => {
         calls.workspaceFindMany += 1;
         if (where.userId !== USER_1) return [];
-        return workspaceMemberships.filter((m) => where.workspaceId.in.includes(m.workspaceId));
+        return workspaceMemberships
+          .filter((m) => where.workspaceId.in.includes(m.workspaceId))
+          .map((m) => ({
+            ...m,
+            affiliationType: 'independent',
+            workspace: { organisation: { memberships: [] } },
+          }));
       },
     },
   };

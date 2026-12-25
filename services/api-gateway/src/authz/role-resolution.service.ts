@@ -38,7 +38,7 @@ import { Injectable } from '@nestjs/common';
 
 import {
   isInGoodStanding,
-  isMembershipUsable,
+  isWorkspaceMembershipUsable,
   isWorkspaceAccessRestricted,
   type MembershipState,
   type WitnessRole,
@@ -224,7 +224,7 @@ export class RoleResolutionService {
       }),
       this.prisma.workspaceMembership.findUnique({
         where: { workspaceId_userId: { workspaceId, userId } },
-        select: { state: true, expiresAt: true },
+        select: { state: true, expiresAt: true, affiliationType: true },
       }),
       this.prisma.roleAssignment.findMany({
         where: { userId, organisationId: workspace.organisationId },
@@ -244,6 +244,8 @@ export class RoleResolutionService {
         : {
             state: workspaceMembership.state as MembershipState,
             expiresAt: workspaceMembership.expiresAt,
+            affiliationType: workspaceMembership.affiliationType,
+            organisationState: (organisationMembership?.state ?? null) as MembershipState | null,
           };
 
     // Before either source of authority is read: a direct restriction closes
@@ -291,7 +293,20 @@ export class RoleResolutionService {
         ? Promise.resolve([])
         : this.prisma.workspaceMembership.findMany({
             where: { userId, workspaceId: { in: workspaceIds } },
-            select: { workspaceId: true, state: true, expiresAt: true },
+            select: {
+              workspaceId: true,
+              state: true,
+              expiresAt: true,
+              affiliationType: true,
+              // Only this user's own membership of the workspace's organisation.
+              workspace: {
+                select: {
+                  organisation: {
+                    select: { memberships: { where: { userId }, select: { state: true } } },
+                  },
+                },
+              },
+            },
           }),
     ]);
 
@@ -306,7 +321,16 @@ export class RoleResolutionService {
       goodWorkspaces: new Set(
         workspaceMemberships
           .filter((m) =>
-            isMembershipUsable({ state: m.state as MembershipState, expiresAt: m.expiresAt }, now),
+            isWorkspaceMembershipUsable(
+              {
+                state: m.state as MembershipState,
+                expiresAt: m.expiresAt,
+                affiliationType: m.affiliationType,
+                organisationState: (m.workspace.organisation.memberships[0]?.state ??
+                  null) as MembershipState | null,
+              },
+              now,
+            ),
           )
           .map((m) => m.workspaceId),
       ),

@@ -376,7 +376,7 @@ export class SessionsService {
       }),
       this.prisma.workspaceMembership.findUnique({
         where: { workspaceId_userId: { workspaceId, userId } },
-        select: { state: true, expiresAt: true },
+        select: { state: true, expiresAt: true, affiliationType: true },
       }),
     ]);
 
@@ -386,6 +386,8 @@ export class SessionsService {
         {
           state: workspaceMembership.state as MembershipState,
           expiresAt: workspaceMembership.expiresAt,
+          affiliationType: workspaceMembership.affiliationType,
+          organisationState: (membership?.state ?? null) as MembershipState | null,
         },
         new Date(),
       )

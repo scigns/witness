@@ -92,6 +92,14 @@ describe.skipIf(prisma === null)('records are workspace-scoped (live PostgreSQL)
         accountState: 'active',
       },
     });
+    await db.organisationMembership.createMany({
+      data: [orgA, orgB].map((organisationId) => ({
+        id: randomUUID(),
+        organisationId,
+        userId,
+        state: 'active',
+      })),
+    });
     await db.workspaceMembership.createMany({
       data: [
         { id: membershipA, workspaceId: workspaceA, userId, state: 'active' },
@@ -119,6 +127,7 @@ describe.skipIf(prisma === null)('records are workspace-scoped (live PostgreSQL)
     await db.source.deleteMany({ where: { id: { in: rows.map((r) => r.sourceId) } } });
     await db.roleAssignment.deleteMany({ where: { userId } });
     await db.workspaceMembership.deleteMany({ where: { userId } });
+    await db.organisationMembership.deleteMany({ where: { userId } });
     await db.workspace.deleteMany({ where: { id: { in: [workspaceA, workspaceB] } } });
     await db.organisation.deleteMany({ where: { id: { in: [orgA, orgB] } } });
     await db.user.delete({ where: { id: userId } });

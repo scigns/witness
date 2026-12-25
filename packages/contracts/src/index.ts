@@ -1937,6 +1937,11 @@ export interface WorkspaceMembershipView {
   expiresAt: string | null;
   /** Server-computed: the end date has passed, so the membership no longer grants anything. */
   expired: boolean;
+  /**
+   * An internal member whose membership of the workspace's organisation has
+   * ended or is suspended, so this membership gives no access whatever `state` says.
+   */
+  organisationAccessEnded: boolean;
   permittedActions: MembershipAction['action'][];
   createdAt: string;
   updatedAt: string;

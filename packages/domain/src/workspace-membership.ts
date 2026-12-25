@@ -24,6 +24,7 @@ import type { Actor } from './actor.js';
 import type { PendingAuditEvent } from './audit.js';
 import {
   assertMembershipTransition,
+  hasLostInstitutionalStanding,
   isInGoodStanding,
   type MembershipState,
 } from './membership.js';
@@ -182,6 +183,45 @@ export function addExternalWorkspaceCollaborator(input: {
         affiliationType: membership.affiliationType ?? '',
         viaInvitationId: membership.viaInvitationId ?? '',
       },
+    },
+  };
+}
+
+/**
+ * Turn an internal membership whose organisation membership has ended into an
+ * external collaboration, on the strength of a newly accepted invitation. The
+ * person's old access does not come back: `collaboration` replaces its terms.
+ *
+ * Refused for anyone who still has access, and for a membership that was
+ * itself revoked, which is terminal.
+ */
+export function continueAsExternalCollaborator(
+  existing: WorkspaceMembership,
+  organisationState: MembershipState | null,
+  collaboration: WorkspaceMembershipOutcome,
+): WorkspaceMembershipOutcome {
+  if (
+    existing.state === 'revoked' ||
+    !hasLostInstitutionalStanding({ ...existing, organisationState })
+  ) {
+    throw new InvariantViolation(
+      existing.state === 'revoked'
+        ? 'This person’s access to the workspace was revoked, which cannot be reversed by an invitation.'
+        : 'This person is already a member of the workspace.',
+      existing.state === 'revoked' ? 'MEMBERSHIP_REVOKED' : 'DUPLICATE_MEMBERSHIP',
+    );
+  }
+
+  return {
+    membership: {
+      ...collaboration.membership,
+      id: existing.id,
+      createdAt: existing.createdAt,
+    },
+    event: {
+      ...collaboration.event,
+      action: 'workspace_membership.became_external',
+      metadata: { ...collaboration.event.metadata, from: existing.state },
     },
   };
 }

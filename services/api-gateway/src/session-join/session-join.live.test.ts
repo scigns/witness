@@ -392,13 +392,20 @@ describe.skipIf(prisma === null)(
     it.each([
       ['suspended', { state: 'suspended' }],
       ['revoked', { state: 'revoked' }],
+      ['derived from an organisation they left', { state: 'active', affiliationType: null }],
       ['expired', { state: 'active', expiresAt: new Date(Date.now() - 1_000) }],
     ])(
       'THREAT: a member whose access is %s cannot return as a verified guest or an invitee',
       async (_name, membership) => {
         const userId = await createUser(`ended-${randomUUID()}@join-org.example`);
         await db.workspaceMembership.create({
-          data: { id: randomUUID(), workspaceId, userId, ...membership },
+          data: {
+            id: randomUUID(),
+            workspaceId,
+            userId,
+            affiliationType: 'independent',
+            ...membership,
+          },
         });
         const { token: bearer } = await new SessionService(db).issue(userId, 60);
 
@@ -453,7 +460,13 @@ describe.skipIf(prisma === null)(
 
       const memberUserId = await createUser(`member-${randomUUID()}@join-org.example`);
       await db.workspaceMembership.create({
-        data: { id: randomUUID(), workspaceId, userId: memberUserId, state: 'active' },
+        data: {
+          id: randomUUID(),
+          workspaceId,
+          userId: memberUserId,
+          state: 'active',
+          affiliationType: 'independent',
+        },
       });
       const sessions = new SessionService(db);
       const { token: bearer } = await sessions.issue(memberUserId, 60);

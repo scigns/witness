@@ -14,7 +14,7 @@ import {
   createAuditEvent,
   createWorkspace,
   isInGoodStanding,
-  isMembershipUsable,
+  isWorkspaceMembershipUsable,
   isWorkspaceAccessRestricted,
   reopenWorkspace,
   toAuditEventId,
@@ -84,7 +84,13 @@ export class WorkspacesService {
     const [workspaceMemberships, organisationMemberships, organisationRoles] = await Promise.all([
       this.prisma.workspaceMembership.findMany({
         where: { userId },
-        select: { workspaceId: true, state: true, expiresAt: true },
+        select: {
+          workspaceId: true,
+          state: true,
+          expiresAt: true,
+          affiliationType: true,
+          workspace: { select: { organisationId: true } },
+        },
       }),
       this.prisma.organisationMembership.findMany({
         where: { userId },
@@ -99,14 +105,21 @@ export class WorkspacesService {
     const now = new Date();
     const organisationsWithRole = new Set(organisationRoles.map((r) => r.organisationId));
 
+    const organisationStates = new Map(
+      organisationMemberships.map((m) => [m.organisationId, m.state as MembershipState]),
+    );
     const direct = workspaceMemberships.map((m) => ({
       workspaceId: m.workspaceId,
       state: m.state as MembershipState,
       expiresAt: m.expiresAt,
+      affiliationType: m.affiliationType,
+      organisationState: organisationStates.get(m.workspace.organisationId) ?? null,
     }));
 
     return {
-      workspaceIds: direct.filter((m) => isMembershipUsable(m, now)).map((m) => m.workspaceId),
+      workspaceIds: direct
+        .filter((m) => isWorkspaceMembershipUsable(m, now))
+        .map((m) => m.workspaceId),
       restrictedWorkspaceIds: direct
         .filter((m) => isWorkspaceAccessRestricted(m, now))
         .map((m) => m.workspaceId),

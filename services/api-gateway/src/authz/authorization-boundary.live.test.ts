@@ -112,9 +112,14 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     });
   }
 
-  async function workspaceRole(userId: string, workspaceId: string, role: WitnessRole) {
+  async function workspaceRole(
+    userId: string,
+    workspaceId: string,
+    role: WitnessRole,
+    affiliationType: string | null = null,
+  ) {
     await db.workspaceMembership.create({
-      data: { id: randomUUID(), workspaceId, userId, state: 'active' },
+      data: { id: randomUUID(), workspaceId, userId, state: 'active', affiliationType },
     });
     await db.roleAssignment.create({
       data: { id: randomUUID(), scopeType: 'workspace', workspaceId, userId, role },
@@ -178,8 +183,8 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     await organisationRole(both, orgA, 'facilitator');
     await organisationRole(outsider, orgB, 'admin');
     await workspaceRole(both, workspaceA1, 'reviewer');
-    await workspaceRole(workspaceAdmin, workspaceA1, 'admin');
-    await workspaceRole(steward, workspaceA1, 'steward');
+    await workspaceRole(workspaceAdmin, workspaceA1, 'admin', 'independent');
+    await workspaceRole(steward, workspaceA1, 'steward', 'independent');
 
     const port = await freePort();
     base = `http://127.0.0.1:${port}`;
@@ -360,6 +365,36 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     await db.auditEvent.deleteMany({ where: { subjectId: { in: ids } } });
     await db.record.deleteMany({ where: { id: { in: ids } } });
     await db.source.deleteMany({ where: { label: run } });
+  });
+
+  it('ending an organisation membership ends the access that came from it, and nothing else', async () => {
+    const member = await user('member-of-both');
+    await organisationRole(member, orgA, 'contributor');
+    await organisationRole(member, orgB, 'contributor');
+    await workspaceRole(member, workspaceA1, 'contributor');
+    await workspaceRole(member, workspaceA2, 'contributor', 'independent');
+    const records = (workspaceId: string) => `/workspaces/${workspaceId}/records`;
+    expect(await status(member, 'GET', records(workspaceA1))).toBe(200);
+
+    await db.organisationMembership.update({
+      where: { organisationId_userId: { organisationId: orgA, userId: member } },
+      data: { state: 'revoked' },
+    });
+
+    // The workspace membership row still says active: it is judged on read.
+    expect(await status(member, 'GET', records(workspaceA1))).toBe(403);
+    // Invited to A2 in their own right, and a member of unrelated B.
+    expect(await status(member, 'GET', records(workspaceA2))).toBe(200);
+    expect(await status(member, 'GET', records(workspaceB))).toBe(200);
+
+    const visible = await visibleWorkspaces(member);
+    expect(visible.me.sort()).toEqual([workspaceA2, workspaceB].sort());
+    expect(visible.list.sort()).toEqual([workspaceA2, workspaceB].sort());
+
+    const listed = (await call(orgAdmin, 'GET', `/workspaces/${workspaceA1}/memberships`)).body as {
+      memberships: { userId: string; organisationAccessEnded: boolean }[];
+    };
+    expect(listed.memberships.find((m) => m.userId === member)?.organisationAccessEnded).toBe(true);
   });
 
   it('an organisation administrator still administers workspaces they were never added to', async () => {

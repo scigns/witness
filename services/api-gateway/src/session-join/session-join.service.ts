@@ -41,8 +41,6 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Request } from 'express';
 
 import {
-  isWorkspaceAccessRestricted,
-  type MembershipState,
   addParticipant,
   assertSessionJoinLinkUsable,
   createSessionJoinLink,
@@ -72,6 +70,7 @@ import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
+import { workspaceStanding } from '../infrastructure/workspace-standing.helper.js';
 import { sessionToken } from '../authn/browser-session.js';
 import { SessionService } from '../authn/session.service.js';
 import type { Principal } from '../authz/authorization.port.js';
@@ -479,18 +478,11 @@ export class SessionJoinService {
       });
     }
 
-    const membership = await this.prisma.workspaceMembership.findUnique({
-      where: { workspaceId_userId: { workspaceId, userId: user.id } },
-      select: { state: true, expiresAt: true },
-    });
-    const direct =
-      membership === null
-        ? null
-        : { state: membership.state as MembershipState, expiresAt: membership.expiresAt };
+    const standing = await workspaceStanding(this.prisma, workspaceId, user.id);
 
     // Checked in both verified modes: being signed in as a guest must not be a
     // way back into a workspace this person's own access was ended in.
-    if (isWorkspaceAccessRestricted(direct, new Date())) {
+    if (standing.ended) {
       throw new ForbiddenException({
         error: {
           code: 'WORKSPACE_ACCESS_ENDED',
@@ -499,7 +491,7 @@ export class SessionJoinService {
       });
     }
 
-    if (governanceMode === 'invited_only' && direct?.state !== 'active') {
+    if (governanceMode === 'invited_only' && standing.directState !== 'active') {
       throw new ForbiddenException({
         error: {
           code: 'NOT_INVITED',
