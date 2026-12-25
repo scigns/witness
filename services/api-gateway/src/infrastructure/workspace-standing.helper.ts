@@ -9,7 +9,7 @@
  */
 
 import {
-  isInGoodStanding,
+  hasLeftOrganisation,
   isWorkspaceAccessRestricted,
   type MembershipState,
 } from '@witness/domain';
@@ -37,10 +37,7 @@ export async function workspaceStanding(
     null) as MembershipState | null;
 
   if (direct === null) {
-    return {
-      ended: organisationState !== null && !isInGoodStanding(organisationState),
-      directState: null,
-    };
+    return { ended: hasLeftOrganisation(organisationState), directState: null };
   }
 
   const directState = direct.state as MembershipState;

@@ -60,7 +60,9 @@ External collaborators also had no end date: access lasted until somebody rememb
    workspace membership gives nothing once its holder's membership of that workspace's organisation
    is revoked or suspended. External collaborators (ADR-0028) are judged on their own membership,
    and other organisations are unaffected. It is evaluated on read, so there is no cascade to fail
-   part way. Someone who left may return only by accepting a new external invitation, on its terms.
+   part way. Someone who left may return only by accepting a new external invitation, on its terms. That
+   invitation cannot lift a suspension or a passed end date on the workspace membership itself; an
+   administrator must do so first, which is audited separately.
    A capture token minted by a signed-in join is checked the same way on every use.
 9. **What a person issued for the institution stays the institution's** (founder decision,
    2026-12-25). When an organisation membership is revoked, one transaction also:
@@ -76,12 +78,22 @@ External collaborators also had no end date: access lasted until somebody rememb
    reassignment, never reassigned automatically. Evidence, decisions, knowledge and past audit events
    are not touched. Suspension withdraws nothing: invitations and links that depend on the suspended
    person are refused while it lasts, and lifting it revives nothing revoked or expired meanwhile.
-   A session is handed over only to someone able to run it there, and once its facilitator has left
-   or is suspended, only by an administrator of the organisation. The audit event of a handover names
+   Answering for something takes a working account and a role that could issue it today, not
+   membership alone. A session is handed over only to someone able to run it there, and once its
+   facilitator no longer could, only by an administrator of the organisation. The audit event of a handover names
    both people, the administrator and the time. The preview is advisory: ending the membership locks
    the affected rows and judges them again.
    Issuing takes a shared lock on the issuer's membership and leaving an exclusive one, so nothing
    can be issued on authority that has just ended. Closing a session revokes its join links too.
+   Retrying a join mints a new capture token, so it meets every condition of a first join except
+   that it takes no further place on the link.
+
+   **Activating an account admits nobody by itself.** Each organisation invitation is judged on its
+   own at sign-in. If nobody can answer for one while another institution's stands, its membership
+   goes `on_hold`: not good standing, so it gives nothing anywhere, and still found and cancelled
+   when its inviter leaves. It is taken up at a later sign-in once someone can answer for it, or when
+   an administrator activates it. An invitation from before responsibility was recorded is shown as
+   such, never attributed, and can be ratified by an administrator.
 
 10. **Clients may remember the last workspace as a convenience only.** With several workspaces and
     none remembered, the person chooses. The browser and the mobile app read the same `/api/v1/me`
@@ -129,5 +141,6 @@ re-admitted to the same workspace, because membership is unique per person and w
 ## Rollback
 
 All added columns are nullable and additive, so the previous application version runs against the migrated
-schema. Rolling the application back restores the unscoped records route, and with it the
+schema. It treats an `on_hold` membership as giving no access, but cannot list its organisation's
+members until that membership is activated or revoked. Rolling the application back restores the unscoped records route, and with it the
 cross-organisation exposure; prefer a forward fix.

@@ -69,6 +69,7 @@ export function StateBadge({ state }: { state: ReviewState }) {
 
 const MEMBERSHIP_STATE_LABELS: Record<MembershipState, string> = {
   invited: 'Invited',
+  on_hold: 'Invitation on hold',
   active: 'Active',
   suspended: 'Suspended',
   revoked: 'Revoked',
@@ -76,6 +77,7 @@ const MEMBERSHIP_STATE_LABELS: Record<MembershipState, string> = {
 
 const MEMBERSHIP_STATE_CLASSES: Record<MembershipState, string> = {
   invited: 'border-current text-[var(--color-ink-muted)]',
+  on_hold: 'border-[var(--color-attention)] text-[var(--color-ink)]',
   active: 'border-[var(--color-ink)] text-[var(--color-ink)]',
   suspended: 'border-[var(--color-attention)] text-[var(--color-ink)]',
   revoked: 'border-[var(--color-attention)] text-[var(--color-ink-muted)]',

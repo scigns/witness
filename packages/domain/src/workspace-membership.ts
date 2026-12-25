@@ -26,6 +26,7 @@ import {
   assertMembershipTransition,
   hasLostInstitutionalStanding,
   isInGoodStanding,
+  isMembershipUsable,
   type MembershipState,
 } from './membership.js';
 import type { UserId, WorkspaceId, WorkspaceInvitationId, WorkspaceMembershipId } from './ids.js';
@@ -192,8 +193,11 @@ export function addExternalWorkspaceCollaborator(input: {
  * external collaboration, on the strength of a newly accepted invitation. The
  * person's old access does not come back: `collaboration` replaces its terms.
  *
- * Refused for anyone who still has access, and for a membership that was
- * itself revoked, which is terminal.
+ * Refused for anyone who still has access, and wherever the membership was
+ * restricted in its own right: an invitation is not authority to lift a
+ * revocation, a suspension or an end date that has passed. An administrator
+ * may lift the last two first, which is audited on its own. An end date still
+ * to come is kept.
  */
 export function continueAsExternalCollaborator(
   existing: WorkspaceMembership,
@@ -212,9 +216,23 @@ export function continueAsExternalCollaborator(
     );
   }
 
+  if (existing.state === 'suspended') {
+    throw new InvariantViolation(
+      'This person’s access to the workspace is suspended. An administrator must lift that first.',
+      'MEMBERSHIP_SUSPENDED',
+    );
+  }
+  if (!isMembershipUsable(existing, collaboration.membership.updatedAt)) {
+    throw new InvariantViolation(
+      'This person’s access to the workspace had an end date that has passed. An administrator must change it first.',
+      'MEMBERSHIP_EXPIRED',
+    );
+  }
+
   return {
     membership: {
       ...collaboration.membership,
+      expiresAt: existing.expiresAt,
       id: existing.id,
       createdAt: existing.createdAt,
     },

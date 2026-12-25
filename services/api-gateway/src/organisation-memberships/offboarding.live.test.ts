@@ -196,6 +196,18 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
   const tokenRevoked = async (id: string) =>
     (await db.participantCaptureToken.findUniqueOrThrow({ where: { id } })).revokedAt !== null;
 
+  /** What a verified identity from the provider goes on to do. */
+  const signInAs = (identity: object) =>
+    (
+      new AuthenticationService(
+        db,
+        { provider: 'keycloak' } as never,
+        new SessionService(db),
+        'http://localhost/callback',
+        30,
+      ) as unknown as { resolveWitnessUser(identity: object): Promise<{ id: string }> }
+    ).resolveWitnessUser(identity);
+
   const events = (subjectId: string, action: string) =>
     db.auditEvent.findMany({
       where: { subjectId, action },
@@ -266,6 +278,7 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
     await db.identityLink.deleteMany({
       where: { userId: { in: invited.map((row) => row.userId) } },
     });
+    await db.authSession.deleteMany({ where: { userId: { in: userIds } } });
     await db.auditEvent.deleteMany({ where: { actor: actors } });
     await db.workspace.deleteMany({ where: { id: { in: [workspaceId, otherWorkspaceId] } } });
     await db.organisation.deleteMany({ where: { id: organisations } });
@@ -387,21 +400,7 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
       { email, displayName: 'New person', role: 'reader' },
       leaver,
     );
-    const authentication = new AuthenticationService(
-      db,
-      { provider: 'keycloak' } as never,
-      new SessionService(db),
-      'http://localhost/callback',
-      30,
-    ) as unknown as {
-      resolveWitnessUser(identity: object): Promise<{ id: string }>;
-    };
-    const signIn = () =>
-      authentication.resolveWitnessUser({
-        subject: `kc-${invited.userId}`,
-        email,
-        emailVerified: true,
-      });
+    const signIn = () => signInAs({ subject: `kc-${invited.userId}`, email, emailVerified: true });
 
     await change(leaver, 'suspend');
     await expect(signIn()).rejects.toMatchObject({ reason: 'invitation_paused' });
@@ -409,6 +408,158 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
 
     await organisationInvitations.takeOver(organisationId, invited.userId, admin);
     await expect(signIn()).resolves.toMatchObject({ id: invited.userId });
+  });
+
+  describe('someone invited to two organisations', () => {
+    async function invitedTwice() {
+      const email = `twice-${randomUUID()}@test.example`;
+      const outsider = await person('Host');
+      await belongs(outsider, otherOrganisationId, 'admin');
+      const here = await organisationInvitations.invite(
+        organisationId,
+        { email, displayName: 'New person', role: 'admin' },
+        leaver,
+      );
+      const there = await organisationInvitations.invite(
+        otherOrganisationId,
+        { email, displayName: 'New person', role: 'reader' },
+        outsider,
+      );
+      const signIn = () =>
+        signInAs({ subject: `kc-${here.userId}`, email, emailVerified: true }) as Promise<{
+          accountState: string;
+        }>;
+      const state = async (id: string) =>
+        (await db.organisationMembership.findUniqueOrThrow({ where: { id } })).state;
+      return { email, here, there, signIn, state };
+    }
+
+    it('signs in for the one that stands, and is admitted to the other only once it does', async () => {
+      const { here, there, signIn, state } = await invitedTwice();
+      await change(leaver, 'suspend');
+
+      await expect(signIn()).resolves.toMatchObject({ accountState: 'active' });
+      expect(await state(there.membershipId)).toBe('invited');
+      expect(await state(here.membershipId)).toBe('on_hold');
+      expect(
+        await events(here.membershipId, 'organisation_membership.invitation_held'),
+      ).toHaveLength(1);
+
+      // Still paused: signing in again changes nothing.
+      await signIn();
+      expect(await state(here.membershipId)).toBe('on_hold');
+      const listed = await organisationInvitations.listPending(organisationId);
+      expect(listed.find((row) => row.userId === here.userId)).toMatchObject({
+        onHold: true,
+        responsibleDisplayName: 'Leaver',
+      });
+
+      await change(leaver, 'activate');
+      expect(await state(here.membershipId)).toBe('on_hold');
+      await signIn();
+      expect(await state(here.membershipId)).toBe('active');
+    });
+
+    it('is still found and cancelled when the inviter leaves, and can be invited afresh', async () => {
+      const { email, here, there, signIn, state } = await invitedTwice();
+      await change(leaver, 'suspend');
+      await signIn();
+      const { id } = await membershipOf(leaver);
+      expect(
+        (await memberships.offboarding(organisationId, id)).pendingInvitations.map((r) => r.id),
+      ).toEqual([here.userId]);
+
+      await change(leaver, 'revoke');
+      expect(await state(here.membershipId)).toBe('revoked');
+      expect(await state(there.membershipId)).toBe('invited');
+      await signIn();
+      expect(await state(here.membershipId)).toBe('revoked');
+
+      await organisationInvitations.invite(
+        organisationId,
+        { email, displayName: 'New person', role: 'reader' },
+        admin,
+      );
+      expect(await state(here.membershipId)).toBe('invited');
+    });
+
+    it('is admitted at the next sign-in once an administrator answers for it', async () => {
+      const { here, signIn, state } = await invitedTwice();
+      await change(leaver, 'suspend');
+      await signIn();
+
+      await organisationInvitations.takeOver(organisationId, here.userId, admin);
+      await change(leaver, 'revoke');
+      expect(await state(here.membershipId)).toBe('on_hold');
+      await signIn();
+      expect(await state(here.membershipId)).toBe('active');
+    });
+
+    it('waits as well when the inviter lost the role, or the account, that sent it', async () => {
+      for (const lose of [
+        () =>
+          db.roleAssignment.updateMany({
+            where: { userId: idOf(leaver), organisationId },
+            data: { role: 'reader' },
+          }),
+        () =>
+          db.user.update({ where: { id: idOf(leaver) }, data: { accountState: 'deactivated' } }),
+      ]) {
+        const { here, signIn, state } = await invitedTwice();
+        await lose();
+        await signIn();
+        expect(await state(here.membershipId)).toBe('on_hold');
+        await db.roleAssignment.updateMany({
+          where: { userId: idOf(leaver), organisationId },
+          data: { role: 'admin' },
+        });
+      }
+    });
+
+    it('someone who had belonged is not quietly readmitted by a new invitation', async () => {
+      const { email, here, signIn } = await invitedTwice();
+      await signIn();
+      await memberships.transition(organisationId, here.membershipId, { action: 'revoke' }, admin);
+
+      await expect(
+        organisationInvitations.invite(
+          organisationId,
+          { email, displayName: 'New person', role: 'reader' },
+          admin,
+        ),
+      ).rejects.toMatchObject({ response: { error: { code: 'DUPLICATE_EMAIL' } } });
+    });
+  });
+
+  it('an old invitation with nobody recorded is shown as such, kept, and can be ratified', async () => {
+    const email = `legacy-${randomUUID()}@test.example`;
+    const { userId, membershipId } = await organisationInvitations.invite(
+      organisationId,
+      { email, displayName: 'New person', role: 'reader' },
+      leaver,
+    );
+    await db.invitationNotification.updateMany({
+      where: { userId },
+      data: { accountableUserId: null },
+    });
+    const listed = async () =>
+      (await organisationInvitations.listPending(organisationId)).find((r) => r.userId === userId);
+
+    await change(leaver, 'revoke');
+    expect(await listed()).toMatchObject({ responsibleDisplayName: null });
+
+    await expect(
+      organisationInvitations.takeOver(organisationId, userId, colleague),
+    ).rejects.toMatchObject({
+      response: { error: { code: 'INSTITUTIONAL_ADMINISTRATOR_REQUIRED' } },
+    });
+    await organisationInvitations.takeOver(organisationId, userId, admin);
+    expect(await listed()).toMatchObject({ responsibleDisplayName: 'Admin' });
+    const [event] = await events(membershipId, 'organisation_membership.invitation_taken_over');
+    expect(event).toMatchObject({
+      metadata: { from: 'not recorded', to: idOf(admin) },
+      actor: { subject: admin.subject },
+    });
   });
 
   describe('handing a session over', () => {
@@ -452,6 +603,41 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
       });
       expect(Date.now() - event!.occurredAt.getTime()).toBeLessThan(60_000);
     });
+
+    it.each([
+      [
+        'role',
+        (userId: string) =>
+          db.roleAssignment.updateMany({ where: { userId }, data: { role: 'reader' } }),
+      ],
+      [
+        'account',
+        (userId: string) =>
+          db.user.update({ where: { id: userId }, data: { accountState: 'suspended' } }),
+      ],
+      [
+        'workspace access',
+        (userId: string) =>
+          db.workspaceMembership.create({
+            data: { id: randomUUID(), workspaceId, userId, state: 'suspended' },
+          }),
+      ],
+    ])(
+      'is an administrator’s decision too once the owner has lost their %s',
+      async (_what, lose) => {
+        const id = await session(leaver, 'scheduled');
+        // While they are able to run it, any facilitator may arrange a change.
+        await expect(
+          give(await session(leaver, 'scheduled'), colleague, colleague),
+        ).resolves.toBeDefined();
+        await lose(idOf(leaver));
+
+        await expect(give(id, colleague, colleague)).rejects.toMatchObject({
+          response: { error: { code: 'INSTITUTIONAL_ADMINISTRATOR_REQUIRED' } },
+        });
+        await expect(give(id, colleague, admin)).resolves.toBeDefined();
+      },
+    );
 
     it('does not go through to someone leaving at the same moment', async () => {
       const id = await session(leaver, 'scheduled');
@@ -610,6 +796,131 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
       );
       await expect(join(link.token)).rejects.toThrow();
       await expect(join((await share(sessionId, colleague)).token)).resolves.toBeDefined();
+    });
+  });
+
+  describe('retrying a join', () => {
+    const tokensOf = (participantId: string) =>
+      db.participantCaptureToken.count({ where: { participantId } });
+
+    it.each([
+      [
+        'expired',
+        (link: { id: string }) =>
+          db.sessionJoinLink.update({
+            where: { id: link.id },
+            data: { expiresAt: new Date(Date.now() - 1_000) },
+          }),
+      ],
+      ['unattended, its issuer suspended', () => change(leaver, 'suspend')],
+      ['revoked by offboarding', () => change(leaver, 'revoke')],
+      [
+        'for a session since closed',
+        (link: { sessionId: string }) =>
+          db.coDesignSession.update({ where: { id: link.sessionId }, data: { status: 'closed' } }),
+      ],
+    ])('mints nothing when the link is %s', async (_why, end) => {
+      const link = await share(await session(leaver), leaver);
+      const request = randomUUID();
+      const { participantId } = await join(link.token, request);
+      await end(link);
+
+      await expect(join(link.token, request)).rejects.toThrow();
+      expect(await tokensOf(participantId)).toBe(1);
+    });
+
+    it('still works for anonymous and pseudonymous people, even on a link now full', async () => {
+      for (const governanceMode of ['anonymous', 'pseudonymous'] as const) {
+        const link = await joins.create(
+          workspaceId,
+          await session(colleague),
+          { governanceMode, expiresInMinutes: 60, maxUses: 1 },
+          colleague,
+        );
+        const request = {
+          clientRequestId: randomUUID(),
+          ...(governanceMode === 'pseudonymous' ? { displayName: 'Tui' } : {}),
+        };
+        const first = await joins.join(link.token, request, HTTP);
+        const again = await joins.join(link.token, request, HTTP);
+        expect(again).toMatchObject({
+          participantId: first.participantId,
+          displayName: first.displayName,
+        });
+        await expect(join(link.token)).rejects.toThrow();
+      }
+    });
+
+    it('of a verified participant is refused without them, to anyone else, and once their access ended', async () => {
+      const guest = await person('Guest');
+      await belongs(guest, organisationId, 'reader');
+      const other = await person('Other');
+      const as = async (who: Principal | null) =>
+        ({
+          headers:
+            who === null
+              ? {}
+              : {
+                  authorization: `Bearer ${(await new SessionService(db).issue(idOf(who), 30)).token}`,
+                },
+          socket: {},
+        }) as never;
+      const link = await joins.create(
+        workspaceId,
+        await session(colleague),
+        { governanceMode: 'verified_guest', expiresInMinutes: 60 },
+        colleague,
+      );
+      const request = { clientRequestId: randomUUID() };
+      const { participantId } = await joins.join(link.token, request, await as(guest));
+
+      await expect(joins.join(link.token, request, await as(null))).rejects.toMatchObject({
+        response: { error: { code: 'UNAUTHENTICATED' } },
+      });
+      await expect(joins.join(link.token, request, await as(other))).rejects.toMatchObject({
+        response: { error: { code: 'JOIN_RETRY_REFUSED' } },
+      });
+      await expect(joins.join(link.token, request, await as(guest))).resolves.toMatchObject({
+        participantId,
+      });
+
+      // Leaving at the same moment: the retry waits, then is refused.
+      const { id } = await membershipOf(guest);
+      const credentials = await as(guest);
+      const retried = await whileUncommitted(
+        (tx) => tx.organisationMembership.update({ where: { id }, data: { state: 'revoked' } }),
+        () => joins.join(link.token, request, credentials),
+      );
+      expect(retried).toMatchObject({
+        status: 'rejected',
+        reason: { response: { error: { code: 'WORKSPACE_ACCESS_ENDED' } } },
+      });
+      expect(await tokensOf(participantId)).toBe(2);
+    });
+
+    it('racing the holder’s departure never leaves a working capture token', async () => {
+      const guest = await person('Guest');
+      await belongs(guest, organisationId, 'reader');
+      const { token } = await new SessionService(db).issue(idOf(guest), 30);
+      const http = { headers: { authorization: `Bearer ${token}` }, socket: {} } as never;
+      const link = await joins.create(
+        workspaceId,
+        await session(colleague),
+        { governanceMode: 'verified_guest', expiresInMinutes: 60 },
+        colleague,
+      );
+      const request = { clientRequestId: randomUUID() };
+      const { participantId } = await joins.join(link.token, request, http);
+
+      const results = await Promise.allSettled([
+        ...Array.from({ length: 4 }, () => joins.join(link.token, request, http)),
+        change(guest, 'revoke'),
+        ...Array.from({ length: 4 }, () => joins.join(link.token, request, http)),
+      ]);
+      expect(results[4]!.status).toBe('fulfilled');
+      expect(
+        await db.participantCaptureToken.count({ where: { participantId, revokedAt: null } }),
+      ).toBe(0);
     });
   });
 

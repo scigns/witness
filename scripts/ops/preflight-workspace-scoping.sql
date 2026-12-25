@@ -20,6 +20,13 @@
 --      by name. They stay as written and are shown as unverified. Nobody
 --      should rewrite them to a guessed person.
 --
+--   6. "Organisation invitations with nobody recorded as responsible" were sent
+--      before that was kept (migration 20261225075000). They still work and are
+--      not cancelled when the unknown sender leaves. After the upgrade, an
+--      administrator of the organisation reviews each one on its Invitations
+--      page and takes responsibility for it, or revokes it on the People page.
+--      Both are audited. Never fill in the sender from other clues.
+--
 -- Rollback: the migration only adds two nullable columns, one index and one
 -- foreign key, so the previous release runs on the new schema.
 
@@ -89,5 +96,15 @@ SELECT a.id AS actor_id,
 FROM actor a
 WHERE a.kind = 'human' AND to_jsonb(a) ->> 'subject' IS NULL
 ORDER BY accounts_with_name DESC, a.id;
+
+\echo '== Organisation invitations with nobody recorded as responsible'
+SELECT n.organisation_id, n.membership_id, n.created_at AS sent_at,
+       m.state AS membership_state
+FROM invitation_notification n
+JOIN organisation_membership m ON m.id = n.membership_id
+JOIN witness_user u ON u.id = n.user_id
+WHERE to_jsonb(n) ->> 'accountable_user_id' IS NULL
+  AND (m.state = 'on_hold' OR (u.account_state = 'invited' AND m.state <> 'revoked'))
+ORDER BY n.organisation_id, n.created_at;
 
 ROLLBACK;

@@ -18,15 +18,21 @@ import { randomUUID } from 'node:crypto';
 import {
   activateAccount,
   assertAccountAccessible,
+  holdOrganisationInvitation,
   isInGoodStanding,
   isWorkspaceAccessRestricted,
   linkIdentity,
   normaliseEmail,
   recordSignIn,
   toIdentityLinkId,
+  toOrganisationId,
+  toOrganisationMembershipId,
   toUserId,
+  transitionOrganisationMembership,
   updateOwnProfile,
   type AccountState,
+  type Actor,
+  type OrganisationMembership,
   type IdentityLink,
   type MembershipState,
   type User,
@@ -42,7 +48,8 @@ import type {
 import type { Principal } from '../authz/authorization.port.js';
 import type { Prisma } from '@prisma/client';
 
-import { hasLeft } from '../infrastructure/institutional-authority.helper.js';
+import { canAnswerForInvitation } from '../infrastructure/institutional-authority.helper.js';
+import { lockOrganisationMembership } from '../infrastructure/membership-lock.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
@@ -288,7 +295,24 @@ export class AuthenticationService {
         data: { lastSignInAt: updated.lastSignInAt },
       });
 
-      return this.prisma.user.findUniqueOrThrow({ where: { id: existingLinkRow.userId } });
+      const user = await this.prisma.user.findUniqueOrThrow({
+        where: { id: existingLinkRow.userId },
+      });
+      const held = await this.prisma.organisationMembership.count({
+        where: { userId: user.id, state: 'on_hold' },
+      });
+      if (held > 0 && user.accountState === 'active') {
+        const actor = await resolveActor(this.prisma, {
+          subject: `user:${user.id}`,
+          displayName: user.displayName,
+          kind: 'human',
+          roles: [],
+        });
+        await this.prisma.$transaction((tx) =>
+          this.settleOrganisationInvitations(tx, user, false, actor, new Date()),
+        );
+      }
+      return user;
     }
 
     // No existing link. Controlled first-sign-in activation only: the email
@@ -349,7 +373,7 @@ export class AuthenticationService {
     const activationOutcome = activateAccount(candidate, actor, now);
 
     await this.prisma.$transaction(async (tx) => {
-      await this.assertInvitationNotPaused(tx, candidateRow.id, candidateRow.email);
+      await this.settleOrganisationInvitations(tx, candidateRow, true, actor, now);
       await tx.identityLink.create({
         data: {
           id: linkOutcome.link.id,
@@ -373,38 +397,99 @@ export class AuthenticationService {
   }
 
   /**
-   * Signing in for the first time is how an organisation invitation is
-   * accepted, so it waits while whoever answers for that invitation is
-   * suspended. Someone also invited elsewhere is not kept from that place.
+   * Signing in is how an organisation invitation is taken up, and each one is
+   * judged on its own: activating the account through one institution must not
+   * admit the person to another whose invitation nobody can answer for. Those
+   * go on hold, which gives no access, and are looked at again at every
+   * sign-in. With nothing else to sign in for, the account stays unactivated.
    */
-  private async assertInvitationNotPaused(
+  private async settleOrganisationInvitations(
     tx: Prisma.TransactionClient,
-    userId: string,
-    email: string,
+    user: { readonly id: string; readonly email: string },
+    firstSignIn: boolean,
+    actor: Actor,
+    at: Date,
   ): Promise<void> {
-    const memberships = await tx.organisationMembership.findMany({
-      where: { userId, state: { in: ['invited', 'active'] } },
-      select: { organisationId: true },
+    const waiting = await tx.organisationMembership.findMany({
+      where: { userId: user.id, state: { in: firstSignIn ? ['invited', 'active'] : ['on_hold'] } },
+      orderBy: { id: 'asc' },
     });
-    const invitations = await tx.invitationNotification.findMany({
-      where: { userId, accountableUserId: { not: null } },
-      select: { organisationId: true, accountableUserId: true },
+    if (waiting.length === 0) return;
+    const notifications = await tx.invitationNotification.findMany({
+      where: { userId: user.id },
+      select: { membershipId: true, accountableUserId: true },
     });
-    const paused = new Set<string>();
-    for (const { organisationId, accountableUserId } of invitations) {
-      if (await hasLeft(tx, organisationId, accountableUserId!)) paused.add(organisationId);
-    }
-    const waiting = memberships.filter(({ organisationId }) => paused.has(organisationId));
-    if (waiting.length === 0 || waiting.length < memberships.length) return;
+    const accountable = new Map(notifications.map((n) => [n.membershipId, n.accountableUserId]));
 
-    const elsewhere = await tx.workspaceInvitation.count({
-      where: { invitedEmail: email, status: 'pending', expiresAt: { gt: new Date() } },
+    const answered = new Map<string, boolean>();
+    for (const { id, organisationId } of waiting) {
+      // Added directly, or sent before anyone was recorded as answering for
+      // it: there is nobody to judge, and none is guessed (ADR-0035).
+      const userId = accountable.get(id) ?? null;
+      answered.set(
+        id,
+        userId === null || (await canAnswerForInvitation(tx, { organisationId }, userId)),
+      );
+    }
+
+    if (
+      firstSignIn &&
+      ![...answered.values()].includes(true) &&
+      !(await this.hasUsableWorkspaceInvitation(tx, user.email, at))
+    ) {
+      throw new AuthenticationDeniedError(
+        'The person responsible for this invitation cannot act for the organisation at present.',
+        'invitation_paused',
+      );
+    }
+
+    for (const { id } of waiting) {
+      if (answered.get(id) === firstSignIn) continue;
+      // Decided from the locked row, so it cannot write over a cancellation.
+      await lockOrganisationMembership(tx, id);
+      const row = await tx.organisationMembership.findUniqueOrThrow({ where: { id } });
+      const membership: OrganisationMembership = {
+        id: toOrganisationMembershipId(row.id),
+        organisationId: toOrganisationId(row.organisationId),
+        userId: toUserId(row.userId),
+        state: row.state as MembershipState,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      };
+      if (firstSignIn ? !isInGoodStanding(membership.state) : membership.state !== 'on_hold') {
+        continue;
+      }
+      const outcome = firstSignIn
+        ? holdOrganisationInvitation(membership, actor, at)
+        : transitionOrganisationMembership(membership, 'active', actor, at);
+      await tx.organisationMembership.update({
+        where: { id },
+        data: { state: outcome.membership.state, updatedAt: at },
+      });
+      await appendAuditEvent(tx, 'organisation_membership', id, outcome.event, at);
+    }
+  }
+
+  private async hasUsableWorkspaceInvitation(
+    tx: Prisma.TransactionClient,
+    email: string,
+    at: Date,
+  ): Promise<boolean> {
+    const invitations = await tx.workspaceInvitation.findMany({
+      where: { invitedEmail: email, status: 'pending', expiresAt: { gt: at } },
+      select: {
+        organisationId: true,
+        workspaceId: true,
+        inviterId: true,
+        accountableUserId: true,
+      },
+      orderBy: { id: 'asc' },
     });
-    if (elsewhere > 0) return;
-    throw new AuthenticationDeniedError(
-      'The person responsible for this invitation cannot act for the organisation at present.',
-      'invitation_paused',
-    );
+    for (const invitation of invitations) {
+      const answers = invitation.accountableUserId ?? invitation.inviterId;
+      if (await canAnswerForInvitation(tx, invitation, answers)) return true;
+    }
+    return false;
   }
 
   private async auditDenial(userId: string, accountState: string): Promise<void> {

@@ -181,6 +181,10 @@ function fakePrisma() {
     },
     invitationNotification: { findMany: async () => [] },
     organisationMembership: {
+      count: async ({ where }: { where: { userId: string; state: string } }) =>
+        organisationMemberships.filter(
+          (m) => m['userId'] === where.userId && m['state'] === where.state,
+        ).length,
       findMany: async ({ where }: { where: { userId: string } }) =>
         organisationMemberships.filter((m) => m['userId'] === where.userId),
     },

@@ -36,21 +36,27 @@ own subsection, regardless of size — those changes carry obligations for opera
 - Concurrent membership changes can no longer undo a revocation.
 - **Leaving an organisation ends the workspace access that came from it.** External collaborators and
   memberships of other organisations are unaffected. Someone who left can return through a new
-  external invitation, with only the role it names. A capture link
+  external invitation, with only the role it names. That cannot lift a suspension or a passed end
+  date on the workspace membership itself. A capture link
   minted by a signed-in join stops working when that person's access ends. The members list marks memberships that no
   longer give access.
 - **Leaving an organisation also withdraws what that person issued for it** (ADR-0035): pending
   invitations, join links nobody else at the organisation answers for, and their own capture links.
   Each has an audit event. Evidence, decisions and history are unchanged.
 - While a member is suspended, invitations and join links that depend on them are refused, including
-  first sign-in on an organisation invitation. Nothing is cancelled.
+  first sign-in on an organisation invitation. Nothing is cancelled. The same applies while that
+  person's account or role would no longer let them issue one.
+- **Signing in through one organisation no longer admits someone to another.** An invitation nobody
+  can answer for at that moment goes on hold and gives no access until it is taken up.
+- **Retrying a join is checked like a first join.** A repeated request could obtain a new capture link
+  after the join link expired, its session closed, or the person's access ended.
 - A session can be given only to someone able to run sessions in its workspace. Once its facilitator
-  has left or is suspended, only an organisation administrator can reassign it.
+  could no longer run it, only an organisation administrator can reassign it.
 - Closing a session revokes its join links. Reopening it needs a new link.
 - Using a revoked or expired join link now answers with a clear refusal instead of a server error.
 - Migration `20261225075000_invitation_accountability` is additive. Organisation invitations sent
-  before it have no recorded sender, so they are not cancelled when someone leaves; review those
-  still pending.
+  before it have no recorded sender, so they are not cancelled when someone leaves. The preflight
+  lists them, and the Invitations page lets an administrator take responsibility for each.
 - **Audit actors are identified by an immutable internal reference, not by display name.** Two people
   with the same name shared one audit identity, and a session participant could choose a pseudonym
   that matched a real member. Migration `20261225060000_actor_identity` is additive. Actors recorded

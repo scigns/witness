@@ -21,9 +21,9 @@ import {
   type WithdrawalReason,
 } from '@witness/domain';
 
-import type { Principal } from '../authz/authorization.port.js';
+import type { Action, Principal } from '../authz/authorization.port.js';
 import { ROLE_GRANTS } from '../authz/role-grants.js';
-import { RoleResolutionService } from '../authz/role-resolution.service.js';
+import { RoleResolutionService, type ResourceScope } from '../authz/role-resolution.service.js';
 import { appendAuditEvent } from './audit.helper.js';
 import type { PrismaService } from './prisma.service.js';
 import { workspaceStanding } from './workspace-standing.helper.js';
@@ -111,19 +111,46 @@ export async function requireInstitutionalAdministrator(
 }
 
 /**
- * Whether someone holds, now, a role that may run sessions in this workspace,
- * from the same resolution and grants the authorisation guard uses.
+ * Whether someone holds, now, a role that permits this action here, from the
+ * same resolution and grants the authorisation guard uses.
  */
-async function canRunSessions(
+async function holdsPermission(
   prisma: PrismaTransaction,
-  workspaceId: string,
+  scope: Exclude<ResourceScope, { type: 'global' }>,
+  userId: string,
+  action: Action,
+): Promise<boolean> {
+  const tiers = await new RoleResolutionService(prisma as PrismaService).scopedGrantTiers(
+    userId,
+    scope,
+  );
+  return tiers.some((tier) => ROLE_GRANTS[tier]?.includes(action));
+}
+
+async function accountState(prisma: PrismaTransaction, userId: string): Promise<string | null> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { accountState: true },
+  });
+  return user?.accountState ?? null;
+}
+
+/**
+ * Whether the person answering for an invitation could still send it today:
+ * their account works, and they hold a role here that allows it. Their
+ * membership of the organisation is held still for the transaction.
+ */
+export async function canAnswerForInvitation(
+  tx: PrismaTransaction,
+  scope: { readonly organisationId: string; readonly workspaceId?: string },
   userId: string,
 ): Promise<boolean> {
-  const tiers = await new RoleResolutionService(prisma as PrismaService).scopedGrantTiers(userId, {
-    type: 'workspace',
-    workspaceId,
-  });
-  return tiers.some((tier) => ROLE_GRANTS[tier]?.includes('session:transition'));
+  const { organisationId, workspaceId } = scope;
+  if (await hasLeft(tx, organisationId, userId)) return false;
+  if ((await accountState(tx, userId)) !== 'active') return false;
+  return workspaceId === undefined
+    ? holdsPermission(tx, { type: 'organisation', organisationId }, userId, 'user:create')
+    : holdsPermission(tx, { type: 'workspace', workspaceId }, userId, 'role_assignment:write');
 }
 
 /** How someone stands with the institution that runs a session. */
@@ -132,20 +159,28 @@ export async function institutionalStanding(
   scope: { readonly organisationId: string; readonly workspaceId: string },
   userId: string,
 ): Promise<InstitutionalStanding> {
-  const [membership, user, workspace, runsSessions] = await Promise.all([
+  const [membership, account, workspace, canRunSessions] = await Promise.all([
     prisma.organisationMembership.findUnique({
       where: { organisationId_userId: { organisationId: scope.organisationId, userId } },
       select: { state: true },
     }),
-    prisma.user.findUnique({ where: { id: userId }, select: { accountState: true } }),
+    accountState(prisma, userId),
     workspaceStanding(prisma as PrismaService, scope.workspaceId, userId),
-    canRunSessions(prisma, scope.workspaceId, userId),
+    holdsPermission(
+      prisma,
+      { type: 'workspace', workspaceId: scope.workspaceId },
+      userId,
+      'session:transition',
+    ),
   ]);
   return {
     organisationState: (membership?.state ?? null) as MembershipState | null,
-    accountActive: user?.accountState === 'active',
-    suspended: membership?.state === 'suspended' || workspace.directState === 'suspended',
-    canRunSessions: runsSessions,
+    accountActive: account === 'active',
+    suspended:
+      membership?.state === 'suspended' ||
+      workspace.directState === 'suspended' ||
+      account === 'suspended',
+    canRunSessions,
   };
 }
 
@@ -164,14 +199,20 @@ export async function currentJoinLinkStanding(
   leaving?: string,
 ): Promise<JoinLinkStanding> {
   const { createdByUserId, session } = link;
-  const [issuer, issuerWorkspace, facilitator] = await Promise.all([
+  const [issuer, issuerAccount, issuerPermitted, facilitator] = await Promise.all([
     prisma.organisationMembership.findUnique({
       where: {
         organisationId_userId: { organisationId: link.organisationId, userId: createdByUserId },
       },
       select: { state: true },
     }),
-    workspaceStanding(prisma as PrismaService, link.workspaceId, createdByUserId),
+    accountState(prisma, createdByUserId),
+    holdsPermission(
+      prisma,
+      { type: 'workspace', workspaceId: link.workspaceId },
+      createdByUserId,
+      'participant:create',
+    ),
     institutionalStanding(prisma, link, session.primaryFacilitatorId),
   ]);
   return joinLinkStanding({
@@ -181,7 +222,7 @@ export async function currentJoinLinkStanding(
         createdByUserId === leaving
           ? 'revoked'
           : ((issuer?.state ?? null) as MembershipState | null),
-      workspaceAccessEnded: issuerWorkspace.ended,
+      mayIssue: issuerAccount === 'active' && issuerPermitted,
     },
     facilitator:
       session.primaryFacilitatorId === leaving

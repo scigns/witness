@@ -56,7 +56,7 @@ import type { Prisma } from '@prisma/client';
 
 import {
   assertHasNotLeft,
-  hasLeft,
+  canAnswerForInvitation,
   requireInstitutionalAdministrator,
 } from '../infrastructure/institutional-authority.helper.js';
 import { lockWorkspaceMembership } from '../infrastructure/membership-lock.helper.js';
@@ -65,7 +65,6 @@ import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import { MailerService } from '../infrastructure/mailer.js';
-import { workspaceStanding } from '../infrastructure/workspace-standing.helper.js';
 import { roleLabel } from '../infrastructure/role.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { WITNESS_CONFIG } from '../tokens.js';
@@ -378,12 +377,9 @@ export class WorkspaceInvitationsService {
 
     await this.prisma.$transaction(async (tx) => {
       // Leaving cancels what a person issued; this refuses it as well while
-      // they are only suspended, and holds their standing until the end here.
+      // they are suspended or no longer hold a role that could have sent it.
       const answeredForBy = invitation.accountableUserId ?? invitation.inviterId;
-      if (
-        (await hasLeft(tx, invitation.organisationId, answeredForBy)) ||
-        (await workspaceStanding(tx as PrismaService, invitation.workspaceId, answeredForBy)).ended
-      ) {
+      if (!(await canAnswerForInvitation(tx, invitation, answeredForBy))) {
         throw new ConflictException({
           error: {
             code: 'INVITATION_ISSUER_LEFT',

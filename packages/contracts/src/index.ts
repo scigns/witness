@@ -62,7 +62,7 @@ export function attributionNote(actor: {
 export const ACCOUNT_STATES = ['invited', 'active', 'suspended', 'deactivated'] as const;
 export type AccountState = (typeof ACCOUNT_STATES)[number];
 
-export const MEMBERSHIP_STATES = ['invited', 'active', 'suspended', 'revoked'] as const;
+export const MEMBERSHIP_STATES = ['invited', 'on_hold', 'active', 'suspended', 'revoked'] as const;
 export type MembershipState = (typeof MEMBERSHIP_STATES)[number];
 
 export const WITNESS_ROLES = [
@@ -1967,6 +1967,10 @@ export interface OrganisationInvitationView {
   role: WitnessRole;
   createdAt: string;
   notificationStatus: 'pending' | 'sent' | 'failed';
+  /** Who answers for the invitation, or `null` if that was never recorded. */
+  responsibleDisplayName: string | null;
+  /** They have signed in to Witness, but this invitation could not be taken up then. */
+  onHold: boolean;
 }
 
 export interface WorkspaceMembershipView {

@@ -69,11 +69,7 @@ function fakePrisma() {
         );
         return row === undefined ? null : { ...row };
       },
-      findMany: async ({
-        where,
-      }: {
-        where: { organisationId: string; user: { accountState: string } };
-      }) => {
+      findMany: async ({ where }: { where: { organisationId: string } }) => {
         return memberships
           .filter((m) => m['organisationId'] === where.organisationId)
           .map((m) => {
@@ -81,7 +77,9 @@ function fakePrisma() {
             return { ...m, user: user === undefined ? undefined : { ...user } };
           })
           .filter(
-            (m) => m.user !== undefined && m.user['accountState'] === where.user.accountState,
+            (m) =>
+              (m as Record<string, unknown>)['state'] === 'on_hold' ||
+              m.user?.['accountState'] === 'invited',
           );
       },
       create: async ({ data }: { data: Record<string, unknown> }) => {

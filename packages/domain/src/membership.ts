@@ -11,7 +11,12 @@
 
 import { InvariantViolation } from './errors.js';
 
-export const MEMBERSHIP_STATES = ['invited', 'active', 'suspended', 'revoked'] as const;
+/**
+ * `on_hold` is an organisation invitation whose holder has signed in to Witness
+ * through another institution while nobody could answer for this one. It is not
+ * good standing: it gives nothing here until it is taken up or ended.
+ */
+export const MEMBERSHIP_STATES = ['invited', 'on_hold', 'active', 'suspended', 'revoked'] as const;
 
 export type MembershipState = (typeof MEMBERSHIP_STATES)[number];
 
@@ -24,6 +29,7 @@ export type MembershipState = (typeof MEMBERSHIP_STATES)[number];
  */
 const TRANSITIONS: Readonly<Record<MembershipState, readonly MembershipState[]>> = Object.freeze({
   invited: ['active', 'revoked'],
+  on_hold: ['active', 'revoked'],
   active: ['suspended', 'revoked'],
   suspended: ['active', 'revoked'],
   revoked: [],

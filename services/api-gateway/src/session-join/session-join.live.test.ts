@@ -148,6 +148,23 @@ describe.skipIf(prisma === null)(
           accountState: 'active',
         },
       });
+      await db.organisationMembership.create({
+        data: {
+          id: randomUUID(),
+          organisationId: organisationId,
+          userId: facilitatorUserId,
+          state: 'active',
+        },
+      });
+      await db.roleAssignment.create({
+        data: {
+          id: randomUUID(),
+          scopeType: 'organisation',
+          organisationId: organisationId,
+          userId: facilitatorUserId,
+          role: 'facilitator',
+        },
+      });
     });
 
     afterAll(async () => {
@@ -172,6 +189,8 @@ describe.skipIf(prisma === null)(
       });
       await db.authSession.deleteMany({ where: { userId: { in: createdUserIds } } });
       await db.workspace.deleteMany({ where: { id: { in: [workspaceId, otherWorkspaceId] } } });
+      await db.roleAssignment.deleteMany({ where: { organisationId } });
+      await db.organisationMembership.deleteMany({ where: { organisationId } });
       await db.organisation.deleteMany({
         where: { id: { in: [organisationId, otherOrganisationId] } },
       });

@@ -223,6 +223,23 @@ describe.skipIf(prisma === null)(
           accountState: 'active',
         },
       });
+      await db.organisationMembership.create({
+        data: {
+          id: randomUUID(),
+          organisationId: organisationId,
+          userId: facilitatorUserId,
+          state: 'active',
+        },
+      });
+      await db.roleAssignment.create({
+        data: {
+          id: randomUUID(),
+          scopeType: 'organisation',
+          organisationId: organisationId,
+          userId: facilitatorUserId,
+          role: 'facilitator',
+        },
+      });
     });
 
     afterAll(async () => {
@@ -244,6 +261,8 @@ describe.skipIf(prisma === null)(
       await db.storageReservation.deleteMany({ where: { organisationId } });
       await db.subscription.deleteMany({ where: { organisationId } });
       await db.billingAccount.deleteMany({ where: { organisationId } });
+      await db.roleAssignment.deleteMany({ where: { organisationId } });
+      await db.organisationMembership.deleteMany({ where: { organisationId } });
       await db.organisation.deleteMany({ where: { id: organisationId } });
       // Scoped to this file's own facilitator, never a shared `.example`
       // filter — that broad filter races other live-test files' fixtures

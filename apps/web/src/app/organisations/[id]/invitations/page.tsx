@@ -138,6 +138,20 @@ export default function OrganisationInvitationsPage({
     }
   };
 
+  const takeResponsibility = async (invitation: OrganisationInvitationView) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.takeOverOrganisationInvitation(id, invitation.userId, user);
+      setInviteMessage(`You are now responsible for the invitation to ${invitation.email}.`);
+      await load({ current: false });
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : 'Something went wrong.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (loading) {
     return (
       <p role="status" className="text-[var(--color-ink-muted)]">
@@ -283,6 +297,9 @@ export default function OrganisationInvitationsPage({
                   <th scope="col" className="py-2 pr-4 font-medium">
                     Invited
                   </th>
+                  <th scope="col" className="py-2 pr-4 font-medium">
+                    Responsible
+                  </th>
                   <th scope="col" className="py-2 font-medium">
                     Actions
                   </th>
@@ -304,7 +321,24 @@ export default function OrganisationInvitationsPage({
                     <td className="py-3 pr-4 text-[var(--color-ink-muted)]">
                       {new Date(invitation.createdAt).toLocaleDateString()}
                     </td>
-                    <td className="py-3">
+                    <td className="py-3 pr-4">
+                      {invitation.responsibleDisplayName ?? 'Not recorded'}
+                      {invitation.onHold && (
+                        <div className="text-xs text-[var(--color-ink-muted)]">
+                          On hold. Take responsibility and they join at their next sign-in.
+                        </div>
+                      )}
+                    </td>
+                    <td className="flex flex-wrap gap-2 py-3">
+                      {(invitation.onHold || invitation.responsibleDisplayName === null) && (
+                        <Button
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() => void takeResponsibility(invitation)}
+                        >
+                          Take responsibility
+                        </Button>
+                      )}
                       <Button
                         variant="secondary"
                         disabled={resendingUserId === invitation.userId}

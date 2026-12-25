@@ -31,6 +31,7 @@ import {
   addOrganisationMember,
   assignRole,
   createUser,
+  isPendingOrganisationInvitation,
   normaliseEmail,
   reinviteOrganisationMember,
   removeRoleAssignment,
@@ -88,12 +89,14 @@ export class OrganisationInvitationsService {
       const orphanMembership = await this.prisma.organisationMembership.findUnique({
         where: { organisationId_userId: { organisationId, userId: existing.id } },
       });
-      // Invited and never signed in: either not attached to this organisation
-      // yet, or attached by an invitation that has since been cancelled.
-      if (
-        existing.accountState === 'invited' &&
-        (orphanMembership === null || orphanMembership.state === 'revoked')
-      ) {
+      // Not attached to this organisation yet and never signed in, or attached
+      // by an invitation that was cancelled before they took it up.
+      const invitable =
+        orphanMembership === null
+          ? existing.accountState === 'invited'
+          : orphanMembership.state === 'revoked' &&
+            !(await this.everBelonged(orphanMembership.id, existing.accountState));
+      if (invitable) {
         return this.attachExistingInvitation(
           organisation,
           existing,
@@ -232,6 +235,8 @@ export class OrganisationInvitationsService {
       role: roleOutcome.assignment.role,
       createdAt: userOutcome.user.createdAt.toISOString(),
       notificationStatus,
+      responsibleDisplayName: accountableUserId === null ? null : principal.displayName,
+      onHold: false,
     };
   }
 
@@ -268,7 +273,7 @@ export class OrganisationInvitationsService {
               createdAt: cancelled.createdAt,
               updatedAt: cancelled.updatedAt,
             },
-            existing.accountState !== 'invited',
+            false, // `invite` checked, and a revoked membership cannot change since
             actor,
             now,
           );
@@ -291,7 +296,7 @@ export class OrganisationInvitationsService {
         await tx.organisationMembership.create({ data: { ...membership } });
       } else {
         const { count } = await tx.organisationMembership.updateMany({
-          where: { id: membership.id, state: 'revoked', user: { accountState: 'invited' } },
+          where: { id: membership.id, state: 'revoked' },
           data: { state: membership.state, updatedAt: now },
         });
         if (count === 0) throw invitationNotPending();
@@ -365,7 +370,36 @@ export class OrganisationInvitationsService {
       role: roleOutcome.assignment.role,
       createdAt: existing.createdAt.toISOString(),
       notificationStatus,
+      responsibleDisplayName: accountableUserId === null ? null : principal.displayName,
+      onHold: false,
     };
+  }
+
+  /**
+   * Whether a revoked member had ever taken their invitation up. The record
+   * says so exactly: one cancelled while on hold, or before they first signed
+   * in anywhere, never was.
+   */
+  private async everBelonged(membershipId: string, accountState: string): Promise<boolean> {
+    if (accountState === 'invited') return false;
+    const last = await this.prisma.auditEvent.findFirst({
+      where: { subjectType: 'organisation_membership', subjectId: membershipId },
+      orderBy: { sequence: 'desc' },
+      select: {
+        metadata: true,
+        occurredAt: true,
+      },
+    });
+    const firstSignIn = await this.prisma.identityLink.findFirst({
+      where: { user: { organisationMemberships: { some: { id: membershipId } } } },
+      orderBy: { linkedAt: 'asc' },
+      select: { linkedAt: true },
+    });
+    const change = last?.metadata as { from?: unknown; to?: unknown } | undefined;
+    if (last === null || change?.to !== 'revoked') return true;
+    return (
+      change.from !== 'on_hold' && !(firstSignIn !== null && last.occurredAt < firstSignIn.linkedAt)
+    );
   }
 
   /**
@@ -381,7 +415,13 @@ export class OrganisationInvitationsService {
   async listPending(organisationId: string): Promise<OrganisationInvitationView[]> {
     await this.requireOrganisation(organisationId);
     const memberships = await this.prisma.organisationMembership.findMany({
-      where: { organisationId, state: { not: 'revoked' }, user: { accountState: 'invited' } },
+      where: {
+        organisationId,
+        OR: [
+          { state: 'on_hold' },
+          { state: { not: 'revoked' }, user: { accountState: 'invited' } },
+        ],
+      },
       include: { user: true },
       orderBy: { createdAt: 'desc' },
     });
@@ -395,11 +435,15 @@ export class OrganisationInvitationsService {
       }),
       this.prisma.invitationNotification.findMany({
         where: { organisationId, userId: { in: userIds } },
-        select: { userId: true, status: true },
+        select: {
+          userId: true,
+          status: true,
+          accountableUser: { select: { displayName: true } },
+        },
       }),
     ]);
     const roleByUser = new Map(roleAssignments.map((r) => [r.userId, r.role]));
-    const notificationByUser = new Map(notifications.map((n) => [n.userId, n.status]));
+    const notificationByUser = new Map(notifications.map((n) => [n.userId, n]));
 
     return memberships.map((membership) => ({
       userId: membership.userId,
@@ -411,8 +455,11 @@ export class OrganisationInvitationsService {
       role: (roleByUser.get(membership.userId) ?? 'reader') as OrganisationInvitationView['role'],
       createdAt: membership.createdAt.toISOString(),
       notificationStatus:
-        (notificationByUser.get(membership.userId) as
+        (notificationByUser.get(membership.userId)?.status as
           OrganisationInvitationView['notificationStatus'] | undefined) ?? 'pending',
+      responsibleDisplayName:
+        notificationByUser.get(membership.userId)?.accountableUser?.displayName ?? null,
+      onHold: membership.state === 'on_hold',
     }));
   }
 
@@ -471,8 +518,11 @@ export class OrganisationInvitationsService {
           : await tx.organisationMembership.findUnique({ where: { id: row.membershipId } });
       if (
         row === null ||
-        membership?.state !== 'invited' ||
-        row.user.accountState !== 'invited' ||
+        membership === null ||
+        !isPendingOrganisationInvitation(
+          membership.state as MembershipState,
+          row.user.accountState !== 'invited',
+        ) ||
         row.accountableUserId === administrator
       ) {
         throw invitationNotPending();

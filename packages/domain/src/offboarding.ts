@@ -24,7 +24,7 @@ export interface InstitutionalStanding {
   readonly organisationState: MembershipState | null;
   /** The person has signed in, and the account is not suspended or closed. */
   readonly accountActive: boolean;
-  /** Suspended from the organisation or the workspace concerned, which can be undone. */
+  /** Suspended from the organisation, the workspace or Witness, which can be undone. */
   readonly suspended: boolean;
   /** Holds, right now, a role in the workspace concerned that may run its sessions. */
   readonly canRunSessions: boolean;
@@ -32,11 +32,12 @@ export interface InstitutionalStanding {
 
 /**
  * Whether this person's membership of the organisation has ended or been
- * suspended. Never having had one is different: that person's authority came
- * from somewhere else, and is not this rule's to withdraw.
+ * suspended. Never having had one is different, and so is an invitation not yet
+ * taken up: that person's authority came from somewhere else, and is not this
+ * rule's to withdraw.
  */
 export function hasLeftOrganisation(state: MembershipState | null): boolean {
-  return state !== null && !isInGoodStanding(state);
+  return state === 'suspended' || state === 'revoked';
 }
 
 /**
@@ -66,8 +67,8 @@ export function isSessionOver(status: SessionStatus): boolean {
 export type JoinLinkStanding = 'usable' | 'paused' | WithdrawalReason;
 
 /**
- * Whether a join link keeps working. An issuer who still acts for the
- * organisation is enough. Otherwise the session's primary facilitator must be
+ * Whether a join link keeps working. An issuer who could still issue it today
+ * is enough. Otherwise the session's primary facilitator must be
  * accountable for it: "somebody at the organisation" is not a person who can
  * be asked.
  */
@@ -75,16 +76,14 @@ export function joinLinkStanding(link: {
   readonly sessionStatus: SessionStatus;
   readonly issuer: {
     readonly organisationState: MembershipState | null;
-    /** Their own access to the workspace is suspended or ended (ADR-0035). */
-    readonly workspaceAccessEnded: boolean;
+    /** Has a usable account and a current role here that may issue such a link. */
+    readonly mayIssue: boolean;
   };
   readonly facilitator: InstitutionalStanding;
 }): JoinLinkStanding {
   if (isSessionOver(link.sessionStatus)) return 'session_ended';
   const { issuer, facilitator } = link;
-  if (!hasLeftOrganisation(issuer.organisationState) && !issuer.workspaceAccessEnded) {
-    return 'usable';
-  }
+  if (!hasLeftOrganisation(issuer.organisationState) && issuer.mayIssue) return 'usable';
   if (isAccountableInstitutionalOwner(facilitator)) return 'usable';
   return issuer.organisationState === 'revoked' && !facilitator.suspended
     ? 'issuer_left_organisation'

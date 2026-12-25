@@ -27,7 +27,6 @@ import {
   canCaptureEvidence,
   changeSessionFacilitator,
   closeSession,
-  hasLeftOrganisation,
   isAccountableInstitutionalOwner,
   isInGoodStanding,
   isSessionOver,
@@ -449,9 +448,10 @@ export class SessionsService {
 
   /**
    * Taking a session over makes someone accountable for it, so they must be
-   * able to run it in this workspace, not only belong to the organisation. A
-   * session left by a departed or suspended member is the institution's to
-   * reassign, so only its administrator may. Judged inside the transaction
+   * able to run it in this workspace, not only belong to the organisation. Once
+   * its facilitator no longer could (gone, suspended, or without a role that
+   * runs sessions here) it is the institution's to reassign, so only its
+   * administrator may. Judged inside the transaction
    * that writes, with the new facilitator's membership held still. The audit
    * event of the change names both facilitators, who decided, and when.
    */
@@ -463,11 +463,14 @@ export class SessionsService {
   ): Promise<void> {
     const { organisationId, workspaceId, primaryFacilitatorId } = session;
     // One order for every pair of people, so two handovers cannot deadlock.
-    const states = new Map<string, MembershipState | null>();
     for (const userId of [primaryFacilitatorId, nextFacilitatorId].sort()) {
-      states.set(userId, await lockedOrganisationState(tx, organisationId, userId));
+      await lockedOrganisationState(tx, organisationId, userId);
     }
-    if (hasLeftOrganisation(states.get(primaryFacilitatorId) ?? null)) {
+    if (
+      !isAccountableInstitutionalOwner(
+        await institutionalStanding(tx, session, primaryFacilitatorId),
+      )
+    ) {
       await requireInstitutionalAdministrator(tx, organisationId, principal);
     }
 

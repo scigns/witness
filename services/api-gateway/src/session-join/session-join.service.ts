@@ -74,6 +74,7 @@ import { sha256 } from '../infrastructure/hashing.js';
 import {
   assertHasNotLeft,
   currentJoinLinkStanding,
+  lockedOrganisationState,
 } from '../infrastructure/institutional-authority.helper.js';
 import { workspaceStanding } from '../infrastructure/workspace-standing.helper.js';
 import { sessionToken } from '../authn/browser-session.js';
@@ -287,6 +288,13 @@ export class SessionJoinService {
     const signedIn = token === null ? null : await this.sessions.resolveSession(token);
 
     return this.prisma.$transaction(async (tx) => {
+      // Offboarding holds the leaver's membership first and their links after,
+      // so take them in that order. It then either sees the token minted here
+      // and revokes it, or is finished and seen by the checks below.
+      if (signedIn?.status === 'valid') {
+        await lockedOrganisationState(tx, found.organisationId, signedIn.userId);
+      }
+
       // Serialises every join against this one link — the same
       // advisory-lock-then-replay-check pattern manual-settlement.service.ts
       // already uses for exactly-once settlement, applied here so a
@@ -298,7 +306,6 @@ export class SessionJoinService {
       // withdrawn since the lookup admits nobody, a retry included.
       await tx.$executeRaw`SELECT 1 FROM "session_join_link" WHERE "id" = ${found.id}::uuid FOR UPDATE`;
       const linkRow = await tx.sessionJoinLink.findUniqueOrThrow({ where: { id: found.id } });
-      if (linkRow.status === 'revoked') assertSessionJoinLinkUsable(toDomainLink(linkRow), now);
 
       const replay = await tx.sessionJoinAttempt.findUnique({
         where: {
@@ -308,22 +315,15 @@ export class SessionJoinService {
           },
         },
       });
-      if (replay !== null && replay.participantId !== null) {
-        const participant = await tx.sessionParticipant.findUniqueOrThrow({
-          where: { id: replay.participantId },
-        });
-        const captureToken = await this.mintCaptureToken(tx as PrismaService, participant.id, now);
-        return {
-          participantId: participant.id,
-          sessionId: participant.sessionId,
-          workspaceId: participant.workspaceId,
-          identityMode: participant.identityMode as JoinSessionResult['identityMode'],
-          displayName: participant.displayName,
-          captureToken,
-        };
-      }
+      const admitted =
+        replay === null || replay.participantId === null
+          ? null
+          : await tx.sessionParticipant.findUniqueOrThrow({ where: { id: replay.participantId } });
 
-      await this.assertRateLimitOk(tx as PrismaService, linkRow.id, now);
+      if (admitted === null) await this.assertRateLimitOk(tx as PrismaService, linkRow.id, now);
+
+      // A retry mints a new capture token, so it answers to every condition a
+      // first join does, except that it takes no further place on the link.
 
       const session = await tx.coDesignSession.findUniqueOrThrow({
         where: { id: linkRow.sessionId },
@@ -338,7 +338,7 @@ export class SessionJoinService {
       }
 
       const link = toDomainLink(linkRow);
-      assertSessionJoinLinkUsable(link, now);
+      assertSessionJoinLinkUsable(link, now, { isRetry: admitted !== null });
 
       // Offboarding revokes these. This also covers an issuer who is only
       // suspended, and a facilitator changed or lost since.
@@ -351,12 +351,39 @@ export class SessionJoinService {
         });
       }
 
+      const guest = verified
+        ? await this.requireVerifiedGuest(
+            tx as PrismaService,
+            link.governanceMode,
+            signedIn,
+            linkRow.workspaceId,
+          )
+        : null;
+
+      if (admitted !== null) {
+        if (admitted.linkedUserId !== (guest?.id ?? null) || admitted.withdrawnAt !== null) {
+          throw new ForbiddenException({
+            error: {
+              code: 'JOIN_RETRY_REFUSED',
+              message: 'This attempt to join cannot be repeated. Open the link again to join.',
+            },
+          });
+        }
+        return {
+          participantId: admitted.id,
+          sessionId: admitted.sessionId,
+          workspaceId: admitted.workspaceId,
+          identityMode: admitted.identityMode as JoinSessionResult['identityMode'],
+          displayName: admitted.displayName,
+          captureToken: await this.mintCaptureToken(tx as PrismaService, admitted.id, now),
+        };
+      }
+
       const identity = await this.resolveIdentity(
         tx as PrismaService,
         link.governanceMode,
         request,
-        signedIn,
-        linkRow.workspaceId,
+        guest,
       );
 
       const outcome = addParticipant(session.status as SessionStatus, {
@@ -461,49 +488,13 @@ export class SessionJoinService {
     }
   }
 
-  private async resolveIdentity(
+  /** The signed-in account behind a verified join, if it may join here now. */
+  private async requireVerifiedGuest(
     tx: PrismaService,
     governanceMode: SessionJoinGovernanceMode,
-    request: JoinSessionRequest,
     signedIn: SessionLookupResult | null,
     workspaceId: string,
-  ): Promise<{
-    identityMode: 'named' | 'pseudonymous' | 'anonymous';
-    linkedUserId: ReturnType<typeof toUserId> | null;
-    displayName: string | undefined;
-    actor: Actor;
-  }> {
-    if (governanceMode === 'anonymous') {
-      const actor = await resolveActor(tx, {
-        // One shared actor on purpose: anonymous joins must not be told apart.
-        subject: 'session_join:anonymous',
-        displayName: 'Anonymous participant',
-        kind: 'human',
-        roles: [],
-      });
-      return { identityMode: 'anonymous', linkedUserId: null, displayName: undefined, actor };
-    }
-
-    if (governanceMode === 'pseudonymous') {
-      if (request.displayName === undefined || request.displayName.trim().length === 0) {
-        throw new BadRequestException({
-          error: { code: 'DISPLAY_NAME_REQUIRED', message: 'A display name is required to join.' },
-        });
-      }
-      const actor = await resolveActor(tx, {
-        subject: `session_join:pseudonymous:${randomUUID()}`,
-        displayName: request.displayName,
-        kind: 'human',
-        roles: [],
-      });
-      return {
-        identityMode: 'pseudonymous',
-        linkedUserId: null,
-        displayName: request.displayName,
-        actor,
-      };
-    }
-
+  ): Promise<{ readonly id: string; readonly displayName: string }> {
     // verified_guest / invited_only both require a real, verified session —
     // never the unverified X-Witness-Dev-User header, same discipline
     // AuthorizationGuard applies to invoice/platform-role actions.
@@ -541,16 +532,62 @@ export class SessionJoinService {
       });
     }
 
+    return user;
+  }
+
+  private async resolveIdentity(
+    tx: PrismaService,
+    governanceMode: SessionJoinGovernanceMode,
+    request: JoinSessionRequest,
+    guest: { readonly id: string; readonly displayName: string } | null,
+  ): Promise<{
+    identityMode: 'named' | 'pseudonymous' | 'anonymous';
+    linkedUserId: ReturnType<typeof toUserId> | null;
+    displayName: string | undefined;
+    actor: Actor;
+  }> {
+    if (governanceMode === 'anonymous') {
+      const actor = await resolveActor(tx, {
+        // One shared actor on purpose: anonymous joins must not be told apart.
+        subject: 'session_join:anonymous',
+        displayName: 'Anonymous participant',
+        kind: 'human',
+        roles: [],
+      });
+      return { identityMode: 'anonymous', linkedUserId: null, displayName: undefined, actor };
+    }
+
+    if (governanceMode === 'pseudonymous') {
+      if (request.displayName === undefined || request.displayName.trim().length === 0) {
+        throw new BadRequestException({
+          error: { code: 'DISPLAY_NAME_REQUIRED', message: 'A display name is required to join.' },
+        });
+      }
+      const actor = await resolveActor(tx, {
+        subject: `session_join:pseudonymous:${randomUUID()}`,
+        displayName: request.displayName,
+        kind: 'human',
+        roles: [],
+      });
+      return {
+        identityMode: 'pseudonymous',
+        linkedUserId: null,
+        displayName: request.displayName,
+        actor,
+      };
+    }
+
+    if (guest === null) throw new Error('A verified join has no verified guest.');
     const actor = await resolveActor(tx, {
-      subject: `user:${user.id}`,
-      displayName: user.displayName,
+      subject: `user:${guest.id}`,
+      displayName: guest.displayName,
       kind: 'human',
       roles: [],
     });
     return {
       identityMode: 'named',
-      linkedUserId: toUserId(user.id),
-      displayName: user.displayName,
+      linkedUserId: toUserId(guest.id),
+      displayName: guest.displayName,
       actor,
     };
   }

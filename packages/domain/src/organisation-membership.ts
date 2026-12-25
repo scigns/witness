@@ -11,7 +11,11 @@ import type { Actor } from './actor.js';
 import type { PendingAuditEvent } from './audit.js';
 import { InvariantViolation } from './errors.js';
 import type { WithdrawalReason } from './offboarding.js';
-import { assertMembershipTransition, type MembershipState } from './membership.js';
+import {
+  assertMembershipTransition,
+  isInGoodStanding,
+  type MembershipState,
+} from './membership.js';
 import type { OrganisationId, OrganisationMembershipId, UserId } from './ids.js';
 
 export interface OrganisationMembership {
@@ -90,18 +94,52 @@ export function transitionOrganisationMembership(
 }
 
 /**
+ * Whether an organisation invitation is still waiting to be taken up. Having
+ * signed in to Witness is not enough: that may have been for another
+ * institution, which leaves this one `on_hold`.
+ */
+export function isPendingOrganisationInvitation(
+  state: MembershipState,
+  accountActivated: boolean,
+): boolean {
+  return state === 'on_hold' || (!accountActivated && state !== 'revoked');
+}
+
+/** Keep an invitation waiting while its holder signs in on another one's strength. */
+export function holdOrganisationInvitation(
+  membership: OrganisationMembership,
+  actor: Actor,
+  at: Date,
+): OrganisationMembershipOutcome {
+  if (!isInGoodStanding(membership.state)) {
+    throw new InvariantViolation(
+      `An invitation in state '${membership.state}' cannot be put on hold.`,
+      'CANNOT_HOLD_INVITATION',
+    );
+  }
+  return {
+    membership: { ...membership, state: 'on_hold', updatedAt: at },
+    event: {
+      action: 'organisation_membership.invitation_held',
+      actor,
+      metadata: { from: membership.state, to: 'on_hold' },
+    },
+  };
+}
+
+/**
  * Invite someone again whose earlier invitation was cancelled before they ever
- * signed in. `revoked` is terminal for a person who belonged; this one never
+ * took it up. `revoked` is terminal for a person who belonged; this one never
  * did, so there is no ended membership to reopen. It is its own audit action
  * rather than a state change, to keep the two apart in the history.
  */
 export function reinviteOrganisationMember(
   membership: OrganisationMembership,
-  accountActivated: boolean,
+  everBelonged: boolean,
   actor: Actor,
   at: Date,
 ): OrganisationMembershipOutcome {
-  if (membership.state !== 'revoked' || accountActivated) {
+  if (membership.state !== 'revoked' || everBelonged) {
     throw new InvariantViolation(
       'Only a cancelled invitation that was never taken up can be sent again.',
       'CANNOT_REINVITE',

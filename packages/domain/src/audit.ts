@@ -58,6 +58,7 @@ export const AUDIT_ACTIONS = [
   'organisation_membership.created',
   'organisation_membership.state_changed',
   'organisation_membership.reinvited',
+  'organisation_membership.invitation_held',
   'organisation_membership.invitation_taken_over',
   'workspace_membership.created',
   'workspace_membership.state_changed',

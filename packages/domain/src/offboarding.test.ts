@@ -21,6 +21,7 @@ describe('hasLeftOrganisation', () => {
 
   it.each([
     ['invited', false],
+    ['on_hold', false],
     ['active', false],
     ['suspended', true],
     ['revoked', true],
@@ -46,8 +47,8 @@ describe('isAccountableInstitutionalOwner', () => {
 });
 
 describe('joinLinkStanding', () => {
-  const HERE = { organisationState: 'active', workspaceAccessEnded: false } as const;
-  const LEFT = { organisationState: 'revoked', workspaceAccessEnded: true } as const;
+  const HERE = { organisationState: 'active', mayIssue: true } as const;
+  const LEFT = { organisationState: 'revoked', mayIssue: false } as const;
   const GONE: InstitutionalStanding = { ...PRESENT, organisationState: 'revoked' };
 
   it('keeps a link whose issuer still belongs, whoever facilitates', () => {
@@ -81,8 +82,8 @@ describe('joinLinkStanding', () => {
   });
 
   it.each([
-    ['the issuer', { organisationState: 'suspended', workspaceAccessEnded: true } as const, GONE],
-    ['the issuer, in this workspace', { ...HERE, workspaceAccessEnded: true }, GONE],
+    ['the issuer', { organisationState: 'suspended', mayIssue: false } as const, GONE],
+    ['the issuer, in this workspace', { ...HERE, mayIssue: false }, GONE],
     ['the facilitator', LEFT, { ...PRESENT, suspended: true }],
   ])('only pauses while a suspension of %s could be lifted', (_who, issuer, facilitator) => {
     expect(joinLinkStanding({ sessionStatus: 'open', issuer, facilitator })).toBe('paused');

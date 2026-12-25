@@ -8,6 +8,7 @@
 
 import type { OffboardingReview } from '@witness/contracts';
 import {
+  isPendingOrganisationInvitation,
   revokeWorkspaceInvitation,
   toOrganisationId,
   toOrganisationMembershipId,
@@ -51,17 +52,26 @@ async function findIssuedAuthority(tx: PrismaTransaction, { organisationId, user
     orderBy: { id: 'asc' },
   });
   const organisationInvitations = await tx.invitationNotification.findMany({
-    where: { organisationId, accountableUserId: userId, user: { accountState: 'invited' } },
-    include: { user: { select: { accountState: true } } },
+    where: { organisationId, accountableUserId: userId },
     orderBy: { id: 'asc' },
   });
-  const invitedMemberships = await tx.organisationMembership.findMany({
-    where: {
-      id: { in: organisationInvitations.map((invitation) => invitation.membershipId) },
-      state: 'invited',
-    },
-    orderBy: { id: 'asc' },
-  });
+  // Judged on the invitation, not only the account: someone who has signed in
+  // through another institution may still be waiting on this one.
+  const invitedMemberships = (
+    await tx.organisationMembership.findMany({
+      where: {
+        id: { in: organisationInvitations.map((invitation) => invitation.membershipId) },
+        OR: [{ state: 'on_hold' }, { user: { accountState: 'invited' } }],
+      },
+      include: { user: { select: { accountState: true } } },
+      orderBy: { id: 'asc' },
+    })
+  ).filter((row) =>
+    isPendingOrganisationInvitation(
+      row.state as MembershipState,
+      row.user.accountState !== 'invited',
+    ),
+  );
   // Facilitated as well as issued: this person may be the last one answering
   // for a link whose issuer left earlier.
   const links = await tx.sessionJoinLink.findMany({
@@ -133,7 +143,7 @@ export async function withdrawDerivedAuthority(
       JOIN "witness_user" u ON u."id" = n."user_id"
       JOIN "organisation_membership" m ON m."id" = n."membership_id"
       WHERE n."organisation_id" = ${organisationId}::uuid
-        AND n."accountable_user_id" = ${userId}::uuid AND u."account_state" = 'invited'
+        AND n."accountable_user_id" = ${userId}::uuid AND (u."account_state" = 'invited' OR m."state" = 'on_hold')
       ORDER BY n."id" FOR UPDATE`;
     // Sessions before links, the order closing one takes them in: a handover
     // or closure under way is finished, and seen, before links are judged.

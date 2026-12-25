@@ -288,6 +288,45 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     }
   });
 
+  it('ATTACK — signing in through one organisation opens nothing in another whose invitation is on hold', async () => {
+    const invitee = await user('invitee');
+    await organisationRole(invitee, orgB, 'reader');
+    await organisationRole(invitee, orgA, 'admin');
+    await workspaceRole(invitee, workspaceA2, 'admin');
+    const membership = { organisationId_userId: { organisationId: orgA, userId: invitee } };
+    await db.organisationMembership.update({ where: membership, data: { state: 'on_hold' } });
+
+    for (const path of [
+      `/organisations/${orgA}/memberships`,
+      `/organisations/${orgA}/users/pending`,
+      `/workspaces/${workspaceA1}`,
+      `/workspaces/${workspaceA1}/records`,
+      `/workspaces/${workspaceA2}`,
+      `/workspaces/${workspaceA2}/records`,
+      `/workspaces/${workspaceA2}/memberships`,
+      `/organisations/${orgA}/workspaces/${workspaceA1}/knowledge/domains`,
+      `/organisations/${orgA}/workspaces/${workspaceA1}/knowledge/graph/search?q=a`,
+    ]) {
+      expect([path, await status(invitee, 'GET', path)]).toEqual([path, 403]);
+    }
+    const { id } = await db.organisationMembership.findUniqueOrThrow({ where: membership });
+    expect(
+      await status(invitee, 'POST', `/organisations/${orgA}/memberships/${id}/status`, {
+        action: 'activate',
+      }),
+    ).toBe(403);
+
+    // Everything about the organisation that does stand works, and only that.
+    expect(await status(invitee, 'GET', `/workspaces/${workspaceB}`)).toBe(200);
+    expect(await visibleWorkspaces(invitee)).toEqual({ me: [workspaceB], list: [workspaceB] });
+    const me = (await call(invitee, 'GET', '/me')).body as CurrentUserView;
+    expect(JSON.stringify(me)).not.toContain(orgA);
+    const organisations = (await call(invitee, 'GET', '/organisations')).body as {
+      organisations: { id: string }[];
+    };
+    expect(organisations.organisations.map((o) => o.id)).toEqual([orgB]);
+  });
+
   it('a record is 404 through any workspace but its own, even one the caller may use', async () => {
     const created = await call(both, 'POST', `/workspaces/${workspaceA1}/records`, RECORD);
     expect(created.status).toBe(201);
