@@ -9,6 +9,12 @@ import { PrismaService } from '../infrastructure/prisma.service.js';
 
 const ITEMS_PER_GROUP = 25;
 
+/**
+ * A failure in a personal workspace is counted, so that a fault is noticed, but
+ * never itemised: its title and reason belong to one person (ADR-0036).
+ */
+const INSTITUTIONAL = { organisation: { personalOwnerId: null } } as const;
+
 function group(count: number, items: OperatorFailureItem[]): OperatorFailureGroup {
   return { count, items };
 }
@@ -33,7 +39,7 @@ export class OperatorService {
     const [count, rows] = await Promise.all([
       this.prisma.transcript.count({ where: { status: 'failed' } }),
       this.prisma.transcript.findMany({
-        where: { status: 'failed' },
+        where: { status: 'failed', evidence: INSTITUTIONAL },
         orderBy: { updatedAt: 'desc' },
         take: ITEMS_PER_GROUP,
         include: {
@@ -61,7 +67,7 @@ export class OperatorService {
     const [count, rows] = await Promise.all([
       this.prisma.sessionSummary.count({ where: { status: 'failed' } }),
       this.prisma.sessionSummary.findMany({
-        where: { status: 'failed' },
+        where: { status: 'failed', session: INSTITUTIONAL },
         orderBy: { updatedAt: 'desc' },
         take: ITEMS_PER_GROUP,
         include: {

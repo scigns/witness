@@ -28,7 +28,8 @@ workspace carry `organisation_id` as their tenant boundary.
 3. **The owner may write, review and approve, and administers nobody.** They hold the contributor and
    reviewer roles, not administrator.
 4. **It is never presented as an organisation.** Lists of organisations, the operator's included,
-   leave it out, and clients read `personal` on the workspace.
+   leave it out, and clients read `personal` on the workspace. The operator's health page counts a
+   failed job in one but shows no title, reason or link.
 
 ## Options considered
 

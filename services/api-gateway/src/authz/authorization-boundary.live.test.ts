@@ -19,6 +19,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type {
   CurrentUserView,
+  OperatorHealthView,
   OrganisationInvitationView,
   WitnessRole,
   WorkspaceMembershipView,
@@ -56,12 +57,10 @@ async function freePort(): Promise<number> {
 }
 
 /**
- * Every guarded route that names an organisation or a workspace, read from the
- * controllers themselves so that one added later is covered without anyone
- * remembering to add it here. Operator routes are apart: they carry commercial
- * terms, never content, and are checked by name below.
+ * Every route, read from the controllers themselves so that one added later is
+ * covered without anyone remembering to add it here.
  */
-function scopedRoutes(): { method: string; path: string }[] {
+function allRoutes(): { method: string; path: string }[] {
   const root = new URL('../', import.meta.url);
   const routes: { method: string; path: string }[] = [];
   for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
@@ -73,14 +72,22 @@ function scopedRoutes(): { method: string; path: string }[] {
         /^\s+@(Get|Post|Put|Patch|Delete)\((?:'([^']*)')?\)/gmu,
       )) {
         const path = `/${prefix}${sub === undefined ? '' : `/${sub}`}`.replace('/api/v1', '');
-        if (/:(?:organisationId|workspaceId)/u.test(path) && !path.startsWith('/operator/')) {
-          routes.push({ method: verb!.toUpperCase(), path });
-        }
+        routes.push({ method: verb!.toUpperCase(), path });
       }
     }
   }
   return routes;
 }
+
+/** Those that name an organisation or workspace. Operator routes are checked by what they return. */
+const scopedRoutes = () =>
+  allRoutes().filter(
+    ({ path }) => /:(?:organisationId|workspaceId)/u.test(path) && !path.startsWith('/operator/'),
+  );
+
+/** Those that take no identifier, so may answer with anything from anywhere. */
+const openReads = () =>
+  allRoutes().filter(({ method, path }) => method === 'GET' && !path.includes(':'));
 
 const prisma = await connect();
 
@@ -260,6 +267,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     await db.auditEvent.deleteMany({
       where: { subjectId: { in: [...records, ...memberships].map((row) => row.id) } },
     });
+    await db.coDesignSession.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
     await db.record.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
     await db.source.deleteMany({ where: { id: { in: records.map((r) => r.sourceId) } } });
     await db.roleAssignment.deleteMany({ where: { userId: { in: userIds } } });
@@ -390,6 +398,41 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     const own = await call(owner, 'POST', `/workspaces/${personal}/records`, RECORD);
     expect(own.status).toBe(201);
 
+    // Failed background work, which the operator's health page reports on.
+    const secret = `private-${randomUUID()}`;
+    const placed = { organisationId: container.id, workspaceId: personal };
+    const { id: sessionId } = await db.coDesignSession.create({
+      data: {
+        ...placed,
+        id: randomUUID(),
+        title: secret,
+        purpose: secret,
+        sessionType: 'interview',
+        deliveryMode: 'in_person',
+        status: 'open',
+        participantVisibility: 'visible',
+        primaryFacilitatorId: owner,
+      },
+    });
+    const { id: evidenceId } = await db.evidence.create({
+      data: {
+        ...placed,
+        id: randomUUID(),
+        sessionId,
+        evidenceType: 'audio',
+        title: secret,
+        content: secret,
+        capturedAt: new Date(),
+        attributionMode: 'unattributed',
+        identityVisibility: 'hidden',
+      },
+    });
+    const failed = { status: 'failed', failureReason: secret };
+    await db.transcript.create({
+      data: { ...failed, id: randomUUID(), evidenceId, attachmentId: randomUUID() },
+    });
+    await db.sessionSummary.create({ data: { ...failed, id: randomUUID(), sessionId } });
+
     const routes = scopedRoutes().map(({ method, path }) => ({
       method,
       path: path
@@ -411,17 +454,26 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
           const code = await status(id, method, path, method === 'GET' ? undefined : {});
           if (code !== 403) reached.push(`${who} ${method} ${path} ${code}`);
         }
-        const seen = await visibleWorkspaces(id);
-        expect([...seen.me, ...seen.list]).not.toContain(personal);
-        const { body } = await call(id, 'GET', '/organisations');
-        expect(JSON.stringify(body)).not.toContain(container.id);
+        for (const { path } of openReads()) {
+          const response = await fetch(`${base}/api/v1${path}`, {
+            headers: { authorization: `Bearer ${tokens.get(id)}` },
+            redirect: 'manual',
+          });
+          const text = await response.text();
+          for (const trace of [secret, container.id, personal, sessionId]) {
+            if (text.includes(trace)) reached.push(`${who} GET ${path} shows ${trace}`);
+          }
+        }
       }
       return reached;
     };
     expect(await sweep()).toEqual([]);
-    const listed = await call(platformAdmin, 'GET', '/operator/organisations');
-    expect(listed.status).toBe(200);
-    expect(JSON.stringify(listed.body)).not.toContain(container.id);
+    // The operator still learns that something failed, only not whose or what.
+    expect(openReads().map(({ path }) => path)).toContain('/operator/health');
+    const health = (await call(platformAdmin, 'GET', '/operator/health'))
+      .body as OperatorHealthView;
+    expect(health.transcription.count).toBeGreaterThan(0);
+    expect(health.summaries.count).toBeGreaterThan(0);
 
     // The employer lets them go: nothing here changes, for them or for it.
     const { id: membership } = await db.organisationMembership.findUniqueOrThrow({
