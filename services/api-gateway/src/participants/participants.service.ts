@@ -59,6 +59,7 @@ import type {
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
+import { visibleDetail } from '../infrastructure/audit-detail.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
 import type { Principal } from '../authz/authorization.port.js';
@@ -116,8 +117,9 @@ export class ParticipantsService {
     workspaceId: string,
     sessionId: string,
     participantId: string,
+    principal: Principal,
   ): Promise<SessionLifecycleEventView[]> {
-    await this.requireParticipantRow(workspaceId, sessionId, participantId);
+    const row = await this.requireParticipantRow(workspaceId, sessionId, participantId);
 
     const events = await this.prisma.auditEvent.findMany({
       where: {
@@ -128,13 +130,26 @@ export class ParticipantsService {
       orderBy: { occurredAt: 'asc' },
       include: { actor: true },
     });
+    const includeRestricted = await this.canSeeRestricted(principal, workspaceId);
+
+    // Someone who joined by themselves is the actor of their own first event, so
+    // naming the actor would name them.
+    const identityHidden =
+      !includeRestricted &&
+      (row.identityVisibility === 'facilitators_only' || row.identityMode !== 'named');
+    const isThemselves = (subject: string | null) =>
+      (row.linkedUserId !== null && subject === `user:${row.linkedUserId}`) ||
+      /^(?:session_join|participant_capture):/u.test(subject ?? '');
 
     return events.map((event) => ({
       id: event.id,
       action: event.action,
-      actor: toActorView(event.actor),
+      actor:
+        identityHidden && isThemselves(event.actor.subject)
+          ? { ...toActorView(event.actor), id: row.id, displayName: 'Participant' }
+          : toActorView(event.actor),
       occurredAt: event.occurredAt.toISOString(),
-      metadata: (event.metadata ?? {}) as Record<string, string>,
+      metadata: visibleDetail(event, includeRestricted),
     }));
   }
 
@@ -528,9 +543,8 @@ function toSummary(
 
 /**
  * `linkedUserId` is included only for a caller holding
- * `participant:manage_restricted`, or unconditionally for a `named`
- * participant (a named, registered participant's account link is not
- * restricted information — see `session-participant.ts`'s file header).
+ * `participant:manage_restricted`, or for a `named` participant whose identity
+ * is not kept to facilitators: their account would name them.
  * `facilitatorNotes` is included only for a caller holding
  * `participant:manage_restricted`. Both are OMITTED (not `null`) when not
  * permitted, so their absence is visible on the wire.
@@ -540,13 +554,14 @@ function toDetail(
   includeRestrictedIdentity: boolean,
 ): SessionParticipantDetail {
   const summary = toSummary(row, includeRestrictedIdentity);
-  const showLinkedUser = includeRestrictedIdentity || row.identityMode === 'named';
   // Same redaction decision `toSummary` makes for name/pronouns/affiliation —
   // language preference and (especially) accessibility requirements are
   // free text that can carry health or disability information, so they get
   // no separate, weaker rule.
   const identityRestricted =
     row.identityVisibility === 'facilitators_only' && !includeRestrictedIdentity;
+  const showLinkedUser =
+    includeRestrictedIdentity || (row.identityMode === 'named' && !identityRestricted);
 
   return {
     ...summary,

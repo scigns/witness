@@ -68,6 +68,7 @@ import type {
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
+import { visibleDetail } from '../infrastructure/audit-detail.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
@@ -166,6 +167,7 @@ export class EvidenceService {
     workspaceId: string,
     sessionId: string,
     evidenceId: string,
+    principal: Principal,
   ): Promise<
     { id: string; action: string; occurredAt: string; metadata: Record<string, string> }[]
   > {
@@ -175,12 +177,13 @@ export class EvidenceService {
       where: { subjectType: 'evidence', subjectId: evidenceId },
       orderBy: { occurredAt: 'asc' },
     });
+    const includeRestricted = await this.canSeeRestricted(principal, workspaceId);
 
     return events.map((event) => ({
       id: event.id,
       action: event.action,
       occurredAt: event.occurredAt.toISOString(),
-      metadata: (event.metadata ?? {}) as Record<string, string>,
+      metadata: visibleDetail(event, includeRestricted),
     }));
   }
 

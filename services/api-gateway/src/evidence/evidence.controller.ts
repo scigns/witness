@@ -102,8 +102,11 @@ export class EvidenceController {
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
     @Param('sessionId', ParseUUIDPipe) sessionId: string,
     @Param('evidenceId', ParseUUIDPipe) evidenceId: string,
+    @Req() request: RequestWithPrincipal,
   ) {
-    return { events: await this.evidence.history(workspaceId, sessionId, evidenceId) };
+    return {
+      events: await this.evidence.history(workspaceId, sessionId, evidenceId, request.principal!),
+    };
   }
 
   @Get(':evidenceId/links')
