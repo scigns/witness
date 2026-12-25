@@ -19,6 +19,7 @@ import {
 import { unzipSync } from 'fflate';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { ExportsService } from '../exports/exports.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
@@ -58,7 +59,7 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
       return Promise.resolve(content === undefined ? null : { content, contentType: 'x/y' });
     },
   } as unknown as StoragePort;
-  const service = new PersonalExportService(db, storage);
+  const service = new PersonalExportService(db, new ExportsService(db, storage));
 
   const person = (displayName: string) => {
     const id = randomUUID();

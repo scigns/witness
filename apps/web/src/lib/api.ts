@@ -574,6 +574,14 @@ export const api = {
       user,
     ),
 
+  /** An administrator's copy of one workspace, as a ZIP archive. */
+  exportWorkspace: (workspaceId: string, user: ActingUser): Promise<Blob> =>
+    requestBlob(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/export`, user),
+
+  /** An administrator's copy of an organisation and its workspaces, as a ZIP archive. */
+  exportOrganisation: (organisationId: string, user: ActingUser): Promise<Blob> =>
+    requestBlob(`/api/v1/organisations/${encodeURIComponent(organisationId)}/export`, user),
+
   // ─── Receipts (Phase 5, Workstream 2.1-2.2) ────────────────────────────────
 
   getReceipt: (

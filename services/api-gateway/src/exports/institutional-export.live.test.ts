@@ -1,0 +1,593 @@
+/**
+ * Real-PostgreSQL proof of what an institution's export holds, and of what it
+ * leaves out: other institutions, personal workspaces, workspaces its
+ * administrator is barred from, and words nobody may use any longer.
+ *
+ * Skips itself when DATABASE_URL is unset or PostgreSQL is unreachable.
+ */
+
+import { randomUUID } from 'node:crypto';
+import { PassThrough, type Writable } from 'node:stream';
+
+import { toActorId } from '@witness/domain';
+import { unzipSync } from 'fflate';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import type { Principal } from '../authz/authorization.port.js';
+import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
+import { PolicyEngineService } from '../authz/policy-engine.service.js';
+import { RoleResolutionService } from '../authz/role-resolution.service.js';
+import { resolveActor } from '../infrastructure/actor.helper.js';
+import { appendAuditEvent } from '../infrastructure/audit.helper.js';
+import { PrismaService } from '../infrastructure/prisma.service.js';
+import { PersonalWorkspacesService } from '../personal-workspaces/personal-workspaces.service.js';
+import { ExportsService } from './exports.service.js';
+import { InstitutionalExportService } from './institutional-export.service.js';
+
+async function connect(): Promise<PrismaService | null> {
+  if ((process.env['DATABASE_URL'] ?? '') === '') {
+    // eslint-disable-next-line no-console
+    console.log('[institutional-export.live] skipping: set DATABASE_URL to run this suite.');
+    return null;
+  }
+  const prisma = new PrismaService();
+  try {
+    await prisma.$connect();
+    return prisma;
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.log('[institutional-export.live] skipping: could not reach PostgreSQL.', error);
+    await prisma.$disconnect().catch(() => undefined);
+    return null;
+  }
+}
+
+const prisma = await connect();
+
+type Json = Record<string, unknown>;
+
+describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', () => {
+  const db = prisma as PrismaService;
+  const policy = new PolicyEnforcementService(
+    // Only for callers without a session, of whom there are none here.
+    null as never,
+    new RoleResolutionService(db),
+    new PolicyEngineService(),
+  );
+  const service = new InstitutionalExportService(db, new ExportsService(db, null), policy);
+
+  const [orgA, orgB, workspace, second, barred, foreignWorkspace, sessionId, sourceId] = Array.from(
+    { length: 8 },
+    () => randomUUID(),
+  ) as [string, string, string, string, string, string, string, string];
+  const admin = { id: randomUUID(), displayName: 'Admin Person' };
+  const colleague = { id: randomUUID(), displayName: 'Colleague Person' };
+  const users = [admin, colleague];
+  const principal: Principal = {
+    subject: `user:${admin.id}`,
+    displayName: admin.displayName,
+    kind: 'human',
+    roles: [],
+  };
+  const scope = { organisationId: orgA, workspaceId: workspace };
+  const now = new Date();
+  /** In everything that must never leave. */
+  const secret = `secret-${randomUUID()}`;
+  let container = '';
+  const historicalActor = randomUUID();
+
+  const download = async (write: (begin: () => Writable) => Promise<void>) => {
+    const out = new PassThrough();
+    const chunks: Buffer[] = [];
+    out.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const ended = new Promise((resolve, reject) => out.on('end', resolve).on('error', reject));
+    await write(() => out);
+    await ended;
+    const files = unzipSync(Buffer.concat(chunks));
+    const read = <T = Json[]>(path: string) =>
+      JSON.parse(Buffer.from(files[path] ?? []).toString('utf8')) as T;
+    return { files, read, raw: Buffer.concat(chunks).toString('latin1') };
+  };
+  const exportWorkspace = (id = workspace) =>
+    download((begin) => service.writeWorkspace(id, principal, begin));
+  const exportOrganisation = () =>
+    download((begin) => service.writeOrganisation(orgA, principal, begin));
+
+  const actorOf = (user: typeof admin) =>
+    resolveActor(db, { subject: `user:${user.id}`, displayName: user.displayName, kind: 'human' });
+  const record = async (workspaceId: string, title: string) => {
+    const id = randomUUID();
+    const actor = await actorOf(colleague);
+    await db.record.create({
+      data: {
+        id,
+        workspaceId,
+        title,
+        body: title,
+        reviewState: 'draft',
+        sourceId,
+        capturedById: actor.id,
+        capturedAt: now,
+      },
+    });
+    await db.$transaction((tx) =>
+      appendAuditEvent(
+        tx,
+        'record',
+        id,
+        { action: 'record.created', actor, metadata: { title } },
+        now,
+      ),
+    );
+    return id;
+  };
+  const participant = async (
+    fields: { agreed: boolean; withdrawn?: boolean } & Partial<{
+      displayName: string;
+      linkedUserId: string;
+      identityMode: string;
+    }>,
+  ) => {
+    const { agreed, withdrawn = false, ...row } = fields;
+    const id = randomUUID();
+    await db.sessionParticipant.create({
+      data: {
+        ...scope,
+        id,
+        sessionId,
+        displayName: 'Someone',
+        participantType: 'community_member',
+        participationMode: 'in_person',
+        identityMode: 'named',
+        identityVisibility: 'visible_to_all_participants',
+        invitationStatus: 'accepted',
+        attendanceStatus: 'present',
+        withdrawnAt: withdrawn ? now : null,
+        ...row,
+      },
+    });
+    await db.participantConsentRecord.create({
+      data: {
+        ...scope,
+        id: randomUUID(),
+        sessionId,
+        participantId: id,
+        consentTemplateId: templateId,
+        templateVersion: 1,
+        captureMethod: 'verbal',
+        capturedAt: now,
+        categoryDecisions: [
+          'participation',
+          'internal_use',
+          'transcription',
+          'evidence_submission',
+          'ai_processing',
+          'knowledge_graph_inclusion',
+          'attributed_quotation',
+        ].map((category) => ({ category, granted: category === 'participation' || agreed })),
+      },
+    });
+    return id;
+  };
+  const evidence = async (sourceParticipantId: string | null, text: string) => {
+    const id = randomUUID();
+    await db.evidence.create({
+      data: {
+        ...scope,
+        id,
+        sessionId,
+        evidenceType: 'statement',
+        title: text,
+        content: text,
+        capturedAt: now,
+        sourceParticipantId,
+        attributionMode: sourceParticipantId === null ? 'facilitator_observation' : 'attributed',
+        identityVisibility: 'visible_to_all_participants',
+        transcript: {
+          create: { id: randomUUID(), attachmentId: randomUUID(), generatedText: text },
+        },
+      },
+    });
+    return id;
+  };
+  const templateId = randomUUID();
+
+  beforeAll(async () => {
+    for (const user of users) {
+      await db.user.create({
+        data: { ...user, email: `${user.id}@test.example`, accountState: 'active' },
+      });
+    }
+    await new PersonalWorkspacesService(db).ensure({ ...admin, email: '' } as never);
+    const own = await db.organisation.findUniqueOrThrow({
+      where: { personalOwnerId: admin.id },
+      include: { workspaces: true },
+    });
+    container = own.id;
+    await db.source.create({
+      data: { id: sourceId, kind: 'meeting', label: 'Origin', occurredAt: now },
+    });
+    for (const id of [orgA, orgB])
+      await db.organisation.create({ data: { id, name: `Org ${id}` } });
+    for (const [id, organisationId, name] of [
+      [workspace, orgA, 'First'],
+      [second, orgA, 'Second'],
+      [barred, orgA, secret],
+      [foreignWorkspace, orgB, secret],
+    ] as const) {
+      await db.workspace.create({ data: { id, organisationId, name, status: 'active' } });
+    }
+    for (const id of [barred, foreignWorkspace, own.workspaces[0]!.id]) await record(id, secret);
+
+    await db.organisationMembership.create({
+      data: { id: randomUUID(), organisationId: orgA, userId: admin.id, state: 'active' },
+    });
+    await db.roleAssignment.create({
+      data: {
+        id: randomUUID(),
+        scopeType: 'organisation',
+        organisationId: orgA,
+        userId: admin.id,
+        role: 'admin',
+      },
+    });
+    await db.workspaceMembership.create({
+      data: { id: randomUUID(), workspaceId: barred, userId: admin.id, state: 'suspended' },
+    });
+    await db.workspaceMembership.create({
+      data: { id: randomUUID(), workspaceId: workspace, userId: colleague.id, state: 'active' },
+    });
+    await db.coDesignSession.create({
+      data: {
+        ...scope,
+        id: sessionId,
+        title: 'Listening session',
+        purpose: 'Listening',
+        sessionType: 'interview',
+        deliveryMode: 'in_person',
+        status: 'open',
+        participantVisibility: 'visible',
+        primaryFacilitatorId: colleague.id,
+      },
+    });
+    // The organisation's own template, which this session relies on.
+    await db.consentTemplate.create({
+      data: {
+        id: templateId,
+        familyId: templateId,
+        organisationId: orgA,
+        name: 'Shared template',
+        purpose: 'Consent',
+        version: 1,
+        status: 'active',
+        plainLanguageSummary: 'What we ask',
+        categories: [],
+      },
+    });
+    await db.sessionConsentConfiguration.create({
+      data: {
+        ...scope,
+        id: randomUUID(),
+        sessionId,
+        consentTemplateId: templateId,
+        templateVersion: 1,
+        requiredCategories: [],
+        effectiveDate: now,
+        status: 'active',
+      },
+    });
+  });
+
+  afterAll(async () => {
+    const organisationId = { in: [orgA, orgB, container] };
+    const userId = { in: users.map(({ id }) => id) };
+    const subject = { in: users.map(({ id }) => `user:${id}`) };
+    const inside = { workspace: { organisationId } };
+    const actors = { OR: [{ subject }, { id: historicalActor }] };
+    await db.auditEvent.deleteMany({ where: { actor: actors } });
+    await db.knowledgeRelationship.deleteMany({ where: inside });
+    await db.knowledgeEntityAttribute.deleteMany({ where: { entity: inside } });
+    await db.knowledgeAssertion.deleteMany({ where: inside });
+    await db.knowledgeProvenanceChain.deleteMany({ where: { confirmedBy: { subject } } });
+    await db.knowledgeCandidateAssertion.deleteMany({ where: inside });
+    await db.knowledgeEntity.deleteMany({ where: inside });
+    await db.report.deleteMany({ where: inside });
+    await db.coDesignSession.deleteMany({ where: { organisationId } });
+    await db.consentTemplate.deleteMany({ where: { organisationId } });
+    await db.record.deleteMany({ where: { sourceId } });
+    await db.source.deleteMany({ where: { id: sourceId } });
+    await db.roleAssignment.deleteMany({ where: { userId } });
+    await db.workspaceMembership.deleteMany({ where: { userId } });
+    await db.organisationMembership.deleteMany({ where: { userId } });
+    await db.subscription.deleteMany({ where: { organisationId } });
+    await db.billingAccount.deleteMany({ where: { organisationId } });
+    await db.workspace.deleteMany({ where: { organisationId } });
+    await db.organisation.deleteMany({ where: { id: organisationId } });
+    await db.user.deleteMany({ where: { id: userId } });
+    await db.actor.deleteMany({ where: actors });
+    await db.$disconnect();
+  });
+
+  it('holds the workspace with its origins, people and history, and nothing from elsewhere', async () => {
+    const id = await record(workspace, 'Institutional words');
+
+    const { read, raw } = await exportWorkspace();
+
+    expect(read('workspace/record.json')).toMatchObject([
+      { id, title: 'Institutional words', source: { label: 'Origin' } },
+    ]);
+    expect(read('workspace/members.json')).toMatchObject([
+      { userId: colleague.id, displayName: colleague.displayName, state: 'active' },
+    ]);
+    expect(read('workspace/consent-template.json')).toMatchObject([{ name: 'Shared template' }]);
+    const event = await db.auditEvent.findFirstOrThrow({ where: { subjectId: id } });
+    expect(read('workspace/history.json')).toContainEqual(
+      expect.objectContaining({
+        subjectId: id,
+        hash: event.hash,
+        actor: expect.objectContaining({ displayName: colleague.displayName }) as unknown,
+      }),
+    );
+    // The copy contains the record of its own making.
+    expect(read('workspace/history.json')).toContainEqual(
+      expect.objectContaining({ action: 'workspace.data_exported', subjectId: workspace }),
+    );
+    expect(read<Json>('manifest.json')['notIncluded']).toContain('history_of_deleted_items');
+    expect(raw).not.toContain(secret);
+  });
+
+  it('leaves out words nobody may use any longer, and everything drawn from them', async () => {
+    const agreed = await evidence(await participant({ agreed: true }), 'Agreed words');
+    const observed = await evidence(null, 'Seen by the facilitator');
+    // Its participant agreed. The community did not.
+    const sacred = await evidence(await participant({ agreed: true }), secret);
+    const tagged = await evidence(null, secret);
+    const refused = await evidence(await participant({ agreed: false }), secret);
+    const gone = await evidence(await participant({ agreed: true, withdrawn: true }), secret);
+
+    const actor = await actorOf(colleague);
+    const by = { createdById: actor.id };
+    const transcripts = await db.transcript.findMany({ where: { evidenceId: refused } });
+    await db.sessionSummary.create({
+      data: { id: randomUUID(), sessionId, generatedText: secret, sourceEvidenceIds: [refused] },
+    });
+    const report = async (title: string, sources: { type: string; id: string }[]) => {
+      const id = randomUUID();
+      await db.report.create({
+        data: {
+          ...scope,
+          ...by,
+          id,
+          sessionId,
+          title,
+          sources: {
+            create: sources.map((source) => ({
+              ...scope,
+              id: randomUUID(),
+              sessionId,
+              sourceType: source.type,
+              sourceId: source.id,
+              sourceVersion: 1,
+              sourceStatus: 'validated',
+              includedById: actor.id,
+              includedAt: now,
+            })),
+          },
+        },
+      });
+      return id;
+    };
+    const open = await report('Report', [{ type: 'evidence', id: agreed }]);
+    await report(secret, [
+      { type: 'evidence', id: agreed },
+      { type: 'transcript', id: transcripts[0]!.id },
+    ]);
+
+    const entity = async (label: string, communityRestrictionId: string | null = null) => {
+      const id = randomUUID();
+      await db.knowledgeEntity.create({
+        data: {
+          ...scope,
+          ...by,
+          id,
+          entityType: 'topic',
+          canonicalLabel: label,
+          ontologyVersion: '1',
+          communityRestrictionId,
+        },
+      });
+      return id;
+    };
+    const water = await entity('Water');
+    const restricted = await entity(secret, water);
+    /** An assertion drawn from evidence, saying something about an entity. */
+    const assertion = async (from: string, about: string, text: string) => {
+      const [id, candidateId, provenanceChainId] = [randomUUID(), randomUUID(), randomUUID()];
+      await db.knowledgeCandidateAssertion.create({
+        data: {
+          ...scope,
+          id: candidateId,
+          assertionType: 'attribute',
+          payload: { text, entityId: about },
+          sourceEvidenceIds: [from],
+          extractionMethod: 'human',
+          proposedById: actor.id,
+        },
+      });
+      await db.knowledgeProvenanceChain.create({
+        data: {
+          id: provenanceChainId,
+          candidateId,
+          sourceEvidenceIds: [from],
+          extractionMethod: 'human',
+          consentBasis: [],
+          confirmedByActorId: actor.id,
+          confirmedAt: now,
+        },
+      });
+      await db.knowledgeAssertion.create({
+        data: {
+          ...scope,
+          ...by,
+          id,
+          candidateId,
+          provenanceChainId,
+          assertionType: 'attribute',
+          confidence: 1,
+          validFrom: now,
+        },
+      });
+      await db.knowledgeEntityAttribute.create({
+        data: {
+          ...by,
+          id: randomUUID(),
+          entityId: about,
+          attributeKey: 'note',
+          attributeValue: text,
+          assertionId: id,
+          validFrom: now,
+        },
+      });
+      return id;
+    };
+    const kept = await assertion(agreed, water, 'Known openly');
+    await assertion(gone, water, secret);
+    await assertion(sacred, restricted, secret);
+    const curated = await assertion(tagged, water, secret);
+    await db.knowledgeAssertion.update({
+      where: { id: curated },
+      data: { perspectiveTags: ['community_restricted'] },
+    });
+    // The institution's own administrator marked this one, and may not lift it here either.
+    for (const sensitivityClass of ['confidential', 'restricted']) {
+      const id = await entity(secret);
+      await db.knowledgeEntity.update({ where: { id }, data: { sensitivityClass } });
+    }
+    // Withdrawn on its own: its participant still agrees to everything else.
+    const retracted = await evidence(await participant({ agreed: true }), secret);
+    await db.evidence.update({ where: { id: retracted }, data: { withdrawnAt: now } });
+
+    const { read, raw } = await exportWorkspace();
+
+    expect(raw).not.toContain(secret);
+    for (const id of [refused, gone, sacred, tagged, restricted, curated, retracted])
+      expect(raw).not.toContain(id);
+    const ids = (path: string) => read(path).map((row) => row['id']);
+    expect(ids('workspace/evidence.json').sort()).toEqual([agreed, observed].sort());
+    expect(ids('workspace/knowledge-assertion.json')).toContain(kept);
+    expect(read('workspace/knowledge-entity.json')).toMatchObject([
+      { id: water, attributes: [{ attributeValue: 'Known openly' }] },
+    ]);
+    expect(read('workspace/report.json')).toMatchObject([
+      { id: open, sources: [{ sourceId: agreed }] },
+    ]);
+    const { withheld } = read<{ withheld: Record<string, Json> }>('manifest.json');
+    expect(withheld[workspace]).toMatchObject({
+      Evidence: 5,
+      SessionSummary: 1,
+      Report: 1,
+      KnowledgeEntity: 3,
+      KnowledgeAssertion: 3,
+    });
+  });
+
+  it('does not name a colleague who took part under a pseudonym', async () => {
+    const id = await participant({
+      agreed: true,
+      identityMode: 'pseudonymous',
+      displayName: 'Pseudonym',
+      linkedUserId: colleague.id,
+    });
+    const actor = await actorOf(colleague);
+    await db.$transaction((tx) =>
+      appendAuditEvent(
+        tx,
+        'session_participant',
+        id,
+        { action: 'session_participant.added', actor, metadata: { sessionId } },
+        now,
+      ),
+    );
+
+    // Captured by their own account, which would say whose words these are.
+    const said = await evidence(id, 'Said under a pseudonym');
+    await db.$transaction((tx) =>
+      appendAuditEvent(
+        tx,
+        'evidence',
+        said,
+        { action: 'evidence.captured', actor, metadata: { sourceParticipantId: id } },
+        now,
+      ),
+    );
+
+    const { read } = await exportWorkspace();
+
+    const rows = read('workspace/session-participant.json').filter((row) => row['id'] === id);
+    expect(rows).toMatchObject([{ displayName: 'Pseudonym' }]);
+    const events = read('workspace/history.json').filter((row) =>
+      [id, said].includes(row['subjectId'] as string),
+    );
+    for (const value of [...rows, ...events]) {
+      const text = JSON.stringify(value);
+      expect(text).not.toContain(colleague.id);
+      expect(text).not.toContain(colleague.displayName);
+      expect(text).not.toContain(actor.id);
+    }
+    expect(events).toHaveLength(2);
+  });
+
+  it('neither names nor identifies an actor from before accounts were identified', async () => {
+    const from = await participant({ agreed: true, identityMode: 'pseudonymous' });
+    const said = await evidence(from, 'Said long ago');
+    // Perhaps the participant. Only its name says so, and nothing proves it.
+    const name = `historical-${randomUUID()}`;
+    const { id: historical } = await db.actor.create({
+      data: { id: historicalActor, kind: 'human', displayName: name, subject: null },
+    });
+    const actor = { id: toActorId(historical), kind: 'human', displayName: name } as const;
+    for (const [type, id, action] of [
+      ['session_participant', from, 'session_participant.added'],
+      ['evidence', said, 'evidence.captured'],
+    ] as const) {
+      await db.$transaction((tx) =>
+        appendAuditEvent(tx, type, id, { action, actor, metadata: {} }, now),
+      );
+    }
+
+    for (const { raw } of [await exportWorkspace(), await exportOrganisation()]) {
+      expect(raw).toContain(said);
+      expect(raw).not.toContain(name);
+      expect(raw).not.toContain(historical);
+    }
+  });
+
+  it('covers the organisation, and says how many workspaces its administrator is barred from', async () => {
+    await record(second, 'From the second workspace');
+
+    const { files, read, raw } = await exportOrganisation();
+
+    expect(read<Json>('organisation.json')).toMatchObject({ id: orgA });
+    expect(read('members.json')).toMatchObject([{ userId: admin.id, roles: [{ role: 'admin' }] }]);
+    expect(read('consent-templates.json')).toMatchObject([{ id: templateId }]);
+    expect(read(`workspaces/${second}/record.json`)).toMatchObject([
+      { title: 'From the second workspace' },
+    ]);
+    const folders = new Set(
+      Object.keys(files).flatMap((path) => /^workspaces\/([^/]+)\//u.exec(path)?.[1] ?? []),
+    );
+    expect([...folders].sort()).toEqual([workspace, second].sort());
+    expect(read<Json>('manifest.json')['workspacesNotIncluded']).toBe(1);
+    expect(raw).not.toContain(secret);
+    expect(raw).not.toContain(barred);
+    expect(raw).not.toContain(container);
+  });
+
+  it('has no way to reach a personal workspace, whoever asks', async () => {
+    const own = await db.workspace.findFirstOrThrow({ where: { organisationId: container } });
+    await expect(exportWorkspace(own.id)).rejects.toMatchObject({ status: 404 });
+    await expect(
+      download((begin) => service.writeOrganisation(container, principal, begin)),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+});

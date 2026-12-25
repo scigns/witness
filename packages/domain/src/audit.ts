@@ -51,6 +51,8 @@ export const AUDIT_ACTIONS = [
   'workspace.created',
   'workspace.details_updated',
   'workspace.status_changed',
+  'workspace.data_exported',
+  'organisation.data_exported',
   'user.created',
   'user.invited',
   'user.invitation_notification_sent',

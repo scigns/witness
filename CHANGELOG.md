@@ -24,6 +24,10 @@ own subsection, regardless of size — those changes carry obligations for opera
 - Personal data export: anyone signed in can download their account, memberships and profiles, and
   everything in their personal workspace, from My profile. Organisations' content is not included.
   What participants gave is included only while they consent to its use (ADR-0036).
+- Workspace and institutional export: an administrator can download one workspace, or an organisation
+  with every workspace they administer. New actions `workspace:export` and `organisation:export` are
+  granted to administrators only, and override neither participant consent nor a restriction on
+  knowledge. Not a complete copy while the history of deleted items is missing.
 - Optional last day of access on a workspace membership, set from the program's Manage page.
 - Ending an organisation membership first shows what the person answers for. Their sessions can be
   given to a colleague, and an administrator can take over their pending invitations.
@@ -35,7 +39,8 @@ own subsection, regardless of size — those changes carry obligations for opera
   named the account behind a pseudonym or a restricted identity, and the reason they withdrew. All
   of this is now left out for readers, and the source of evidence for everyone. A named participant
   kept to facilitators no longer shows their account to readers either. The stored audit history,
-  and its hashes, are unchanged.
+  and its hashes, are unchanged. Actors from before accounts were identified are not named either,
+  since one may be the participant (R-22).
 - **Records were readable across organisations.** `/api/v1/records` accepted any signed-in user with
   a role anywhere. It is replaced by `/api/v1/workspaces/:workspaceId/records`, filtered and
   authorised by workspace (ADR-0035).

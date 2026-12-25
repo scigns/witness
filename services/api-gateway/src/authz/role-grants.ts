@@ -292,6 +292,8 @@ export const ROLE_GRANTS: Readonly<Record<string, readonly Action[]>> = Object.f
     'workspace:create',
     'workspace:update',
     'workspace:transition',
+    'workspace:export',
+    'organisation:export',
     'user:read',
     'user:create',
     'organisation_membership:read',

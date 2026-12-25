@@ -48,6 +48,7 @@ import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
 import { AccessEndControl } from '@/components/access-end-control';
+import { DataDownload, InstitutionalCopyLimits } from '@/components/data-download';
 import { ProgramNav } from '@/components/program-nav';
 import {
   AffiliationTag,
@@ -1018,6 +1019,20 @@ export default function ManageWorkspacePage({ params }: { params: Promise<{ id: 
           </div>
         )}
       </section>
+
+      {role === 'admin' && (
+        <DataDownload
+          title="Download this program’s data"
+          filename="witness-workspace"
+          fetchCopy={() => api.exportWorkspace(id, user)}
+        >
+          <p>
+            One ZIP file with the program’s records, sessions, evidence, knowledge, reports and
+            uploads, where each came from, its members and its audit history.
+          </p>
+          <InstitutionalCopyLimits />
+        </DataDownload>
+      )}
     </div>
   );
 }
