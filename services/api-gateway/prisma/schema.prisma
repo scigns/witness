@@ -672,6 +672,7 @@ model Workspace {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   records                      Record[]
+  profiles                     WorkspaceProfile[]
   memberships                  WorkspaceMembership[]
   roleAssignments              RoleAssignment[]
   coDesignSessions             CoDesignSession[]
@@ -732,6 +733,7 @@ model User {
 
   organisationMemberships   OrganisationMembership[]
   workspaceMemberships      WorkspaceMembership[]
+  workspaceProfiles         WorkspaceProfile[]
   roleAssignments           RoleAssignment[]
   identityLinks             IdentityLink[]
   authSessions              AuthSession[]
@@ -873,6 +875,32 @@ model OrganisationMembership {
   @@index([organisationId, state])
   @@index([userId])
   @@map("organisation_membership")
+}
+
+/// How one person is represented in one workspace. Description only: identity
+/// is `User`, belonging is `WorkspaceMembership` (which someone here through an
+/// organisation role may not have), authority is `RoleAssignment`.
+model WorkspaceProfile {
+  id          String    @id @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  userId      String    @map("user_id") @db.Uuid
+  user        User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  displayName    String? @map("display_name") @db.VarChar(200)
+  title          String? @db.VarChar(200)
+  department     String? @db.VarChar(200)
+  affiliation    String? @db.VarChar(300)
+  responsibility String? @db.VarChar(1000)
+  qualifications String? @db.VarChar(1000)
+  contact        String? @db.VarChar(320)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+  @@map("workspace_profile")
 }
 
 /// "Does this user belong to this workspace". A real foreign key to `Workspace`

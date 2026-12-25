@@ -16,7 +16,13 @@ import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import type { CurrentUserView, OrganisationInvitationView, WitnessRole } from '@witness/contracts';
+import type {
+  CurrentUserView,
+  OrganisationInvitationView,
+  WitnessRole,
+  WorkspaceMembershipView,
+  WorkspaceProfileView,
+} from '@witness/contracts';
 
 import { AuthenticationService } from '../authn/authentication.service.js';
 import { SessionService } from '../authn/session.service.js';
@@ -409,6 +415,101 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     await db.auditEvent.deleteMany({ where: { subjectId: { in: ids } } });
     await db.record.deleteMany({ where: { id: { in: ids } } });
     await db.source.deleteMany({ where: { label: run } });
+  });
+
+  it('a profile belongs to one workspace, is written only by its owner, and grants nothing', async () => {
+    const person = await user('profiled');
+    await organisationRole(person, orgA, 'reader');
+    await organisationRole(person, orgB, 'reader');
+    await workspaceRole(person, workspaceA1, 'reader');
+    const path = (workspaceId: string) => `/workspaces/${workspaceId}/profile`;
+
+    // Two fields saved at once: neither may be lost.
+    const saves = await Promise.all([
+      call(person, 'PATCH', path(workspaceA1), { displayName: 'Trustee Ana' }),
+      call(person, 'PATCH', path(workspaceA1), { title: 'Administrator' }),
+    ]);
+    expect(saves.map((s) => s.status)).toEqual([200, 200]);
+    const own = (await call(person, 'GET', path(workspaceA1))).body as WorkspaceProfileView;
+    expect(own).toMatchObject({ displayName: 'Trustee Ana', title: 'Administrator' });
+
+    // Not carried into the other institution, nor shown to its administrator.
+    expect((await call(person, 'GET', path(workspaceB))).body).toMatchObject({
+      displayName: null,
+      title: null,
+    });
+    expect(await status(outsider, 'GET', path(workspaceA1))).toBe(403);
+    expect(await status(outsider, 'PATCH', path(workspaceA1), { title: 'x' })).toBe(403);
+    expect(await status(person, 'PATCH', path(workspaceA1), { userId: orgAdmin })).toBe(400);
+
+    // A title is a description, not authority.
+    expect(await status(person, 'GET', `/workspaces/${workspaceA1}/memberships`)).toBe(403);
+
+    // The administrator sees the account name beside the chosen one, and only
+    // the fields the lists show.
+    const kept = { responsibility: 'kept-a', qualifications: 'kept-b', contact: 'kept-c' };
+    expect(await status(person, 'PATCH', path(workspaceA1), kept)).toBe(200);
+    const listing = async () => {
+      const { body } = await call(orgAdmin, 'GET', `/workspaces/${workspaceA1}/memberships`);
+      expect(JSON.stringify(body)).not.toContain('kept-');
+      return (body as { memberships: WorkspaceMembershipView[] }).memberships.find(
+        (m) => m.userId === person,
+      );
+    };
+    const shown = { displayName: 'Trustee Ana', title: 'Administrator' };
+    const listed = await listing();
+    expect(listed).toMatchObject({ current: true, userDisplayName: `profiled ${person}` });
+    expect(listed?.profile).toEqual({ ...shown, department: null, affiliation: null });
+
+    // Without access, whatever took it away, they are not presented as taking
+    // part. The profile is kept, and is theirs again when access returns.
+    const here = { workspaceId_userId: { workspaceId: workspaceA1, userId: person } };
+    const institution = { organisationId_userId: { organisationId: orgA, userId: person } };
+    const barred: [() => Promise<unknown>, () => Promise<unknown>][] = [
+      [
+        () => db.workspaceMembership.update({ where: here, data: { state: 'suspended' } }),
+        () => db.workspaceMembership.update({ where: here, data: { state: 'active' } }),
+      ],
+      [
+        () => db.workspaceMembership.update({ where: here, data: { state: 'revoked' } }),
+        () => db.workspaceMembership.update({ where: here, data: { state: 'active' } }),
+      ],
+      [
+        () => db.workspaceMembership.update({ where: here, data: { expiresAt: PAST() } }),
+        () => db.workspaceMembership.update({ where: here, data: { expiresAt: null } }),
+      ],
+      [
+        () => db.organisationMembership.update({ where: institution, data: { state: 'revoked' } }),
+        () => db.organisationMembership.update({ where: institution, data: { state: 'active' } }),
+      ],
+      [
+        () => db.user.update({ where: { id: person }, data: { accountState: 'suspended' } }),
+        () => db.user.update({ where: { id: person }, data: { accountState: 'active' } }),
+      ],
+    ];
+    for (const [bar, restore] of barred) {
+      await bar();
+      expect(await listing()).toMatchObject({ current: false, profile: null });
+      await restore();
+      expect(await listing()).toMatchObject({ current: true, profile: shown });
+    }
+
+    const events = await db.auditEvent.findMany({
+      where: { subjectType: 'workspace_profile' },
+      include: { actor: true },
+    });
+    const mine = events.filter((e) => e.actor.subject === `user:${person}`);
+    expect(mine).toHaveLength(3);
+    expect(JSON.stringify(mine.map((e) => e.metadata))).not.toMatch(/Trustee Ana|kept-/u);
+
+    await db.organisationMembership.updateMany({
+      where: { userId: person, organisationId: orgA },
+      data: { state: 'revoked' },
+    });
+    expect(await status(person, 'GET', path(workspaceA1))).toBe(403);
+
+    await db.auditEvent.deleteMany({ where: { id: { in: mine.map((e) => e.id) } } });
+    await db.workspaceProfile.deleteMany({ where: { userId: person } });
   });
 
   it('ending an organisation membership ends the access that came from it, and nothing else', async () => {

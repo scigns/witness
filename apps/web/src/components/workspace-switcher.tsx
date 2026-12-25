@@ -138,6 +138,9 @@ export function WorkspaceSwitcher() {
         {active !== null && (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-ink-muted)]">
             <RoleBadge role={active.role} />
+            <Link href={`/workspaces/${active.id}/profile`} className="underline">
+              My profile here
+            </Link>
             {active.affiliationType !== null && (
               <span>
                 Taking part as{' '}

@@ -51,6 +51,7 @@ import type {
   CreateWorkspaceRequest,
   UpdateWorkspaceRequest,
   UpdateOwnProfileRequest,
+  UpdateWorkspaceProfileRequest,
   CurrentUserView,
   EditSummaryRequest,
   EditTranscriptRequest,
@@ -100,6 +101,7 @@ import type {
   WithdrawClarificationRequest,
   WithdrawParticipantConsentRequest,
   WorkspaceMembershipView,
+  WorkspaceProfileView,
   WorkspaceSummary,
   WorkspaceTransitionRequest,
   CreateWorkspaceInvitationRequest,
@@ -851,6 +853,20 @@ export const api = {
       user,
       { method: 'POST', body: JSON.stringify(action) },
     ),
+
+  /** The signed-in person's own profile in one workspace. */
+  getWorkspaceProfile: (workspaceId: string, user: ActingUser): Promise<WorkspaceProfileView> =>
+    request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/profile`, user),
+
+  updateWorkspaceProfile: (
+    workspaceId: string,
+    body: UpdateWorkspaceProfileRequest,
+    user: ActingUser,
+  ): Promise<WorkspaceProfileView> =>
+    request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/profile`, user, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
 
   listWorkspaceMemberships: (
     workspaceId: string,

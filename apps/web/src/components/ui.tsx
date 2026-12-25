@@ -752,15 +752,20 @@ export function Avatar({
  */
 export function PersonCard({
   name,
-  subtitle,
+  accountName,
+  selfDescription,
   bio,
-  badge,
+  role,
   href,
 }: {
   name: string;
-  subtitle?: string;
+  /** The account's real name, when `name` is one chosen for this workspace. */
+  accountName?: string;
+  /** The person's own words. Labelled as such, so a title never reads as a role. */
+  selfDescription?: string;
   bio?: string | null;
-  badge?: ReactNode;
+  /** The role an administrator assigned. */
+  role?: ReactNode;
   href?: string;
 }) {
   const content = (
@@ -768,13 +773,23 @@ export function PersonCard({
       <div className="flex items-start gap-3">
         <Avatar name={name} />
         <div className="min-w-0 flex-1">
-          <p className="truncate font-medium">{name}</p>
-          {subtitle !== undefined && (
-            <p className="truncate text-sm text-[var(--color-ink-muted)]">{subtitle}</p>
+          <p className="break-words font-medium">{name}</p>
+          {accountName !== undefined && (
+            <p className="break-words text-sm">Account name: {accountName}</p>
           )}
         </div>
-        {badge}
       </div>
+      {role !== undefined && (
+        <p className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-ink-muted)]">
+          Assigned role {role}
+        </p>
+      )}
+      {selfDescription !== undefined && (
+        <p className="break-words border-l-2 border-[var(--color-line)] pl-2 text-sm italic text-[var(--color-ink-muted)]">
+          <span className="block text-xs not-italic">Self-described</span>
+          {selfDescription}
+        </p>
+      )}
       {bio !== undefined && bio !== null && bio.trim() !== '' && (
         <p className="line-clamp-3 text-sm text-[var(--color-ink-muted)]">{bio}</p>
       )}

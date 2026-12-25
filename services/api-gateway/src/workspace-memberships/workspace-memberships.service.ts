@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import {
   addWorkspaceMember,
   isMembershipUsable,
+  isWorkspaceMembershipUsable,
   hasLostInstitutionalStanding,
   isInGoodStanding,
   setWorkspaceMembershipExpiry,
@@ -32,7 +33,11 @@ import {
   type WorkspaceMembership,
   type WorkspaceMembershipOutcome,
 } from '@witness/domain';
-import type { MembershipAction, WorkspaceMembershipView } from '@witness/contracts';
+import type {
+  MembershipAction,
+  WorkspaceMembershipView,
+  WorkspaceProfileListingView,
+} from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
@@ -55,7 +60,13 @@ type MembershipRowWithUser = {
   expiresAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
-  user: { email: string; displayName: string; bio: string | null };
+  user: {
+    email: string;
+    displayName: string;
+    bio: string | null;
+    accountState?: string;
+    workspaceProfiles?: WorkspaceProfileListingView[];
+  };
 };
 
 @Injectable()
@@ -68,7 +79,7 @@ export class WorkspaceMembershipsService {
     const rows = await this.prisma.workspaceMembership.findMany({
       where: { workspaceId },
       orderBy: { createdAt: 'desc' },
-      include: { user: { select: memberUserSelect(organisationId) } },
+      include: { user: { select: memberUserSelect(organisationId, workspaceId) } },
       take: 200,
     });
 
@@ -187,7 +198,7 @@ export class WorkspaceMembershipsService {
 
       const row = await tx.workspaceMembership.findUnique({
         where: { id: membershipId },
-        include: { user: { select: memberUserSelect(organisationId) } },
+        include: { user: { select: memberUserSelect(organisationId, workspaceId) } },
       });
 
       if (row === null || row.workspaceId !== workspaceId) {
@@ -287,10 +298,10 @@ export class WorkspaceMembershipsService {
 
   private async requireUser(
     userId: string,
-  ): Promise<{ email: string; displayName: string; bio: string | null }> {
+  ): Promise<{ email: string; displayName: string; bio: string | null; accountState: string }> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { email: true, displayName: true, bio: true },
+      select: { email: true, displayName: true, bio: true, accountState: true },
     });
 
     if (user === null) {
@@ -327,13 +338,19 @@ function narrowsAccess(before: WorkspaceMembership, after: WorkspaceMembership):
   return before.expiresAt === null || after.expiresAt.getTime() < before.expiresAt.getTime();
 }
 
-/** The member, with their standing in the workspace's own organisation only. */
-function memberUserSelect(organisationId: string) {
+/** The member, with their standing and profile in this workspace only. */
+function memberUserSelect(organisationId: string, workspaceId: string) {
   return {
     email: true,
     displayName: true,
     bio: true,
+    accountState: true,
     organisationMemberships: { where: { organisationId }, select: { state: true } },
+    // Only what the lists show. The rest stays between the person and Witness.
+    workspaceProfiles: {
+      where: { workspaceId },
+      select: { displayName: true, title: true, department: true, affiliation: true },
+    },
   } as const;
 }
 
@@ -349,6 +366,18 @@ function toView(
 ): WorkspaceMembershipView {
   const state = membership.state as MembershipState;
   const expiresAt = membership.expiresAt ?? null;
+  const standing = {
+    state,
+    expiresAt,
+    affiliationType: membership.affiliationType,
+    organisationState,
+  };
+  const { accountState } = membership.user;
+  const current =
+    state === 'active' &&
+    isWorkspaceMembershipUsable(standing, new Date()) &&
+    accountState !== 'suspended' &&
+    accountState !== 'deactivated';
 
   return {
     id: membership.id,
@@ -357,15 +386,13 @@ function toView(
     userEmail: membership.user.email,
     userDisplayName: membership.user.displayName,
     userBio: membership.user.bio,
+    // Kept when someone leaves, but not shown as though they were still here.
+    profile: current ? (membership.user.workspaceProfiles?.[0] ?? null) : null,
+    current,
     state,
     expiresAt: expiresAt?.toISOString() ?? null,
     expired: isInGoodStanding(state) && !isMembershipUsable({ state, expiresAt }, new Date()),
-    organisationAccessEnded: hasLostInstitutionalStanding({
-      state,
-      expiresAt,
-      affiliationType: membership.affiliationType,
-      organisationState,
-    }),
+    organisationAccessEnded: hasLostInstitutionalStanding(standing),
     permittedActions: permittedMembershipActionNames(state),
     createdAt: membership.createdAt.toISOString(),
     updatedAt: membership.updatedAt.toISOString(),

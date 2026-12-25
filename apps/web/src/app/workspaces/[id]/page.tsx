@@ -24,6 +24,7 @@ import type {
   WorkspaceSummary,
 } from '@witness/contracts';
 
+import { memberIdentity } from '@/lib/member-identity';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { useAuth } from '@/lib/auth';
@@ -94,7 +95,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
         try {
           const membersResult = await api.listWorkspaceMemberships(id, user);
           if (cancelledRef.current) return;
-          setMembers(membersResult.memberships);
+          setMembers(membersResult.memberships.filter((member) => member.current));
           setMembersForbidden(false);
         } catch (membersCaught) {
           if (cancelledRef.current) return;
@@ -389,8 +390,8 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
           </Card>
         ) : members.length === 0 ? (
           <EmptyState
-            title="No one has joined yet"
-            body="No program memberships have been added yet."
+            title="No one is taking part at present"
+            body="No one has a current program membership."
             action={
               role === 'admin' ? (
                 <Link href={`/workspaces/${id}/manage`}>
@@ -404,7 +405,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
             {members.slice(0, 4).map((member) => (
               <PersonCard
                 key={member.id}
-                name={member.userDisplayName}
+                {...memberIdentity(member)}
                 bio={member.userBio}
                 href={`/workspaces/${id}/people`}
               />

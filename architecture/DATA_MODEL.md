@@ -219,6 +219,9 @@ aggregate — see ADR-0023's documented divergence note.
 ### Audit
 
 ```text
+workspace_profile       (id, workspace_id, user_id, display_name?, title?, department?, affiliation?,
+                         responsibility?, qualifications?, contact?, created_at, updated_at)
+                       -- unique (workspace_id, user_id). Description only, never identity or authority.
 actor                   (id, subject?, kind, display_name, created_at)
                        -- subject: immutable internal identity (user:<uuid>, system:<job>), unique.
                        -- Actors are resolved by it, never by display_name. NULL only on rows
