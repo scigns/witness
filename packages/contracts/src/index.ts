@@ -1969,8 +1969,10 @@ export interface OrganisationInvitationView {
   notificationStatus: 'pending' | 'sent' | 'failed';
   /** Who answers for the invitation, or `null` if that was never recorded. */
   responsibleDisplayName: string | null;
-  /** They have signed in to Witness, but this invitation could not be taken up then. */
+  /** Their account is in use, but this invitation gives nothing until a later sign-in takes it up. */
   onHold: boolean;
+  /** Nobody is recorded as responsible, so it admits no one until an administrator is. */
+  awaitingRatification: boolean;
 }
 
 export interface WorkspaceMembershipView {

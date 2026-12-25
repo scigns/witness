@@ -27,6 +27,7 @@ import type {
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
+import { principalUserId } from '../infrastructure/institutional-authority.helper.js';
 import { lockOrganisationMembership } from '../infrastructure/membership-lock.helper.js';
 import {
   MEMBERSHIP_ACTION_TO_STATE,
@@ -119,6 +120,25 @@ export class OrganisationMembershipsService {
         outcome.event,
         now,
       );
+
+      // Someone who has never signed in is in effect being invited, and is
+      // listed as such, so whoever added them answers for it.
+      if (user.accountState === 'invited') {
+        await tx.invitationNotification.create({
+          data: {
+            id: randomUUID(),
+            organisationId,
+            userId,
+            membershipId: outcome.membership.id,
+            recipientEmail: user.email,
+            accountableUserId: principalUserId(principal),
+            status: 'pending',
+            attemptCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+      }
     });
 
     return toView({ ...outcome.membership, user });
@@ -214,10 +234,10 @@ export class OrganisationMembershipsService {
 
   private async requireUser(
     userId: string,
-  ): Promise<{ email: string; displayName: string; bio: string | null }> {
+  ): Promise<{ email: string; displayName: string; bio: string | null; accountState: string }> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { email: true, displayName: true, bio: true },
+      select: { email: true, displayName: true, bio: true, accountState: true },
     });
 
     if (user === null) {

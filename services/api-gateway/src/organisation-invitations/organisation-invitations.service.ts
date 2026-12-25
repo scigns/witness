@@ -29,6 +29,7 @@ import { randomUUID } from 'node:crypto';
 
 import {
   addOrganisationMember,
+  inviteExistingAccount,
   assignRole,
   createUser,
   isPendingOrganisationInvitation,
@@ -237,6 +238,7 @@ export class OrganisationInvitationsService {
       notificationStatus,
       responsibleDisplayName: accountableUserId === null ? null : principal.displayName,
       onHold: false,
+      awaitingRatification: accountableUserId === null,
     };
   }
 
@@ -257,7 +259,7 @@ export class OrganisationInvitationsService {
     const now = new Date();
     const membershipOutcome =
       cancelled === null
-        ? addOrganisationMember({
+        ? inviteExistingAccount({
             id: toOrganisationMembershipId(randomUUID()),
             organisationId: toOrganisationId(organisation.id),
             userId: toUserId(existing.id),
@@ -283,7 +285,8 @@ export class OrganisationInvitationsService {
       userId: toUserId(existing.id),
       role: request.role,
       scope: { type: 'organisation', organisationId: toOrganisationId(organisation.id) },
-      membershipState: membership.state,
+      // The role waits with the invitation: `on_hold` gives it no effect.
+      membershipState: 'invited',
       assignedBy: actor,
       at: now,
     });
@@ -371,7 +374,8 @@ export class OrganisationInvitationsService {
       createdAt: existing.createdAt.toISOString(),
       notificationStatus,
       responsibleDisplayName: accountableUserId === null ? null : principal.displayName,
-      onHold: false,
+      onHold: existing.accountState !== 'invited',
+      awaitingRatification: accountableUserId === null,
     };
   }
 
@@ -459,7 +463,11 @@ export class OrganisationInvitationsService {
           OrganisationInvitationView['notificationStatus'] | undefined) ?? 'pending',
       responsibleDisplayName:
         notificationByUser.get(membership.userId)?.accountableUser?.displayName ?? null,
-      onHold: membership.state === 'on_hold',
+      onHold: membership.state === 'on_hold' && membership.user.accountState !== 'invited',
+      // `active` with nobody recorded was granted directly, not invited.
+      awaitingRatification:
+        membership.state !== 'active' &&
+        !notificationByUser.get(membership.userId)?.accountableUser,
     }));
   }
 
@@ -508,38 +516,54 @@ export class OrganisationInvitationsService {
       // Offboarding cancels from the same locked row, so one of the two wins.
       await tx.$executeRaw`SELECT 1 FROM "invitation_notification"
         WHERE "organisation_id" = ${organisationId}::uuid AND "user_id" = ${userId}::uuid FOR UPDATE`;
+      await tx.$executeRaw`SELECT 1 FROM "organisation_membership"
+        WHERE "organisation_id" = ${organisationId}::uuid AND "user_id" = ${userId}::uuid FOR UPDATE`;
       const row = await tx.invitationNotification.findUnique({
         where: { organisationId_userId: { organisationId, userId } },
-        include: { user: { select: { accountState: true } } },
       });
-      const membership =
-        row === null
-          ? null
-          : await tx.organisationMembership.findUnique({ where: { id: row.membershipId } });
+      const membership = await tx.organisationMembership.findUnique({
+        where: { organisationId_userId: { organisationId, userId } },
+        include: { user: { select: { accountState: true, email: true } } },
+      });
       if (
-        row === null ||
         membership === null ||
+        // Granted directly: there is no invitation to answer for.
+        (row === null && membership.state === 'active') ||
         !isPendingOrganisationInvitation(
           membership.state as MembershipState,
-          row.user.accountState !== 'invited',
-        ) ||
-        row.accountableUserId === administrator
+          membership.user.accountState !== 'invited',
+        )
       ) {
         throw invitationNotPending();
       }
 
-      await tx.invitationNotification.update({
-        where: { id: row.id },
-        data: { accountableUserId: administrator, updatedAt: now },
+      if (row?.accountableUserId === administrator) return;
+
+      // An invitation older than delivery tracking has no row to update.
+      await tx.invitationNotification.upsert({
+        where: { organisationId_userId: { organisationId, userId } },
+        create: {
+          id: randomUUID(),
+          organisationId,
+          userId,
+          membershipId: membership.id,
+          recipientEmail: membership.user.email,
+          accountableUserId: administrator,
+          status: 'pending',
+          attemptCount: 0,
+          createdAt: now,
+          updatedAt: now,
+        },
+        update: { accountableUserId: administrator, updatedAt: now },
       });
       await appendAuditEvent(
         tx,
         'organisation_membership',
-        row.membershipId,
+        membership.id,
         {
           action: 'organisation_membership.invitation_taken_over',
           actor,
-          metadata: { from: row.accountableUserId ?? 'not recorded', to: administrator },
+          metadata: { from: row?.accountableUserId ?? 'not recorded', to: administrator },
         },
         now,
       );

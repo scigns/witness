@@ -98,13 +98,16 @@ WHERE a.kind = 'human' AND to_jsonb(a) ->> 'subject' IS NULL
 ORDER BY accounts_with_name DESC, a.id;
 
 \echo '== Organisation invitations with nobody recorded as responsible'
-SELECT n.organisation_id, n.membership_id, n.created_at AS sent_at,
-       m.state AS membership_state
-FROM invitation_notification n
-JOIN organisation_membership m ON m.id = n.membership_id
-JOIN witness_user u ON u.id = n.user_id
+-- None of these admits anyone until an administrator ratifies it on the
+-- Invitations page. People who have already signed in, and memberships made
+-- active directly, are not affected and not listed.
+SELECT m.organisation_id, m.id AS membership_id, m.created_at AS invited_at,
+       m.state AS membership_state, n.id IS NOT NULL AS delivery_recorded
+FROM organisation_membership m
+JOIN witness_user u ON u.id = m.user_id
+LEFT JOIN invitation_notification n ON n.membership_id = m.id
 WHERE to_jsonb(n) ->> 'accountable_user_id' IS NULL
-  AND (m.state = 'on_hold' OR (u.account_state = 'invited' AND m.state <> 'revoked'))
-ORDER BY n.organisation_id, n.created_at;
+  AND (m.state = 'on_hold' OR (u.account_state = 'invited' AND m.state = 'invited'))
+ORDER BY m.organisation_id, m.created_at;
 
 ROLLBACK;

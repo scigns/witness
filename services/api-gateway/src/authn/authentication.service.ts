@@ -20,6 +20,7 @@ import {
   assertAccountAccessible,
   holdOrganisationInvitation,
   isInGoodStanding,
+  mayTakeUpInvitation,
   isWorkspaceAccessRestricted,
   linkIdentity,
   normaliseEmail,
@@ -411,7 +412,10 @@ export class AuthenticationService {
     at: Date,
   ): Promise<void> {
     const waiting = await tx.organisationMembership.findMany({
-      where: { userId: user.id, state: { in: firstSignIn ? ['invited', 'active'] : ['on_hold'] } },
+      where: {
+        userId: user.id,
+        state: { in: firstSignIn ? ['invited', 'on_hold', 'active'] : ['on_hold'] },
+      },
       orderBy: { id: 'asc' },
     });
     if (waiting.length === 0) return;
@@ -422,14 +426,12 @@ export class AuthenticationService {
     const accountable = new Map(notifications.map((n) => [n.membershipId, n.accountableUserId]));
 
     const answered = new Map<string, boolean>();
-    for (const { id, organisationId } of waiting) {
-      // Added directly, or sent before anyone was recorded as answering for
-      // it: there is nobody to judge, and none is guessed (ADR-0035).
+    for (const { id, organisationId, state } of waiting) {
+      // Nobody recorded is never guessed at (ADR-0035): it needs ratifying.
       const userId = accountable.get(id) ?? null;
-      answered.set(
-        id,
-        userId === null || (await canAnswerForInvitation(tx, { organisationId }, userId)),
-      );
+      const issuerMayAnswer =
+        userId === null ? null : await canAnswerForInvitation(tx, { organisationId }, userId);
+      answered.set(id, mayTakeUpInvitation(state as MembershipState, issuerMayAnswer));
     }
 
     if (
@@ -438,13 +440,13 @@ export class AuthenticationService {
       !(await this.hasUsableWorkspaceInvitation(tx, user.email, at))
     ) {
       throw new AuthenticationDeniedError(
-        'The person responsible for this invitation cannot act for the organisation at present.',
+        'Nobody who can act for the organisation answers for this invitation at present.',
         'invitation_paused',
       );
     }
 
     for (const { id } of waiting) {
-      if (answered.get(id) === firstSignIn) continue;
+      const admit = answered.get(id) === true;
       // Decided from the locked row, so it cannot write over a cancellation.
       await lockOrganisationMembership(tx, id);
       const row = await tx.organisationMembership.findUniqueOrThrow({ where: { id } });
@@ -456,12 +458,12 @@ export class AuthenticationService {
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
       };
-      if (firstSignIn ? !isInGoodStanding(membership.state) : membership.state !== 'on_hold') {
+      if (admit ? membership.state !== 'on_hold' : !isInGoodStanding(membership.state)) {
         continue;
       }
-      const outcome = firstSignIn
-        ? holdOrganisationInvitation(membership, actor, at)
-        : transitionOrganisationMembership(membership, 'active', actor, at);
+      const outcome = admit
+        ? transitionOrganisationMembership(membership, 'active', actor, at)
+        : holdOrganisationInvitation(membership, actor, at);
       await tx.organisationMembership.update({
         where: { id },
         data: { state: outcome.membership.state, updatedAt: at },

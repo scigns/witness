@@ -11,6 +11,10 @@ import {
   activateAccount,
   addExternalWorkspaceCollaborator,
   addOrganisationMember,
+  inviteExistingAccount,
+  isInGoodStanding,
+  mayTakeUpInvitation,
+  reinviteOrganisationMember,
   addWorkspaceMember,
   assertAccountAccessible,
   assignExternalWorkspaceRole,
@@ -388,6 +392,38 @@ describe('organisation membership', () => {
 
     expect(outcome.membership.state).toBe('invited');
     expect(outcome.event.action).toBe('organisation_membership.created');
+  });
+
+  it('gives an account that already exists nothing until its invitation is assessed', () => {
+    const outcome = inviteExistingAccount({
+      id: toOrganisationMembershipId('66666666-6666-4666-8666-666666666666'),
+      organisationId: ORGANISATION_ID,
+      userId: USER_ID,
+      addedBy: HUMAN,
+      at: new Date('2026-03-14T11:00:00Z'),
+    });
+    const again = reinviteOrganisationMember(
+      { ...membership(), state: 'revoked' },
+      false,
+      HUMAN,
+      new Date(),
+    );
+
+    for (const { membership: invited, event } of [outcome, again]) {
+      expect(invited.state).toBe('on_hold');
+      expect(isInGoodStanding(invited.state)).toBe(false);
+      expect(event.metadata).toMatchObject({ to: 'on_hold' });
+    }
+  });
+
+  it('admits an invitation nobody answers for only if it was made active directly', () => {
+    expect(mayTakeUpInvitation('invited', null)).toBe(false);
+    expect(mayTakeUpInvitation('on_hold', null)).toBe(false);
+    expect(mayTakeUpInvitation('active', null)).toBe(true);
+    for (const state of ['invited', 'on_hold', 'active'] as const) {
+      expect(mayTakeUpInvitation(state, true)).toBe(true);
+      expect(mayTakeUpInvitation(state, false)).toBe(false);
+    }
   });
 
   it('permits invited -> active -> suspended -> active -> revoked', () => {

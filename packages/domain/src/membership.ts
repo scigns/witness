@@ -12,9 +12,10 @@
 import { InvariantViolation } from './errors.js';
 
 /**
- * `on_hold` is an organisation invitation whose holder has signed in to Witness
- * through another institution while nobody could answer for this one. It is not
- * good standing: it gives nothing here until it is taken up or ended.
+ * `on_hold` is an organisation invitation to an account that may already be in
+ * use, or whose holder signed in through another institution while nobody could
+ * answer for this one. It is not good standing: it gives nothing here until it
+ * has been assessed at a sign-in, or activated by an administrator.
  */
 export const MEMBERSHIP_STATES = ['invited', 'on_hold', 'active', 'suspended', 'revoked'] as const;
 

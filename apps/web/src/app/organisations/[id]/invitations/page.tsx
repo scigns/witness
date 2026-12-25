@@ -322,15 +322,22 @@ export default function OrganisationInvitationsPage({
                       {new Date(invitation.createdAt).toLocaleDateString()}
                     </td>
                     <td className="py-3 pr-4">
-                      {invitation.responsibleDisplayName ?? 'Not recorded'}
-                      {invitation.onHold && (
+                      {invitation.responsibleDisplayName ??
+                        (invitation.awaitingRatification ? 'Not recorded' : 'Added directly')}
+                      {invitation.awaitingRatification && (
                         <div className="text-xs text-[var(--color-ink-muted)]">
-                          On hold. Take responsibility and they join at their next sign-in.
+                          They cannot join until an administrator takes responsibility.
+                        </div>
+                      )}
+                      {invitation.onHold && !invitation.awaitingRatification && (
+                        <div className="text-xs text-[var(--color-ink-muted)]">
+                          On hold until their next sign-in. If the person responsible can no longer
+                          act for the organisation, take responsibility first.
                         </div>
                       )}
                     </td>
                     <td className="flex flex-wrap gap-2 py-3">
-                      {(invitation.onHold || invitation.responsibleDisplayName === null) && (
+                      {(invitation.onHold || invitation.awaitingRatification) && (
                         <Button
                           variant="secondary"
                           disabled={busy}

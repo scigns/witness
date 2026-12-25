@@ -105,6 +105,34 @@ export function isPendingOrganisationInvitation(
   return state === 'on_hold' || (!accountActivated && state !== 'revoked');
 }
 
+/**
+ * Invite an account that already exists. It may be in use, or come into use at
+ * any moment, through another institution, so the invitation starts `on_hold`
+ * and gives nothing until it is assessed at a sign-in.
+ */
+export function inviteExistingAccount(
+  input: Parameters<typeof addOrganisationMember>[0],
+): OrganisationMembershipOutcome {
+  const { membership, event } = addOrganisationMember(input);
+  return {
+    membership: { ...membership, state: 'on_hold' },
+    event: { ...event, metadata: { ...event.metadata, to: 'on_hold' } },
+  };
+}
+
+/**
+ * Whether an invitation may admit its holder at this sign-in. `issuerMayAnswer`
+ * is `null` when nobody is recorded as answering for it. That admits only
+ * someone an administrator or operator made `active` directly, which is an
+ * audited decision in itself; anything else waits to be ratified.
+ */
+export function mayTakeUpInvitation(
+  state: MembershipState,
+  issuerMayAnswer: boolean | null,
+): boolean {
+  return issuerMayAnswer ?? state === 'active';
+}
+
 /** Keep an invitation waiting while its holder signs in on another one's strength. */
 export function holdOrganisationInvitation(
   membership: OrganisationMembership,
@@ -131,7 +159,8 @@ export function holdOrganisationInvitation(
  * Invite someone again whose earlier invitation was cancelled before they ever
  * took it up. `revoked` is terminal for a person who belonged; this one never
  * did, so there is no ended membership to reopen. It is its own audit action
- * rather than a state change, to keep the two apart in the history.
+ * rather than a state change, to keep the two apart in the history. It comes
+ * back `on_hold`, because the account may have been activated elsewhere since.
  */
 export function reinviteOrganisationMember(
   membership: OrganisationMembership,
@@ -147,11 +176,15 @@ export function reinviteOrganisationMember(
   }
 
   return {
-    membership: { ...membership, state: 'invited', updatedAt: at },
+    membership: { ...membership, state: 'on_hold', updatedAt: at },
     event: {
       action: 'organisation_membership.reinvited',
       actor,
-      metadata: { organisationId: membership.organisationId, userId: membership.userId },
+      metadata: {
+        organisationId: membership.organisationId,
+        userId: membership.userId,
+        to: 'on_hold',
+      },
     },
   };
 }

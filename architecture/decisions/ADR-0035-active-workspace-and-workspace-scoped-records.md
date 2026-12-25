@@ -92,8 +92,14 @@ External collaborators also had no end date: access lasted until somebody rememb
    own at sign-in. If nobody can answer for one while another institution's stands, its membership
    goes `on_hold`: not good standing, so it gives nothing anywhere, and still found and cancelled
    when its inviter leaves. It is taken up at a later sign-in once someone can answer for it, or when
-   an administrator activates it. An invitation from before responsibility was recorded is shown as
-   such, never attributed, and can be ratified by an administrator.
+   an administrator activates it. Inviting an account that already exists, or inviting one again,
+   starts `on_hold` for the same reason: the account may be in use already.
+
+   **An invitation nobody is recorded as answering for admits no one.** That covers those sent
+   before responsibility was recorded. It is shown as such, never attributed, and waits until an
+   administrator of the organisation takes responsibility, which is audited. Two things are not
+   invitations and are unaffected: memberships of people who have already joined, and those an
+   administrator or operator made `active` directly, which is a recorded decision in itself.
 
 10. **Clients may remember the last workspace as a convenience only.** With several workspaces and
     none remembered, the person chooses. The browser and the mobile app read the same `/api/v1/me`

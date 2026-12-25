@@ -47,7 +47,8 @@ own subsection, regardless of size — those changes carry obligations for opera
   first sign-in on an organisation invitation. Nothing is cancelled. The same applies while that
   person's account or role would no longer let them issue one.
 - **Signing in through one organisation no longer admits someone to another.** An invitation nobody
-  can answer for at that moment goes on hold and gives no access until it is taken up.
+  can answer for at that moment goes on hold and gives no access until it is taken up. Inviting an
+  existing account, for the first time or again, also gives nothing until that person's next sign-in.
 - **Retrying a join is checked like a first join.** A repeated request could obtain a new capture link
   after the join link expired, its session closed, or the person's access ended.
 - A session can be given only to someone able to run sessions in its workspace. Once its facilitator
@@ -56,7 +57,9 @@ own subsection, regardless of size — those changes carry obligations for opera
 - Using a revoked or expired join link now answers with a clear refusal instead of a server error.
 - Migration `20261225075000_invitation_accountability` is additive. Organisation invitations sent
   before it have no recorded sender, so they are not cancelled when someone leaves. The preflight
-  lists them, and the Invitations page lets an administrator take responsibility for each.
+  lists them. **They admit nobody until an organisation administrator takes responsibility for each**
+  on the Invitations page, which is audited. People who have already joined, and memberships granted
+  directly, are unaffected.
 - **Audit actors are identified by an immutable internal reference, not by display name.** Two people
   with the same name shared one audit identity, and a session participant could choose a pseudonym
   that matched a real member. Migration `20261225060000_actor_identity` is additive. Actors recorded

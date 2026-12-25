@@ -18,7 +18,7 @@ const REASON_MESSAGES: Record<string, string> = {
   account_suspended: 'This account has been suspended. Contact an administrator.',
   account_deactivated: 'This account has been deactivated. Contact an administrator.',
   invitation_paused:
-    'Your invitation is on hold because the person responsible for it cannot act for the organisation at present. Ask another administrator there to take it over.',
+    'Your invitation is on hold because nobody who can act for the organisation is responsible for it at present. Ask an administrator there to take responsibility for it.',
   invalid_callback: 'The sign-in could not be completed. Please try again.',
 };
 

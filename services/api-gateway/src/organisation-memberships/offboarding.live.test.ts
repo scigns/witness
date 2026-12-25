@@ -16,6 +16,7 @@ import type { WitnessRole } from '@witness/contracts';
 import { AuthenticationService } from '../authn/authentication.service.js';
 import { SessionService } from '../authn/session.service.js';
 import type { Principal } from '../authz/authorization.port.js';
+import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { OrganisationInvitationsService } from '../organisation-invitations/organisation-invitations.service.js';
 import { SessionJoinService } from '../session-join/session-join.service.js';
@@ -386,7 +387,7 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
         admin,
       );
       expect(again).toMatchObject({ membershipId: cancelled.membershipId, role: 'contributor' });
-      expect(await stateOf(cancelled.membershipId)).toBe('invited');
+      expect(await stateOf(cancelled.membershipId)).toBe('on_hold');
       expect(
         await events(cancelled.membershipId, 'organisation_membership.reinvited'),
       ).toHaveLength(1);
@@ -439,7 +440,7 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
       await change(leaver, 'suspend');
 
       await expect(signIn()).resolves.toMatchObject({ accountState: 'active' });
-      expect(await state(there.membershipId)).toBe('invited');
+      expect(await state(there.membershipId)).toBe('active');
       expect(await state(here.membershipId)).toBe('on_hold');
       expect(
         await events(here.membershipId, 'organisation_membership.invitation_held'),
@@ -471,7 +472,7 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
 
       await change(leaver, 'revoke');
       expect(await state(here.membershipId)).toBe('revoked');
-      expect(await state(there.membershipId)).toBe('invited');
+      expect(await state(there.membershipId)).toBe('active');
       await signIn();
       expect(await state(here.membershipId)).toBe('revoked');
 
@@ -480,7 +481,31 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
         { email, displayName: 'New person', role: 'reader' },
         admin,
       );
-      expect(await state(here.membershipId)).toBe('invited');
+      // Their account is already in use, so it waits to be assessed.
+      expect(await state(here.membershipId)).toBe('on_hold');
+      await signIn();
+      expect(await state(here.membershipId)).toBe('active');
+    });
+
+    it('is not admitted by a renewed invitation whose sender cannot answer for it', async () => {
+      const { email, here, signIn, state } = await invitedTwice();
+      const successor = await person('Successor');
+      await belongs(successor, organisationId, 'admin');
+      await change(leaver, 'revoke');
+      await signIn();
+
+      await organisationInvitations.invite(
+        organisationId,
+        { email, displayName: 'New person', role: 'admin' },
+        successor,
+      );
+      await change(successor, 'suspend');
+      await signIn();
+      expect(await state(here.membershipId)).toBe('on_hold');
+
+      await change(successor, 'activate');
+      await signIn();
+      expect(await state(here.membershipId)).toBe('active');
     });
 
     it('is admitted at the next sign-in once an administrator answers for it', async () => {
@@ -559,6 +584,125 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
     expect(event).toMatchObject({
       metadata: { from: 'not recorded', to: idOf(admin) },
       actor: { subject: admin.subject },
+    });
+    // Asking twice changes nothing and records nothing more.
+    await organisationInvitations.takeOver(organisationId, userId, admin);
+    expect(
+      await events(membershipId, 'organisation_membership.invitation_taken_over'),
+    ).toHaveLength(1);
+  });
+
+  describe('an invitation nobody is recorded as answering for', () => {
+    const stateOf = async (id: string) =>
+      (await db.organisationMembership.findUniqueOrThrow({ where: { id } })).state;
+
+    /** As left by releases before accountability, and before delivery tracking. */
+    async function legacy(keepNotification: boolean, email = `old-${randomUUID()}@test.example`) {
+      const { userId, membershipId } = await organisationInvitations.invite(
+        organisationId,
+        { email, displayName: 'New person', role: 'reader' },
+        leaver,
+      );
+      if (keepNotification) {
+        await db.invitationNotification.updateMany({
+          where: { userId, organisationId },
+          data: { accountableUserId: null },
+        });
+      } else {
+        await db.invitationNotification.deleteMany({ where: { userId, organisationId } });
+      }
+      const signIn = () => signInAs({ subject: `kc-${userId}`, email, emailVerified: true });
+      return { email, userId, membershipId, signIn };
+    }
+
+    it.each([true, false])(
+      'admits nobody until an administrator ratifies it (delivery recorded: %s)',
+      async (keepNotification) => {
+        const { userId, membershipId, signIn } = await legacy(keepNotification);
+
+        await expect(signIn()).rejects.toMatchObject({ reason: 'invitation_paused' });
+        expect(await db.identityLink.count({ where: { userId } })).toBe(0);
+        const listed = await organisationInvitations.listPending(organisationId);
+        expect(listed.find((row) => row.userId === userId)).toMatchObject({
+          awaitingRatification: true,
+          responsibleDisplayName: null,
+        });
+
+        await organisationInvitations.takeOver(organisationId, userId, admin);
+        expect(
+          await events(membershipId, 'organisation_membership.invitation_taken_over'),
+        ).toHaveLength(1);
+        await expect(signIn()).resolves.toMatchObject({ id: userId, accountState: 'active' });
+        expect(await stateOf(membershipId)).toBe('invited');
+      },
+    );
+
+    it('goes on hold while its holder signs in for another organisation', async () => {
+      const { email, userId, membershipId, signIn } = await legacy(true);
+      const host = await person('Host');
+      await belongs(host, otherOrganisationId, 'admin');
+      await organisationInvitations.invite(
+        otherOrganisationId,
+        { email, displayName: 'New person', role: 'reader' },
+        host,
+      );
+
+      await signIn();
+      await signIn();
+      expect(await stateOf(membershipId)).toBe('on_hold');
+      await organisationInvitations.takeOver(organisationId, userId, admin);
+      await signIn();
+      expect(await stateOf(membershipId)).toBe('active');
+    });
+
+    it('leaves people who already joined exactly as they were', async () => {
+      const { userId, membershipId, signIn } = await legacy(true);
+      await db.user.update({ where: { id: userId }, data: { accountState: 'active' } });
+      await db.identityLink.create({
+        data: {
+          id: randomUUID(),
+          userId,
+          provider: 'keycloak',
+          providerSubject: `kc-${userId}`,
+          linkedAt: new Date(),
+          lastSignInAt: new Date(),
+        },
+      });
+
+      await signIn();
+      expect(await stateOf(membershipId)).toBe('invited');
+      expect(
+        await new RoleResolutionService(db).scopedGrantTiers(userId, {
+          type: 'organisation',
+          organisationId,
+        }),
+      ).toEqual(['reader']);
+      await expect(
+        organisationInvitations.takeOver(organisationId, userId, admin),
+      ).rejects.toMatchObject({ response: { error: { code: 'INVITATION_NOT_PENDING' } } });
+    });
+
+    it('is not confused with membership an administrator or operator granted directly', async () => {
+      // As `pnpm bootstrap`, `pnpm invite` and creating an organisation do.
+      const granted = await person('granted', 'invited');
+      await belongs(granted, organisationId, 'reader');
+      const { email } = await db.user.findUniqueOrThrow({ where: { id: idOf(granted) } });
+      const listed = await organisationInvitations.listPending(organisationId);
+      expect(listed.find((row) => row.userId === idOf(granted))).toMatchObject({
+        awaitingRatification: false,
+      });
+      await expect(
+        signInAs({ subject: `kc-${idOf(granted)}`, email, emailVerified: true }),
+      ).resolves.toMatchObject({ accountState: 'active' });
+
+      // Added with the member picker before they ever signed in.
+      const added = await person('added', 'invited');
+      const { id } = await memberships.add(organisationId, idOf(added), admin);
+      const account = await db.user.findUniqueOrThrow({ where: { id: idOf(added) } });
+      await expect(
+        signInAs({ subject: `kc-${idOf(added)}`, email: account.email, emailVerified: true }),
+      ).resolves.toMatchObject({ accountState: 'active' });
+      expect(await stateOf(id)).toBe('invited');
     });
   });
 
