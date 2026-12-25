@@ -60,10 +60,10 @@ External collaborators also had no end date: access lasted until somebody rememb
    workspace membership gives nothing once its holder's membership of that workspace's organisation
    is revoked or suspended. External collaborators (ADR-0028) are judged on their own membership,
    and other organisations are unaffected. It is evaluated on read, so there is no cascade to fail
-   part way. Someone who left may return only by accepting a new external invitation, on its terms. That
-   invitation cannot lift a suspension or a passed end date on the workspace membership itself; an
-   administrator must do so first, which is audited separately.
-   A capture token minted by a signed-in join is checked the same way on every use.
+   part way. Someone who left may return only by accepting a new external invitation, on its
+   terms. That invitation cannot lift a suspension or a passed end date on the workspace
+   membership itself; an administrator must do so first, which is audited separately. A capture
+   token minted by a signed-in join is checked the same way on every use.
 9. **What a person issued for the institution stays the institution's** (founder decision,
    2026-12-25). When an organisation membership is revoked, one transaction also:
    - cancels the pending invitations that person answers for, unless an administrator of the
