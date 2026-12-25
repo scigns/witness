@@ -2787,8 +2787,8 @@ model KnowledgeCandidateAssertion {
   supersededBy            KnowledgeCandidateAssertion?  @relation("CandidateSupersession", fields: [supersededByCandidateId], references: [id], onDelete: SetNull)
   supersedes              KnowledgeCandidateAssertion[] @relation("CandidateSupersession")
 
-  /// Some of its evidence was erased, and no reviewer has decided since. Until
-  /// one does, no export holds it.
+  /// Some of its evidence was erased, and no reviewer has confirmed it since on
+  /// what is left. Until one does, no export holds it, rejected or not.
   evidenceErasedAt DateTime? @map("evidence_erased_at") @db.Timestamptz(6)
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)

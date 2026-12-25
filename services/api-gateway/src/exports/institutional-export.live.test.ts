@@ -27,6 +27,8 @@ import type { Principal } from '../authz/authorization.port.js';
 import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
 import { PolicyEngineService } from '../authz/policy-engine.service.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
+import { ConsentPolicyService } from '../consent/consent-policy.service.js';
+import { KnowledgeCandidatesService } from '../knowledge/knowledge-candidates.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
@@ -302,6 +304,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     await db.knowledgeEntityAttribute.deleteMany({ where: { entity: inside } });
     await db.knowledgeAssertion.deleteMany({ where: inside });
     await db.knowledgeProvenanceChain.deleteMany({ where: { confirmedBy: { subject } } });
+    await db.knowledgeReviewDecision.deleteMany({ where: { candidate: inside } });
     await db.knowledgeCandidateAssertion.deleteMany({ where: inside });
     await db.entityAlias.deleteMany({ where: { entity: inside } });
     await db.knowledgeEntity.deleteMany({ where: inside });
@@ -473,7 +476,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       where: { id: curated },
       data: { perspectiveTags: ['community_restricted'] },
     });
-    // The same, and only ever proposed. One that a reviewer has decided since is kept.
+    // The same, and only ever proposed.
     const proposed = async (text: string, evidenceErasedAt: Date | null) => {
       const id = randomUUID();
       await db.knowledgeCandidateAssertion.create({
@@ -575,6 +578,43 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       KnowledgeEntity: 7,
       KnowledgeAssertion: 8,
     });
+  });
+
+  it('leaves out what a proposal said if it was rejected after losing evidence to a deletion', async () => {
+    const said = `rejected-${randomUUID()}`;
+    const [erasedSince, intact] = [randomUUID(), randomUUID()];
+    const sourceEvidenceIds = [await evidence(null, 'Evidence that is left')];
+    for (const id of [erasedSince, intact]) {
+      await db.knowledgeCandidateAssertion.create({
+        data: {
+          ...scope,
+          id,
+          assertionType: 'entity_attribute',
+          payload: { text: id === intact ? 'Rejected in the ordinary way' : said },
+          sourceEvidenceIds,
+          extractionMethod: 'human_manual',
+          proposedById: (await actorOf(colleague)).id,
+          evidenceErasedAt: id === intact ? null : now,
+        },
+      });
+      await new KnowledgeCandidatesService(db, new ConsentPolicyService(db)).review(
+        orgA,
+        workspace,
+        id,
+        {
+          decision: 'rejected',
+          rationale: id === intact ? 'Not so' : said,
+          reviewStartedAt: now.toISOString(),
+        },
+        principal,
+      );
+    }
+
+    for (const { raw } of [await exportWorkspace(), await exportOrganisation()]) {
+      expect(raw).not.toContain(said);
+      expect(raw).not.toContain(erasedSince);
+      expect(raw).toContain(intact);
+    }
   });
 
   it('does not name a colleague who took part under a pseudonym', async () => {

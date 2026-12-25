@@ -936,13 +936,13 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
       db.knowledgeAssertion.findUniqueOrThrow({ where: { id: assertionId } });
     expect(await after(supported)).toMatchObject({ quarantinedAt: null, retractedAt: null });
     const refused = await after(unsupported);
-    // Decided on what is left, so neither is waiting any longer.
-    for (const row of [supported, unsupported]) {
-      const candidate = { where: { id: await candidateOf(row) } };
-      expect(await db.knowledgeCandidateAssertion.findUniqueOrThrow(candidate)).toMatchObject({
-        evidenceErasedAt: null,
-      });
-    }
+    // Only the one confirmed on what is left may be exported again.
+    const erasedAt = async (assertionId: string) => {
+      const where = { id: await candidateOf(assertionId) };
+      return (await db.knowledgeCandidateAssertion.findUniqueOrThrow({ where })).evidenceErasedAt;
+    };
+    expect(await erasedAt(supported)).toBeNull();
+    expect(await erasedAt(unsupported)).not.toBeNull();
     expect(refused.quarantinedAt).not.toBeNull();
     expect(refused.retractedAt).not.toBeNull();
     expect(await actionsOf(supported)).toEqual([
@@ -955,6 +955,63 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     ).toBe(1);
     expect(await db.eventLogEntry.count({ where: { aggregateId: supported } })).toBe(1);
   });
+
+  it.each([
+    ['rejected', 'rejected', true],
+    ['clarification_requested', 'needs_clarification', true],
+    ['approved', 'confirmed', false],
+  ] as const)(
+    'when a proposal that never became knowledge is %s after a deletion, it is %s and kept from exports: %s',
+    async (decision, status, kept) => {
+      const [id, other] = [await session(), await session({ closedAt: new Date() })];
+      const [here, there] = [await evidence(id), await evidence(other)];
+      const payload = {
+        assertionType: 'entity_attribute',
+        entityId: await entity(`Proposed about ${randomUUID()}`),
+        attributeKey: 'note',
+        attributeValue: 'Proposed',
+      };
+      const candidateId = randomUUID();
+      await db.knowledgeCandidateAssertion.create({
+        data: {
+          ...scope,
+          id: candidateId,
+          assertionType: 'entity_attribute',
+          payload,
+          sourceEvidenceIds: [here, there],
+          extractionMethod: 'human_manual',
+          proposedById: admin.id,
+        },
+      });
+      await confirm('co_design_session', id);
+      const review = (more = {}) =>
+        candidates.review(
+          organisationId,
+          workspaceId,
+          candidateId,
+          {
+            decision,
+            rationale: 'Because',
+            reviewStartedAt: new Date().toISOString(),
+            ...more,
+          } as never,
+          principal,
+        );
+
+      // Confirming other words would not say that the original ones hold.
+      const correctedPayload = { ...payload, attributeValue: 'Corrected' };
+      await expect(review({ correctedPayload })).rejects.toMatchObject({
+        response: { error: { code: 'CONFIRM_AS_IT_IS' } },
+      });
+      await review();
+
+      const row = await db.knowledgeCandidateAssertion.findUniqueOrThrow({
+        where: { id: candidateId },
+      });
+      expect(row).toMatchObject({ status, payload, sourceEvidenceIds: [there] });
+      expect(row.evidenceErasedAt !== null).toBe(kept);
+    },
+  );
 
   it('says how many uploads were removed before their session was recorded', async () => {
     const id = await session();

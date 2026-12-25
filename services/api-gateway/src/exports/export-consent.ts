@@ -107,7 +107,7 @@ export async function withholdByConsent(
   });
 
   for (const id of withheldKnowledge(sections, sensitivities, count)) ids.add(id);
-  // Some of the evidence was erased, and no reviewer has decided since. A
+  // Some of the evidence was erased, and no reviewer has confirmed it since. A
   // proposal may never have become an assertion, and says the same.
   for (const row of sections['KnowledgeCandidateAssertion'] ?? []) {
     if ((row['evidenceErasedAt'] ?? null) !== null) ids.add(row.id);

@@ -370,7 +370,11 @@ export class KnowledgeCandidatesService {
         request.sensitivityClass ??
         request.perspectiveTags ??
         request.groupAttributionId;
-      if (quarantined !== null && alters !== undefined) {
+      // Confirming a correction would also clear the original for export, and
+      // nobody would have found that in the evidence that is left.
+      const correctsErased =
+        (candidateRow.evidenceErasedAt ?? null) !== null && request.correctedPayload !== undefined;
+      if (correctsErased || (quarantined !== null && alters !== undefined)) {
         throw new BadRequestException({
           error: {
             code: 'CONFIRM_AS_IT_IS',
@@ -418,12 +422,9 @@ export class KnowledgeCandidatesService {
               : returnCandidateForCommunityValidation(domainCandidate, reviewer, request.rationale);
         const updated = await tx.knowledgeCandidateAssertion.update({
           where: { id: candidateId },
-          data: {
-            status: transitioned.status,
-            version: transitioned.version,
-            // Asking a question or a community is not yet a decision.
-            ...(request.decision === 'rejected' ? { evidenceErasedAt: null } : {}),
-          },
+          // `evidenceErasedAt` stays, rejected or not: what it says may have
+          // come from what was erased, and nobody has found it in what is left.
+          data: { status: transitioned.status, version: transitioned.version },
           include: { proposedBy: true },
         });
         await appendAuditEvent(tx, 'candidate_assertion', candidateId, event, now);
@@ -621,7 +622,11 @@ export class KnowledgeCandidatesService {
 
       const finalCandidate = await tx.knowledgeCandidateAssertion.update({
         where: { id: candidateId },
-        data: { status: 'confirmed', evidenceErasedAt: null, version: candidateRow.version + 1 },
+        data: {
+          status: 'confirmed',
+          version: candidateRow.version + 1,
+          evidenceErasedAt: null,
+        },
         include: { proposedBy: true },
       });
 
