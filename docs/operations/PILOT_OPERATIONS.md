@@ -280,25 +280,18 @@ into a scratch database quarterly.
 
 ## Data portability (tenant export)
 
-Witness's tenancy model is one deployment per customer: `organisation:create`
-is a one-time bootstrap step (`services/api-gateway/prisma/bootstrap.ts`)
-that refuses to run against a database that already holds an organisation, so
-a live deployment never holds more than one customer's data. That makes the
-backup above _also_ the tenant-export mechanism — there is no per-organisation
-filtering step to build, because the whole database already is the tenant's
-data, nothing else.
+**A full database backup is never an institution's data export. Do not present or distribute one as
+such.** It also holds the personal workspaces of the people in that deployment, which belong to them
+and not to the institution
+([ADR-0036](../../architecture/decisions/ADR-0036-personal-workspaces.md)).
 
-"Your data is yours" is provable, not just claimed: `scripts/ops/backup.sh`'s
-dump can power a second, fully independent Witness instance with zero
-dependency on the original deployment. Verified 2026-08-13 by restoring a
-live pilot dump into an isolated Postgres container on its own Docker
-network, pointing a freshly built `api` image at it (nothing shared with the
-source deployment — different network, different container, different
-Postgres instance), and confirming `GET /api/v1/organisations` and
-`GET /api/v1/workspaces` returned the real, restored organisation and
-program data. A customer moving to their own infrastructure, or Witness
-standing up a dedicated deployment for them, is this same restore procedure
-against a new host.
+Exports limited to what the person asking may read, for one's own personal data and for a workspace
+or institution, are not built yet. Until they are, Witness has no way to produce an institution's
+export.
+
+Backups remain for recovery, by the operator of the deployment. On 2026-08-13 a pilot dump was
+restored into an isolated instance sharing nothing with its source, and that instance returned the
+restored organisation and program data.
 
 ## Rollback
 

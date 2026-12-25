@@ -8,11 +8,13 @@
  */
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import type { CurrentUserWorkspaceView } from '@witness/contracts';
 
+import { api, ApiError } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { lastDayOfAccess } from '@/lib/access-end-date';
 import { switchPath, useWorkspaceContext } from '@/lib/workspace-context';
 import { AffiliationTag, RoleBadge } from './ui';
@@ -28,7 +30,11 @@ function formatLastDay(expiresAt: string): string {
 export function WorkspaceSwitcher() {
   const pathname = usePathname();
   const { status, workspaces, active, unavailable } = useWorkspaceContext();
+  const { currentUser, refresh } = useAuth();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
@@ -64,7 +70,25 @@ export function WorkspaceSwitcher() {
     };
   }, [open]);
 
-  if (status !== 'ready' || workspaces.length === 0) return null;
+  const signedIn = currentUser !== null;
+  const hasPersonal = workspaces.some((workspace) => workspace.personal);
+  if (status !== 'ready' || (workspaces.length === 0 && !signedIn)) return null;
+
+  const createPersonal = async () => {
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const view = await api.createPersonalWorkspace();
+      await refresh();
+      const personal = view.workspaces.find((workspace) => workspace.personal);
+      if (personal !== undefined) router.push(`/workspaces/${personal.id}`);
+      setOpen(false);
+    } catch (caught) {
+      setCreateError(caught instanceof ApiError ? caught.message : 'Something went wrong.');
+    } finally {
+      setCreating(false);
+    }
+  };
 
   return (
     <div className="border-b border-[var(--color-line)] bg-[var(--color-paper)]">
@@ -80,7 +104,11 @@ export function WorkspaceSwitcher() {
           >
             <span className="min-w-0">
               <span className="block text-xs text-[var(--color-ink-muted)]">
-                {active === null ? 'Workspace' : active.organisationName}
+                {active === null
+                  ? 'Workspace'
+                  : active.personal
+                    ? 'Yours alone'
+                    : active.organisationName}
               </span>
               <span className="block break-words font-medium text-[var(--color-ink)]">
                 {active?.name ?? (unavailable ? 'Not available to you' : 'Choose a workspace')}
@@ -99,7 +127,7 @@ export function WorkspaceSwitcher() {
             {groups.map(([organisationId, group]) => (
               <div key={organisationId} className="py-1">
                 <p className="px-3 py-1 text-xs text-[var(--color-ink-muted)]">
-                  {group[0]?.organisationName}
+                  {group[0]?.personal ? 'Yours alone' : group[0]?.organisationName}
                 </p>
                 <ul>
                   {group.map((workspace) => (
@@ -124,7 +152,7 @@ export function WorkspaceSwitcher() {
                           ].join(' ')}
                         >
                           <span className="min-w-0 break-words">{workspace.name}</span>
-                          <RoleBadge role={workspace.role} />
+                          {!workspace.personal && <RoleBadge role={workspace.role} />}
                         </Link>
                       )}
                     </li>
@@ -132,15 +160,41 @@ export function WorkspaceSwitcher() {
                 </ul>
               </div>
             ))}
+            {signedIn && !hasPersonal && (
+              <div className="border-t border-[var(--color-line)] px-3 py-3">
+                <button
+                  type="button"
+                  disabled={creating}
+                  onClick={() => void createPersonal()}
+                  className="text-left underline disabled:opacity-50"
+                >
+                  {creating ? 'Creating…' : 'Create my personal workspace'}
+                </button>
+                <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
+                  Private to you, and separate from every organisation.
+                </p>
+                {createError !== null && (
+                  <p role="alert" className="mt-1 text-xs">
+                    {createError}
+                  </p>
+                )}
+              </div>
+            )}
           </nav>
         </div>
 
         {active !== null && (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-ink-muted)]">
-            <RoleBadge role={active.role} />
-            <Link href={`/workspaces/${active.id}/profile`} className="underline">
-              My profile here
-            </Link>
+            {active.personal ? (
+              <span>No organisation can open this workspace.</span>
+            ) : (
+              <>
+                <RoleBadge role={active.role} />
+                <Link href={`/workspaces/${active.id}/profile`} className="underline">
+                  My profile here
+                </Link>
+              </>
+            )}
             {active.affiliationType !== null && (
               <span>
                 Taking part as{' '}

@@ -1,0 +1,90 @@
+# ADR-0036: A personal workspace is an ordinary workspace in a container with one member
+
+| | |
+|---|---|
+| **Status** | Proposed |
+| **Date** | 2026-12-25 |
+| **Deciders** | Engineering (this slice), pending founder ratification |
+| **Consulted** | Master Product and Engineering Directive, section 9 |
+| **Informed** | Architecture, Security, Mobile |
+| **Supersedes** | — |
+| **Related** | ADR-0028, ADR-0034, ADR-0035 |
+| **Principles engaged** | P1, P3, P6 |
+
+## Context
+
+A person needs a private workspace that no employer or institution can reach and that outlives any
+of their memberships. Every workspace belongs to an organisation today, and the tables beneath a
+workspace carry `organisation_id` as their tenant boundary.
+
+## Decision
+
+1. **The container is an `organisation` row with `personal_owner_id` set.** Tenant isolation, storage
+   limits, audit and authorisation then apply without a second code path. There is at most one per
+   person, created only when they ask for it.
+2. **The database keeps it to one member.** Triggers refuse any membership, role, invitation or join
+   link for anyone else, any change of owner, and any move of a workspace into or out of it. The role
+   that owns the tables can still disable a trigger.
+3. **The owner may write, review and approve, and administers nobody.** They hold the contributor and
+   reviewer roles, not administrator.
+4. **It is never presented as an organisation.** Lists of organisations, the operator's included,
+   leave it out, and clients read `personal` on the workspace. The operator's health page counts a
+   failed job in one but shows no title, reason or link.
+
+## Options considered
+
+- **Make `organisation_id` nullable.** Rejected: every table and query would gain a case in which the
+  tenant boundary is missing.
+- **A separate set of personal tables.** Rejected: it would duplicate consent, evidence, knowledge
+  and audit, and the copies would drift.
+
+## Consequences
+
+### Positive
+
+Existing isolation tests and controls cover personal workspaces, and ending an institutional
+membership cannot affect one.
+
+### Negative
+
+Anything that enumerates organisations must leave personal ones out.
+
+### What the isolation covers
+
+- **Through Witness:** no other account can open a personal workspace. That includes an employer, a
+  former employer, another institution and a platform administrator. Tests cover this.
+- **Beneath Witness:** nothing here stops someone with access to the database, the file storage, the
+  server or a backup from reading the content. This is access control, not encryption, and Witness
+  does not record access of that kind. What limits it is how each deployment is run.
+
+A database backup holds every personal workspace in the deployment beside institutional content, so
+it must not be handed to an institution as its export.
+
+### Not decided here
+
+- Personal plans and prices. The free plan's limits apply.
+- Copying content between a personal workspace and an institution. Nothing moves automatically.
+
+### Outstanding requirements
+
+The founder requires these. They are not built, so no test covers them, and passing isolation tests
+say nothing about them:
+
+- **Record retention:** how long personal content is kept, and how it is deleted.
+- **Personal data export:** the owner taking out everything in the workspace in a usable form.
+- **Ownership continuity:** what happens to the workspace when its owner loses their sign-in, or
+  their account is suspended or closed.
+
+These concern infrastructure access and are required before commercial release:
+
+- **Backup encryption:** Witness's backup scripts write unencrypted files. Encrypting them is left to
+  the operator today.
+- **Key management:** who holds the keys, kept apart from the backups, with tested rotation.
+- **Access auditing:** a record of who reaches the database, storage, server or backups directly.
+- **Backup retention:** how long a backup is kept, and how deleted content leaves it.
+- **Controlled restoration:** who may restore, with whose approval, where to, and a record of it.
+
+## Rollback
+
+The column is nullable and additive. The previous release would run, but would list a personal
+container to its owner as an organisation, so prefer a forward fix.

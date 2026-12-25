@@ -81,7 +81,8 @@ function FailureSection({ title, group }: { title: string; group: OperatorFailur
           </table>
           {group.count > group.items.length && (
             <p className="mt-2 text-xs text-[var(--color-ink-muted)]">
-              Showing the {group.items.length} most recent of {group.count}.
+              Showing {group.items.length} of {group.count}. Failures in personal workspaces are
+              counted but not described.
             </p>
           )}
         </div>

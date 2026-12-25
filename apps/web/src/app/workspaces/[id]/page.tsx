@@ -132,7 +132,10 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
     };
   }, [ready, load]);
 
-  const role = currentUser?.workspaces.find((w) => w.id === id)?.role ?? null;
+  const membership = currentUser?.workspaces.find((w) => w.id === id);
+  const role = membership?.role ?? null;
+  // Only its owner can be in it, so nothing here may speak of a group or a host.
+  const personal = membership?.personal === true;
   const canManage = role !== null && CAN_MANAGE_ROLES.has(role);
 
   const openSession = sessions.find((s) => s.status === 'open') ?? null;
@@ -184,7 +187,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
 
   return (
     <div className="space-y-8">
-      {onboardingVisible && role !== null && (
+      {onboardingVisible && role !== null && !personal && (
         <OnboardingOverlay
           workspaceName={workspace.name}
           organisationName={organisation?.name ?? 'this organisation'}
@@ -204,14 +207,18 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-sm text-[var(--color-ink-muted)]">
-            {organisation === null ? 'A co-design program' : `Hosted by ${organisation.name}`}
+            {personal
+              ? 'Your personal workspace. No other Witness account can open it, including your employer’s and platform administrators’.'
+              : organisation === null
+                ? 'A co-design program'
+                : `Hosted by ${organisation.name}`}
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <h1 className="text-3xl font-semibold tracking-tight">{workspace.name}</h1>
             <WorkspaceStatusBadge status={workspace.status} />
           </div>
         </div>
-        {role !== null && (
+        {role !== null && !personal && (
           <div className="text-sm text-[var(--color-ink-muted)]">
             You&rsquo;re participating as <RoleBadge role={role} />
           </div>
@@ -224,7 +231,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
       <section aria-labelledby="about-heading" className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 id="about-heading" className="text-lg font-semibold">
-            About this program
+            {personal ? 'About this workspace' : 'About this program'}
           </h2>
           {canManage && !editingAbout && (
             <button
@@ -271,9 +278,11 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
           <EmptyState
             title="No description yet"
             body={
-              canManage
-                ? "Tell participants why this co-design exists and what it hopes to achieve — it's the first thing they read."
-                : 'The facilitators preparing this program haven’t added a description yet.'
+              personal
+                ? 'This is a private place for your own records.'
+                : canManage
+                  ? "Tell participants why this co-design exists and what it hopes to achieve — it's the first thing they read."
+                  : 'The facilitators preparing this program haven’t added a description yet.'
             }
             action={
               canManage ? (
@@ -286,133 +295,141 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
         )}
       </section>
 
-      {/* Now / Sessions */}
-      <section aria-labelledby="sessions-heading" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 id="sessions-heading" className="text-lg font-semibold">
-            Sessions
-          </h2>
-          <Link
-            href={`/workspaces/${id}/sessions`}
-            className="text-sm underline hover:no-underline"
-          >
-            See all →
-          </Link>
-        </div>
+      {/* Sessions and people belong to shared programs */}
+      {!personal && (
+        <>
+          <section aria-labelledby="sessions-heading" className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 id="sessions-heading" className="text-lg font-semibold">
+                Sessions
+              </h2>
+              <Link
+                href={`/workspaces/${id}/sessions`}
+                className="text-sm underline hover:no-underline"
+              >
+                See all →
+              </Link>
+            </div>
 
-        <Link
-          href={`/workspaces/${id}/live`}
-          className="block rounded-lg focus-visible:outline-none"
-        >
-          <Card className="border-[var(--color-accent)] bg-[var(--color-accent-soft)]">
-            <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
-              Now →
-            </p>
-            <p className="mt-1 text-sm">See what&rsquo;s happening in this program right now.</p>
-          </Card>
-        </Link>
+            <Link
+              href={`/workspaces/${id}/live`}
+              className="block rounded-lg focus-visible:outline-none"
+            >
+              <Card className="border-[var(--color-accent)] bg-[var(--color-accent-soft)]">
+                <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-accent)]">
+                  Now →
+                </p>
+                <p className="mt-1 text-sm">
+                  See what&rsquo;s happening in this program right now.
+                </p>
+              </Card>
+            </Link>
 
-        {openSession !== null && (
-          <Link
-            href={`/workspaces/${id}/sessions/${openSession.id}`}
-            className="block rounded-lg focus-visible:outline-none"
-          >
-            <Card>
-              <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-ink-muted)]">
-                Open session
-              </p>
-              <p className="mt-1 font-medium">{openSession.title}</p>
-              <p className="text-sm text-[var(--color-ink-muted)]">
-                {formatSessionType(openSession.sessionType)}
-              </p>
-            </Card>
-          </Link>
-        )}
+            {openSession !== null && (
+              <Link
+                href={`/workspaces/${id}/sessions/${openSession.id}`}
+                className="block rounded-lg focus-visible:outline-none"
+              >
+                <Card>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-[var(--color-ink-muted)]">
+                    Open session
+                  </p>
+                  <p className="mt-1 font-medium">{openSession.title}</p>
+                  <p className="text-sm text-[var(--color-ink-muted)]">
+                    {formatSessionType(openSession.sessionType)}
+                  </p>
+                </Card>
+              </Link>
+            )}
 
-        {sessions.length === 0 ? (
-          <EmptyState
-            title="No sessions yet"
-            body={
-              canManage
-                ? 'Create the first session in this program to start capturing the conversation.'
-                : 'Sessions will appear here once a facilitator schedules one.'
-            }
-            action={
-              canManage ? (
-                <Link href={`/workspaces/${id}/sessions/new`}>
-                  <Button variant="secondary">Create a session</Button>
-                </Link>
-              ) : undefined
-            }
-          />
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {[...upcomingSessions, ...recentSessions]
-              .filter((s) => s.id !== openSession?.id)
-              .slice(0, 4)
-              .map((session) => (
-                <Link
-                  key={session.id}
-                  href={`/workspaces/${id}/sessions/${session.id}`}
-                  className="block rounded-lg focus-visible:outline-none"
-                >
-                  <Card className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate font-medium">{session.title}</p>
-                      <p className="truncate text-sm text-[var(--color-ink-muted)]">
-                        {formatSessionType(session.sessionType)}
-                      </p>
-                    </div>
-                    <SessionStatusBadge status={session.status} />
-                  </Card>
-                </Link>
-              ))}
-          </div>
-        )}
-      </section>
-
-      {/* People */}
-      <section aria-labelledby="people-heading" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 id="people-heading" className="text-lg font-semibold">
-            People
-          </h2>
-          <Link href={`/workspaces/${id}/people`} className="text-sm underline hover:no-underline">
-            See everyone →
-          </Link>
-        </div>
-        {membersForbidden ? (
-          <Card>
-            <p className="text-sm text-[var(--color-ink-muted)]">
-              The program membership directory is available to administrators. Session participant
-              lists remain available inside the sessions you can access.
-            </p>
-          </Card>
-        ) : members.length === 0 ? (
-          <EmptyState
-            title="No one is taking part at present"
-            body="No one has a current program membership."
-            action={
-              role === 'admin' ? (
-                <Link href={`/workspaces/${id}/manage`}>
-                  <Button variant="secondary">Manage access</Button>
-                </Link>
-              ) : undefined
-            }
-          />
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {members.slice(0, 4).map((member) => (
-              <PersonCard
-                key={member.id}
-                {...memberIdentity(member)}
-                bio={member.userBio}
-                href={`/workspaces/${id}/people`}
+            {sessions.length === 0 ? (
+              <EmptyState
+                title="No sessions yet"
+                body={
+                  canManage
+                    ? 'Create the first session in this program to start capturing the conversation.'
+                    : 'Sessions will appear here once a facilitator schedules one.'
+                }
+                action={
+                  canManage ? (
+                    <Link href={`/workspaces/${id}/sessions/new`}>
+                      <Button variant="secondary">Create a session</Button>
+                    </Link>
+                  ) : undefined
+                }
               />
-            ))}
-          </div>
-        )}
-      </section>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {[...upcomingSessions, ...recentSessions]
+                  .filter((s) => s.id !== openSession?.id)
+                  .slice(0, 4)
+                  .map((session) => (
+                    <Link
+                      key={session.id}
+                      href={`/workspaces/${id}/sessions/${session.id}`}
+                      className="block rounded-lg focus-visible:outline-none"
+                    >
+                      <Card className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate font-medium">{session.title}</p>
+                          <p className="truncate text-sm text-[var(--color-ink-muted)]">
+                            {formatSessionType(session.sessionType)}
+                          </p>
+                        </div>
+                        <SessionStatusBadge status={session.status} />
+                      </Card>
+                    </Link>
+                  ))}
+              </div>
+            )}
+          </section>
+
+          <section aria-labelledby="people-heading" className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 id="people-heading" className="text-lg font-semibold">
+                People
+              </h2>
+              <Link
+                href={`/workspaces/${id}/people`}
+                className="text-sm underline hover:no-underline"
+              >
+                See everyone →
+              </Link>
+            </div>
+            {membersForbidden ? (
+              <Card>
+                <p className="text-sm text-[var(--color-ink-muted)]">
+                  The program membership directory is available to administrators. Session
+                  participant lists remain available inside the sessions you can access.
+                </p>
+              </Card>
+            ) : members.length === 0 ? (
+              <EmptyState
+                title="No one is taking part at present"
+                body="No one has a current program membership."
+                action={
+                  role === 'admin' ? (
+                    <Link href={`/workspaces/${id}/manage`}>
+                      <Button variant="secondary">Manage access</Button>
+                    </Link>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {members.slice(0, 4).map((member) => (
+                  <PersonCard
+                    key={member.id}
+                    {...memberIdentity(member)}
+                    bio={member.userBio}
+                    href={`/workspaces/${id}/people`}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      )}
     </div>
   );
 }

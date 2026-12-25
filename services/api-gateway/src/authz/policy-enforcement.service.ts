@@ -30,6 +30,7 @@ import { AuthorizationPort } from './authorization.port.js';
 import type { Action, AuthorizationDecision, Principal } from './authorization.port.js';
 import { PolicyEngineService } from './policy-engine.service.js';
 import { RoleResolutionService, type ResourceScope } from './role-resolution.service.js';
+import { describeFailure } from '../observability/safe-error.js';
 
 const SESSION_SUBJECT_PREFIX = 'user:';
 const PLATFORM_ONLY_ACTIONS: ReadonlySet<Action> = new Set([
@@ -93,7 +94,7 @@ export class PolicyEnforcementService {
     } catch (error) {
       this.logger.error(
         `Role resolution failed for ${principal.subject} in ${scopeLabel(scope)}: ` +
-          (error instanceof Error ? error.message : String(error)),
+          describeFailure(error),
       );
       return {
         allowed: false,
@@ -115,7 +116,7 @@ export class PolicyEnforcementService {
       } catch (error) {
         this.logger.error(
           `Policy engine unavailable while deciding '${action}' for ${principal.subject}: ` +
-            (error instanceof Error ? error.message : String(error)),
+            describeFailure(error),
         );
         return { allowed: false, reason: 'policy engine unavailable — denying by default' };
       }

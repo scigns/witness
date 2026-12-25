@@ -21,6 +21,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  HttpCode,
   Inject,
   Patch,
   Post,
@@ -42,6 +43,7 @@ import {
 } from './authentication.service.js';
 import { DevelopmentIdentityProviderAdapter } from './development-identity-provider.adapter.js';
 import { IdentityProviderPort } from './identity-provider.port.js';
+import { PersonalWorkspacesService } from '../personal-workspaces/personal-workspaces.service.js';
 import { SessionService } from './session.service.js';
 import { BROWSER_SESSION_COOKIE, sessionToken } from './browser-session.js';
 
@@ -212,6 +214,7 @@ export class CurrentUserController {
   constructor(
     private readonly authentication: AuthenticationService,
     private readonly sessions: SessionService,
+    private readonly personalWorkspaces: PersonalWorkspacesService,
   ) {}
 
   @Get()
@@ -242,6 +245,16 @@ export class CurrentUserController {
     }
 
     return toCurrentUserView(await this.authentication.updateProfile(userId, parsed.data));
+  }
+
+  /** Create the signed-in person's own workspace, once. It has no input: it can only ever be theirs. */
+  @Post('personal-workspace')
+  @HttpCode(200)
+  async createPersonalWorkspace(@Req() request: Request): Promise<CurrentUserView> {
+    const userId = await this.requireSessionUserId(request);
+    const owner = toCurrentUserView(await this.authentication.getCurrentUser(userId));
+    await this.personalWorkspaces.ensure(owner);
+    return toCurrentUserView(await this.authentication.getCurrentUser(userId));
   }
 
   private async requireSessionUserId(request: Request): Promise<string> {

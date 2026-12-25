@@ -27,6 +27,7 @@ export class OperatorController {
   @Requires('operator:read')
   async organisations() {
     const rows = await this.prisma.organisation.findMany({
+      where: { personalOwnerId: null },
       orderBy: { createdAt: 'desc' },
       take: 200,
       select: { id: true, name: true, profile: true, createdAt: true },

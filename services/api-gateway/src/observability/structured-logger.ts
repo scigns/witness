@@ -14,6 +14,8 @@
 
 import type { LoggerService, LogLevel } from '@nestjs/common';
 
+import { describeStack, startupMessageIsSafe } from './safe-error.js';
+
 /** Fields attached to every line, so a log store can filter by deployment. */
 export interface LoggerBaseFields {
   readonly service: string;
@@ -31,6 +33,10 @@ const SEVERITY: Record<LogLevel, string> = {
   debug: 'debug',
   verbose: 'trace',
 };
+
+/** Nest's name for errors no handler expected, and for those that stop it starting. */
+const UNHANDLED = 'ExceptionsHandler';
+const STARTING = 'ExceptionHandler';
 
 export class StructuredLogger implements LoggerService {
   private readonly enabled: ReadonlySet<LogLevel>;
@@ -79,12 +85,21 @@ export class StructuredLogger implements LoggerService {
     const context = rest.length > 0 ? rest[rest.length - 1] : undefined;
     const stack = level === 'error' || level === 'fatal' ? rest[0] : undefined;
 
+    const text = typeof message === 'string' ? message : String(message);
+    const trace = typeof stack === 'string' && stack !== context ? stack : undefined;
+
+    // With a stack, or from Nest's own handler, the text is an error's message.
+    // Those can quote anything, so only what kind it was and where is written.
+    const isError = trace !== undefined || context === UNHANDLED;
+    const { kind, frames } = describeStack(text, trace);
+    const withhold = isError && !(context === STARTING && startupMessageIsSafe(kind));
+
     const line = {
       timestamp: new Date().toISOString(),
       level: SEVERITY[level],
-      message: typeof message === 'string' ? message : String(message),
+      message: withhold ? `${kind} (message withheld)` : text,
       context: typeof context === 'string' ? context : undefined,
-      stack: typeof stack === 'string' && stack !== context ? stack : undefined,
+      stack: withhold ? frames : trace,
       ...this.base,
     };
 

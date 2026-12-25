@@ -117,6 +117,7 @@ export function WorkspaceContextProvider({ children }: { children: ReactNode }) 
           workspaces: workspaces.map((workspace) => ({
             ...workspace,
             role: user.role,
+            personal: false,
             organisationName: names.get(workspace.organisationId) ?? 'Organisation',
             affiliationType: null,
             affiliationLabel: null,

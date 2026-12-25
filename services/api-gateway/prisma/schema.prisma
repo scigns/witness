@@ -155,6 +155,10 @@ model Organisation {
   /// so nothing downstream needs to special-case the null.
   tenantId          String?  @map("tenant_id") @db.Uuid
   tenant            Tenant?  @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  /// Set only for the container of one person's own workspace (ADR-0036).
+  /// Database triggers keep everyone else out of it and its owner fixed.
+  personalOwnerId   String?  @unique @map("personal_owner_id") @db.Uuid
+  personalOwner     User?    @relation("PersonalContainer", fields: [personalOwnerId], references: [id], onDelete: Restrict)
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   storageReservations          StorageReservation[]
@@ -747,6 +751,7 @@ model User {
   workspaceInvitationsSent     WorkspaceInvitation[] @relation("WorkspaceInvitationInviter")
   workspaceInvitationsAccepted WorkspaceInvitation[] @relation("WorkspaceInvitationAcceptedBy")
   invitationNotifications   InvitationNotification[]
+  personalContainer         Organisation? @relation("PersonalContainer")
   invitationsAnsweredFor    InvitationNotification[] @relation("InvitationNotificationAccountable")
   workspaceInvitationsAnsweredFor WorkspaceInvitation[] @relation("WorkspaceInvitationAccountable")
   sessionJoinLinksCreated   SessionJoinLink[]

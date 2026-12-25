@@ -38,6 +38,7 @@ import { ConcurrencyLimiter } from '../infrastructure/concurrency-limiter.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import { LlmPort } from './llm.port.js';
 import { assembleSessionSource, type SourceItem } from './source-assembly.helper.js';
+import { describeFailure } from '../observability/safe-error.js';
 
 const SOURCE_TEXT_MAX = 12_000;
 const MAX_CANDIDATES = 10;
@@ -45,6 +46,8 @@ const MAX_CANDIDATES = 10;
 const JOB_TTL_MS = 15 * 60 * 1000;
 
 interface Job {
+  /** Where it was asked for, and so the only place it may be read. */
+  readonly scope: { readonly workspaceId: string; readonly sessionId: string };
   status: OutcomeCandidateJobStatus;
   candidates: OutcomeCandidateView[] | null;
   failureReason: string | null;
@@ -139,7 +142,9 @@ export class OutcomeCandidateService {
     await this.requireSessionRow(workspaceId, sessionId);
 
     const jobId = randomUUID();
+    const scope = { workspaceId, sessionId };
     this.jobs.set(jobId, {
+      scope,
       status: 'pending',
       candidates: null,
       failureReason: null,
@@ -147,19 +152,18 @@ export class OutcomeCandidateService {
     });
     this.evictExpired();
 
-    this.run(jobId, sessionId).catch((error: unknown) => {
+    this.run(jobId, scope).catch((error: unknown) => {
       this.logger.error(
-        `Unhandled error running outcome-candidate job '${jobId}': ` +
-          (error instanceof Error ? error.message : String(error)),
+        `Unhandled error running outcome-candidate job '${jobId}': ` + describeFailure(error),
       );
     });
 
     return { jobId };
   }
 
-  getJob(jobId: string): OutcomeCandidateJobView {
+  getJob(workspaceId: string, sessionId: string, jobId: string): OutcomeCandidateJobView {
     const job = this.jobs.get(jobId);
-    if (job === undefined) {
+    if (job?.scope.workspaceId !== workspaceId || job.scope.sessionId !== sessionId) {
       throw new NotFoundException({
         error: { code: 'JOB_NOT_FOUND', message: `No candidate-suggestion job '${jobId}'.` },
       });
@@ -167,17 +171,17 @@ export class OutcomeCandidateService {
     return { status: job.status, candidates: job.candidates, failureReason: job.failureReason };
   }
 
-  private async run(jobId: string, sessionId: string): Promise<void> {
+  private async run(jobId: string, scope: Job['scope']): Promise<void> {
     try {
       const items = await assembleSessionSource(
         this.prisma,
         this.consentPolicy,
-        sessionId,
+        scope.sessionId,
         new Date(),
       );
 
       if (items.length === 0) {
-        this.complete(jobId, []);
+        this.complete(jobId, scope, []);
         return;
       }
 
@@ -196,10 +200,11 @@ export class OutcomeCandidateService {
         };
       });
 
-      this.complete(jobId, candidates);
+      this.complete(jobId, scope, candidates);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.jobs.set(jobId, {
+        scope,
         status: 'failed',
         candidates: null,
         failureReason: reason.slice(0, 2000),
@@ -208,8 +213,9 @@ export class OutcomeCandidateService {
     }
   }
 
-  private complete(jobId: string, candidates: OutcomeCandidateView[]): void {
+  private complete(jobId: string, scope: Job['scope'], candidates: OutcomeCandidateView[]): void {
     this.jobs.set(jobId, {
+      scope,
       status: 'completed',
       candidates,
       failureReason: null,
