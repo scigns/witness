@@ -119,6 +119,9 @@ model Record {
   /// and that migration is expected to be the hard one.
   consentGrantId String? @map("consent_grant_id") @db.Uuid
 
+  /// Why this may not be deleted, however old. Null: no hold.
+  retentionHoldReason String? @map("retention_hold_reason") @db.VarChar(500)
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -669,6 +672,10 @@ model Workspace {
   status  String @default("draft") @db.VarChar(16)
   version Int    @default(1)
 
+  /// How long this workspace keeps closed sessions and records. Null: nobody has
+  /// decided. Reaching it deletes nothing; it lists the item for a decision.
+  retentionMonths Int? @map("retention_months")
+
   organisationId String       @map("organisation_id") @db.Uuid
   organisation   Organisation @relation(fields: [organisationId], references: [id], onDelete: Restrict)
 
@@ -1156,6 +1163,9 @@ model CoDesignSession {
   openedAt   DateTime? @map("opened_at") @db.Timestamptz(6)
   closedAt   DateTime? @map("closed_at") @db.Timestamptz(6)
   archivedAt DateTime? @map("archived_at") @db.Timestamptz(6)
+
+  /// Why this may not be deleted, however old. Null: no hold.
+  retentionHoldReason String? @map("retention_hold_reason") @db.VarChar(500)
 
   version Int @default(1)
 

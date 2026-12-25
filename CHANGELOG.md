@@ -30,6 +30,9 @@ own subsection, regardless of size — those changes carry obligations for opera
   knowledge.
 - Personal, workspace and institutional exports now hold the history of items since deleted: what was
   deleted, when and by whom. The items themselves are not kept.
+- Retention periods: an administrator can set how long a program keeps closed sessions and records, see
+  what is past that, and put items on hold. New action `workspace:manage_retention`, administrators
+  only. Nothing is deleted. Migration `20261225100000_workspace_retention` is additive.
 - Optional last day of access on a workspace membership, set from the program's Manage page.
 - Ending an organisation membership first shows what the person answers for. Their sessions can be
   given to a colleague, and an administrator can take over their pending invitations.

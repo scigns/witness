@@ -168,6 +168,42 @@ export const updateOwnProfileRequestSchema = z.object({
 });
 export type UpdateOwnProfileRequest = z.infer<typeof updateOwnProfileRequestSchema>;
 
+// ─── Retention ───────────────────────────────────────────────────────────────
+
+export const RETAINED_TYPES = ['co_design_session', 'record'] as const;
+export type RetainedType = (typeof RETAINED_TYPES)[number];
+
+/** `null` removes the period. */
+export const setRetentionPeriodRequestSchema = z
+  .object({ months: z.number().int().min(1).max(1200).nullable() })
+  .strict();
+export type SetRetentionPeriodRequest = z.infer<typeof setRetentionPeriodRequestSchema>;
+
+/** `null` releases the hold. */
+export const setRetentionHoldRequestSchema = z
+  .object({ reason: z.string().trim().min(1).max(500).nullable() })
+  .strict();
+export type SetRetentionHoldRequest = z.infer<typeof setRetentionHoldRequestSchema>;
+
+export interface RetentionItemView {
+  type: RetainedType;
+  id: string;
+  title: string;
+  /** When the session closed or the record was captured. */
+  since: string;
+  /** Why it may not be deleted, or `null` if it is not on hold. */
+  holdReason: string | null;
+}
+
+export interface RetentionView {
+  /** `null` where nobody has set a period, and so nothing is due. */
+  months: number | null;
+  /** Whatever is past the period or on hold, oldest first. */
+  items: RetentionItemView[];
+  /** Whether there are more than are listed. */
+  more: boolean;
+}
+
 const profileField = (max: number) => z.string().trim().max(max).nullable().optional();
 
 /** How the caller is represented in one workspace. Omitted fields are unchanged; `null` clears. */

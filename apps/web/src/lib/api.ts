@@ -20,6 +20,10 @@ import type {
   CreateLinkResourceRequest,
   ReorderAgendaItemRequest,
   ResourceView,
+  RetentionItemView,
+  RetentionView,
+  SetRetentionHoldRequest,
+  SetRetentionPeriodRequest,
   UpdateAgendaItemRequest,
   AddSessionParticipantRequest,
   AssignReviewerRequest,
@@ -577,6 +581,31 @@ export const api = {
   /** An administrator's copy of one workspace, as a ZIP archive. */
   exportWorkspace: (workspaceId: string, user: ActingUser): Promise<Blob> =>
     requestBlob(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/export`, user),
+
+  getRetention: (workspaceId: string, user: ActingUser): Promise<RetentionView> =>
+    request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/retention`, user),
+
+  setRetentionPeriod: (
+    workspaceId: string,
+    body: SetRetentionPeriodRequest,
+    user: ActingUser,
+  ): Promise<RetentionView> =>
+    request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/retention`, user, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  setRetentionHold: (
+    workspaceId: string,
+    item: Pick<RetentionItemView, 'type' | 'id'>,
+    body: SetRetentionHoldRequest,
+    user: ActingUser,
+  ): Promise<RetentionView> =>
+    request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/retention/${item.type}/${encodeURIComponent(item.id)}/hold`,
+      user,
+      { method: 'PUT', body: JSON.stringify(body) },
+    ),
 
   /** An administrator's copy of an organisation and its workspaces, as a ZIP archive. */
   exportOrganisation: (organisationId: string, user: ActingUser): Promise<Blob> =>

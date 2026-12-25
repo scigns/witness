@@ -278,6 +278,14 @@ Afterwards, in this order: `prisma migrate deploy`, then `/ready`, then sign in
 and open one session. An untested backup is a hypothesis — run a restore drill
 into a scratch database quarterly.
 
+## Retention
+
+An administrator sets how many months a program keeps closed sessions and records, on its Manage
+page. What is older is listed there. **Nothing is deleted when the period ends.** An administrator
+can put an item on hold, with a reason, for example while it is under appeal. A program with no
+period lists nothing, so set one that meets your statutory obligations. Backups are not covered by
+the period.
+
 ## Data portability (tenant export)
 
 **A full database backup is never an institution's data export. Do not present or distribute one as

@@ -50,6 +50,7 @@ export type Action =
   | 'workspace:transition'
   // A copy of a whole workspace or organisation, to take away: administrators only.
   | 'workspace:export'
+  | 'workspace:manage_retention'
   | 'organisation:export'
   | 'user:read'
   | 'user:create'
