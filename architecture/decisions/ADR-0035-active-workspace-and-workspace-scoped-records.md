@@ -51,13 +51,19 @@ External collaborators also had no end date: access lasted until somebody rememb
 
 ## Consequences
 
-**Positive:** links are shareable and unambiguous, tabs are independent, and tenant isolation for
+### Positive
+
+Links are shareable and unambiguous, tabs are independent, and tenant isolation for
 records is enforced by the server and covered by tests against PostgreSQL.
 
-**Negative:** clients of `/api/v1/records` must move to the scoped route. Operators with existing
+### Negative
+
+Clients of `/api/v1/records` must move to the scoped route. Operators with existing
 records must decide where each belongs before users see them again.
 
-**Not decided here:** personal workspaces, per-workspace profiles, end dates on organisation
+### Not decided here
+
+Personal workspaces, per-workspace profiles, end dates on organisation
 memberships, and database row-level security.
 
 ## Rollback
