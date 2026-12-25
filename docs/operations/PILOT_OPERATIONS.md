@@ -301,7 +301,9 @@ has been checked to be gone. To see all that is unfinished:
 SELECT id, confirmed_at, attempts, next_attempt_at FROM erasure WHERE completed_at IS NULL;
 ```
 
-A growing `attempts` means storage is refusing; the kind of failure is in the API's log, by erasure id.
+A growing `attempts` means storage is refusing. The API's log says what kind of failure it was, by
+erasure id.
+
 **Turn object versioning and object lock off for the uploads bucket**, or make old versions expire.
 With either on, storage says a deleted file is gone while keeping an earlier version of it.
 
