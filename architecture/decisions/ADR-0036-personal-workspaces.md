@@ -52,7 +52,17 @@ access can still read the content; this is access control, not encryption.
 ### Not decided here
 
 - Personal plans and prices. The free plan's limits apply.
-- Deleting or exporting a personal workspace, and copying content between it and an institution.
+- Copying content between a personal workspace and an institution. Nothing moves automatically.
+
+### Outstanding requirements
+
+The founder requires these. They are not built, so no test covers them, and passing isolation tests
+say nothing about them:
+
+- **Record retention:** how long personal content is kept, and how it is deleted.
+- **Personal data export:** the owner taking out everything in the workspace in a usable form.
+- **Ownership continuity:** what happens to the workspace when its owner loses their sign-in, or
+  their account is suspended or closed.
 
 ## Rollback
 
