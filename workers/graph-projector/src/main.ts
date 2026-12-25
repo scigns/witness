@@ -28,6 +28,7 @@ import {
   markOutboxAttemptFailed,
   markOutboxDispatched,
 } from './postgres-source.js';
+import { describeFailure } from './safe-error.js';
 
 const DESTINATION = 'graph-projector';
 const PROJECTION_NAME = 'neo4j-graph';
@@ -125,7 +126,9 @@ async function tick(
         `[graph-projector] projected assertion '${item.aggregateId}' (${isProjectable(projection) ? 'upserted' : 'retracted'})`,
       );
     } catch (error) {
-      console.error(`[graph-projector] failed to project event '${item.eventId}':`, error);
+      console.error(
+        `[graph-projector] failed to project event '${item.eventId}': ${describeFailure(error)}`,
+      );
       await markOutboxAttemptFailed(pool, item.outboxId, item.attempts, config.maxAttempts);
     }
   }
@@ -162,7 +165,7 @@ async function main(): Promise<void> {
 // directly (`node ./dist/main.js`) does.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main().catch((error: unknown) => {
-    console.error('[graph-projector] fatal error', error);
+    console.error(`[graph-projector] fatal error: ${describeFailure(error)}`);
     process.exit(1);
   });
 }

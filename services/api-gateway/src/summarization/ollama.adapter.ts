@@ -18,6 +18,7 @@ import type { WitnessConfig } from '@witness/config';
 
 import { WITNESS_CONFIG } from '../tokens.js';
 import { LlmPort, type LlmCompletionResult } from './llm.port.js';
+import { describeFailure } from '../observability/safe-error.js';
 
 /** Generous — CPU inference of a few hundred output tokens is not instant. */
 const COMPLETION_TIMEOUT_MS = 5 * 60 * 1000;
@@ -46,7 +47,9 @@ export class OllamaLlmAdapter extends LlmPort {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.error(`Local LLM unreachable at ${this.config.localLlmUrl}: ${message}`);
+      this.logger.error(
+        `Local LLM unreachable at ${this.config.localLlmUrl}: ${describeFailure(error)}`,
+      );
       throw new Error(`Local LLM unreachable: ${message}`);
     }
 

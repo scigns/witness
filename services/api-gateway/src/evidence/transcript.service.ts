@@ -52,6 +52,7 @@ import { TranscriptionPort } from '../transcription/transcription.port.js';
 import { StoragePort } from '../storage/storage.port.js';
 import { resolveStoredContent } from '../storage/storage.service.js';
 import type { Principal } from '../authz/authorization.port.js';
+import { describeFailure } from '../observability/safe-error.js';
 
 const SYSTEM_PRINCIPAL: Principal = {
   subject: 'system:local-transcription',
@@ -148,8 +149,7 @@ export class TranscriptService {
 
     this.runTranscription(outcome.transcript.id, evidenceId).catch((error: unknown) => {
       this.logger.error(
-        `Unhandled error running transcript '${outcome.transcript.id}': ` +
-          (error instanceof Error ? error.message : String(error)),
+        `Unhandled error running transcript '${outcome.transcript.id}': ` + describeFailure(error),
       );
     });
 
@@ -172,8 +172,7 @@ export class TranscriptService {
 
     this.runTranscription(row.id, evidenceId).catch((error: unknown) => {
       this.logger.error(
-        `Unhandled error running transcript '${row.id}': ` +
-          (error instanceof Error ? error.message : String(error)),
+        `Unhandled error running transcript '${row.id}': ` + describeFailure(error),
       );
     });
 

@@ -33,6 +33,7 @@ import { StorageQuotaService } from './storage-quota.service.js';
 import { PROFILE_STARTER_CONSENT_TEMPLATES } from './profile-starter-templates.js';
 import { ConsentTemplatesService } from '../consent-templates/consent-templates.service.js';
 import type { Principal } from '../authz/authorization.port.js';
+import { describeFailure } from '../observability/safe-error.js';
 
 /**
  * Duck-typed rather than `instanceof Prisma.PrismaClientKnownRequestError` —
@@ -346,7 +347,7 @@ export class OrganisationsService {
         this.logger.warn(
           `Failed to seed the '${outcome.organisation.profile}' starter consent template for ` +
             `organisation '${outcome.organisation.id}': ` +
-            (error instanceof Error ? error.message : String(error)),
+            describeFailure(error),
         );
       }
     }

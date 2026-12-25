@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { TranscriptionPort, type TranscriptionResult } from './transcription.port.js';
+import { describeFailure } from '../observability/safe-error.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -75,11 +76,10 @@ export class LocalWhisperAdapter extends TranscriptionPort {
         // `failTranscription`'s 2000-char cap on the stored reason is easily
         // consumed by that banner alone. The facilitator reading this failure
         // needs "this file isn't usable audio", not ffmpeg's configure
-        // invocation, so the raw detail is logged here and a clean message
-        // takes its place in what gets stored and shown.
-        this.logger.error(
-          `ffmpeg transcode failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        // invocation. Nor can that output be logged: it quotes the recording's
+        // own metadata, which may be a name or a title. How the program ended
+        // is logged, and a clean message is stored and shown.
+        this.logger.error(`ffmpeg transcode failed: ${describeFailure(error)}`);
         throw new Error(
           'This recording could not be processed as audio. It may be corrupted, empty, or in a format ffmpeg cannot decode.',
         );
@@ -92,9 +92,7 @@ export class LocalWhisperAdapter extends TranscriptionPort {
           { timeout: TRANSCRIBE_TIMEOUT_MS, maxBuffer: 1024 * 1024 * 64 },
         );
       } catch (error) {
-        this.logger.error(
-          `whisper-cli failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        this.logger.error(`whisper-cli failed: ${describeFailure(error)}`);
         throw new Error('Local speech recognition failed while processing this recording.');
       }
 
@@ -122,9 +120,7 @@ export class LocalWhisperAdapter extends TranscriptionPort {
         language: parsed.result?.language ?? null,
       };
     } catch (error) {
-      this.logger.error(
-        `Local transcription failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      this.logger.error(`Local transcription failed: ${describeFailure(error)}`);
       throw error;
     } finally {
       await rm(dir, { recursive: true, force: true });

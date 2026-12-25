@@ -38,6 +38,7 @@ import { ConcurrencyLimiter } from '../infrastructure/concurrency-limiter.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import { LlmPort } from './llm.port.js';
 import { assembleSessionSource, type SourceItem } from './source-assembly.helper.js';
+import { describeFailure } from '../observability/safe-error.js';
 
 const SOURCE_TEXT_MAX = 12_000;
 const MAX_CANDIDATES = 10;
@@ -153,8 +154,7 @@ export class OutcomeCandidateService {
 
     this.run(jobId, scope).catch((error: unknown) => {
       this.logger.error(
-        `Unhandled error running outcome-candidate job '${jobId}': ` +
-          (error instanceof Error ? error.message : String(error)),
+        `Unhandled error running outcome-candidate job '${jobId}': ` + describeFailure(error),
       );
     });
 

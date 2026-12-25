@@ -47,6 +47,7 @@ import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import { LlmPort } from './llm.port.js';
 import { assembleSessionSource } from './source-assembly.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
+import { describeFailure } from '../observability/safe-error.js';
 
 const SYSTEM_PRINCIPAL: Principal = {
   subject: 'system:local-summarisation',
@@ -129,8 +130,7 @@ export class SessionSummaryService {
 
     this.runSummary(outcome.summary.id, sourceText).catch((error: unknown) => {
       this.logger.error(
-        `Unhandled error running summary '${outcome.summary.id}': ` +
-          (error instanceof Error ? error.message : String(error)),
+        `Unhandled error running summary '${outcome.summary.id}': ` + describeFailure(error),
       );
     });
 
@@ -152,10 +152,7 @@ export class SessionSummaryService {
 
     const { sourceText } = await this.assembleSource(sessionId, now);
     this.runSummary(row.id, sourceText).catch((error: unknown) => {
-      this.logger.error(
-        `Unhandled error running summary '${row.id}': ` +
-          (error instanceof Error ? error.message : String(error)),
-      );
+      this.logger.error(`Unhandled error running summary '${row.id}': ` + describeFailure(error));
     });
 
     return toView(outcome.summary);

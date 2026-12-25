@@ -20,12 +20,21 @@ import { loadConfigOrExit } from '@witness/config';
 import { AppModule } from './app.module.js';
 import { BUILD_INFO } from './build-info.js';
 import { loadRootEnv } from './infrastructure/load-root-env.js';
+import {
+  describeFailure,
+  describeStack,
+  startupMessageIsSafe,
+} from './observability/safe-error.js';
 import { StructuredLogger } from './observability/structured-logger.js';
 import { csrfOriginProtection } from './authn/csrf-origin.js';
 
 async function bootstrap(): Promise<void> {
   loadRootEnv();
   const config = loadConfigOrExit();
+
+  if (config.profile !== 'development') {
+    process.on('uncaughtException', (error: unknown) => stop('Stopped by an error', error, false));
+  }
 
   const levels =
     config.logLevel === 'debug'
@@ -132,9 +141,22 @@ async function bootstrap(): Promise<void> {
   }
 }
 
-bootstrap().catch((error: unknown) => {
+/** Node's own report of a fatal error quotes its message, so it is replaced. */
+function stop(what: string, error: unknown, messageIsSafe: boolean): never {
+  const message = error instanceof Error ? error.message : String(error);
+  const stack = error instanceof Error ? error.stack : undefined;
   process.stderr.write(
-    `Failed to start: ${error instanceof Error ? error.stack : String(error)}\n`,
+    messageIsSafe
+      ? `${what}: ${stack ?? message}\n`
+      : `${what}: ${describeFailure(error)}\n${describeStack(message, stack).frames ?? ''}\n`,
   );
   process.exit(1);
-});
+}
+
+bootstrap().catch((error: unknown) =>
+  stop(
+    'Failed to start',
+    error,
+    startupMessageIsSafe(error instanceof Error ? error.constructor.name : ''),
+  ),
+);

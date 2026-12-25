@@ -26,6 +26,7 @@ import {
   resetCheckpoint,
   advanceCheckpoint,
 } from './postgres-source.js';
+import { describeFailure } from './safe-error.js';
 
 const PROJECTION_NAME = 'neo4j-graph';
 
@@ -83,7 +84,7 @@ async function main(): Promise<void> {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main().catch((error: unknown) => {
-    console.error('[graph-projector:rebuild] fatal error', error);
+    console.error(`[graph-projector:rebuild] fatal error: ${describeFailure(error)}`);
     process.exit(1);
   });
 }

@@ -15,9 +15,6 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
   constructor() {
     super({
-      // The one format whose quoted values `StructuredLogger` can recognise and
-      // withhold. The others weave them into an excerpt of the source code.
-      errorFormat: 'minimal',
       // Query logging is off by default. Queries carry parameter values, and
       // parameter values here are the words people said in a meeting. Logging
       // them would leak content into a log stream retained under a different
