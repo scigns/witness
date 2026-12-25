@@ -64,6 +64,7 @@ import type {
   InviteOrganisationUserRequest,
   MembershipAction,
   SetMembershipExpiryRequest,
+  OffboardingReview,
   OrganisationInvitationView,
   SessionSummaryView,
   TranscriptVersionRequest,
@@ -770,6 +771,38 @@ export const api = {
   ): Promise<OrganisationInvitationView[]> =>
     request<OrganisationInvitationView[]>(
       `/api/v1/organisations/${organisationId}/users/pending`,
+      user,
+    ),
+
+  takeOverOrganisationInvitation: (
+    organisationId: string,
+    userId: string,
+    user: ActingUser,
+  ): Promise<void> =>
+    request<void>(
+      `/api/v1/organisations/${encodeURIComponent(organisationId)}/users/${encodeURIComponent(userId)}/invitation/take-over`,
+      user,
+      { method: 'POST' },
+    ),
+
+  takeOverWorkspaceInvitation: (
+    workspaceId: string,
+    invitationId: string,
+    user: ActingUser,
+  ): Promise<WorkspaceInvitationView> =>
+    request<WorkspaceInvitationView>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations/${encodeURIComponent(invitationId)}/take-over`,
+      user,
+      { method: 'POST' },
+    ),
+
+  getOffboardingReview: (
+    organisationId: string,
+    membershipId: string,
+    user: ActingUser,
+  ): Promise<OffboardingReview> =>
+    request<OffboardingReview>(
+      `/api/v1/organisations/${encodeURIComponent(organisationId)}/memberships/${encodeURIComponent(membershipId)}/offboarding`,
       user,
     ),
 

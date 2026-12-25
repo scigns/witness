@@ -32,21 +32,36 @@ import {
   assignRole,
   createUser,
   normaliseEmail,
+  reinviteOrganisationMember,
+  removeRoleAssignment,
   toOrganisationId,
   toOrganisationMembershipId,
   toRoleAssignmentId,
   toUserId,
 } from '@witness/domain';
-import type { Actor } from '@witness/domain';
+import type { Actor, MembershipState, WitnessRole } from '@witness/domain';
 import type { InviteOrganisationUserRequest, OrganisationInvitationView } from '@witness/contracts';
+
+import type { Prisma } from '@prisma/client';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
+import {
+  assertHasNotLeft,
+  principalUserId,
+  requireInstitutionalAdministrator,
+} from '../infrastructure/institutional-authority.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { MailerService } from '../infrastructure/mailer.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 import type { WitnessConfig } from '@witness/config';
+
+function invitationNotPending(): ConflictException {
+  return new ConflictException({
+    error: { code: 'INVITATION_NOT_PENDING', message: 'This invitation is no longer pending.' },
+  });
+}
 
 @Injectable()
 export class OrganisationInvitationsService {
@@ -73,8 +88,19 @@ export class OrganisationInvitationsService {
       const orphanMembership = await this.prisma.organisationMembership.findUnique({
         where: { organisationId_userId: { organisationId, userId: existing.id } },
       });
-      if (existing.accountState === 'invited' && orphanMembership === null) {
-        return this.attachExistingInvitation(organisation, existing, request, principal);
+      // Invited and never signed in: either not attached to this organisation
+      // yet, or attached by an invitation that has since been cancelled.
+      if (
+        existing.accountState === 'invited' &&
+        (orphanMembership === null || orphanMembership.state === 'revoked')
+      ) {
+        return this.attachExistingInvitation(
+          organisation,
+          existing,
+          orphanMembership,
+          request,
+          principal,
+        );
       }
       throw new ConflictException({
         error: {
@@ -116,7 +142,11 @@ export class OrganisationInvitationsService {
       at: now,
     });
 
+    const accountableUserId = principalUserId(principal);
     await this.prisma.$transaction(async (tx) => {
+      if (accountableUserId !== null) {
+        await assertHasNotLeft(tx, organisationId, accountableUserId);
+      }
       await tx.user.create({
         data: {
           id: userOutcome.user.id,
@@ -173,6 +203,7 @@ export class OrganisationInvitationsService {
           userId: userOutcome.user.id,
           membershipId: membershipOutcome.membership.id,
           recipientEmail: userOutcome.user.email,
+          accountableUserId,
           status: 'pending',
           attemptCount: 0,
           createdAt: now,
@@ -213,36 +244,68 @@ export class OrganisationInvitationsService {
       accountState: string;
       createdAt: Date;
     },
+    cancelled: { id: string; state: string; createdAt: Date; updatedAt: Date } | null,
     request: InviteOrganisationUserRequest,
     principal: Principal,
   ): Promise<OrganisationInvitationView> {
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
-    const membershipOutcome = addOrganisationMember({
-      id: toOrganisationMembershipId(randomUUID()),
-      organisationId: toOrganisationId(organisation.id),
-      userId: toUserId(existing.id),
-      addedBy: actor,
-      at: now,
-    });
+    const membershipOutcome =
+      cancelled === null
+        ? addOrganisationMember({
+            id: toOrganisationMembershipId(randomUUID()),
+            organisationId: toOrganisationId(organisation.id),
+            userId: toUserId(existing.id),
+            addedBy: actor,
+            at: now,
+          })
+        : reinviteOrganisationMember(
+            {
+              id: toOrganisationMembershipId(cancelled.id),
+              organisationId: toOrganisationId(organisation.id),
+              userId: toUserId(existing.id),
+              state: cancelled.state as MembershipState,
+              createdAt: cancelled.createdAt,
+              updatedAt: cancelled.updatedAt,
+            },
+            existing.accountState !== 'invited',
+            actor,
+            now,
+          );
+    const { membership } = membershipOutcome;
     const roleOutcome = assignRole({
       id: toRoleAssignmentId(randomUUID()),
       userId: toUserId(existing.id),
       role: request.role,
       scope: { type: 'organisation', organisationId: toOrganisationId(organisation.id) },
-      membershipState: membershipOutcome.membership.state,
+      membershipState: membership.state,
       assignedBy: actor,
       at: now,
     });
+    const accountableUserId = principalUserId(principal);
     await this.prisma.$transaction(async (tx) => {
-      await tx.organisationMembership.create({ data: { ...membershipOutcome.membership } });
+      if (accountableUserId !== null) {
+        await assertHasNotLeft(tx, organisation.id, accountableUserId);
+      }
+      if (cancelled === null) {
+        await tx.organisationMembership.create({ data: { ...membership } });
+      } else {
+        const { count } = await tx.organisationMembership.updateMany({
+          where: { id: membership.id, state: 'revoked', user: { accountState: 'invited' } },
+          data: { state: membership.state, updatedAt: now },
+        });
+        if (count === 0) throw invitationNotPending();
+      }
       await appendAuditEvent(
         tx,
         'organisation_membership',
-        membershipOutcome.membership.id,
+        membership.id,
         membershipOutcome.event,
         now,
       );
+      if (cancelled !== null) {
+        await this.removeRole(tx, organisation.id, existing.id, actor, now);
+      }
       await tx.roleAssignment.create({
         data: {
           id: roleOutcome.assignment.id,
@@ -261,18 +324,26 @@ export class OrganisationInvitationsService {
         roleOutcome.event,
         now,
       );
-      await tx.invitationNotification.create({
-        data: {
+      const notification = {
+        recipientEmail: existing.email,
+        accountableUserId,
+        status: 'pending',
+        updatedAt: now,
+      };
+      await tx.invitationNotification.upsert({
+        where: {
+          organisationId_userId: { organisationId: organisation.id, userId: existing.id },
+        },
+        create: {
+          ...notification,
           id: randomUUID(),
           organisationId: organisation.id,
           userId: existing.id,
-          membershipId: membershipOutcome.membership.id,
-          recipientEmail: existing.email,
-          status: 'pending',
+          membershipId: membership.id,
           attemptCount: 0,
           createdAt: now,
-          updatedAt: now,
         },
+        update: notification,
       });
     });
     const notificationStatus = await this.deliver(
@@ -310,7 +381,7 @@ export class OrganisationInvitationsService {
   async listPending(organisationId: string): Promise<OrganisationInvitationView[]> {
     await this.requireOrganisation(organisationId);
     const memberships = await this.prisma.organisationMembership.findMany({
-      where: { organisationId, user: { accountState: 'invited' } },
+      where: { organisationId, state: { not: 'revoked' }, user: { accountState: 'invited' } },
       include: { user: true },
       orderBy: { createdAt: 'desc' },
     });
@@ -356,6 +427,11 @@ export class OrganisationInvitationsService {
       include: { user: true },
     });
     if (row === null) throw new NotFoundException('Invitation notification not found.');
+    const membership = await this.prisma.organisationMembership.findUnique({
+      where: { id: row.membershipId },
+      select: { state: true },
+    });
+    if (membership?.state === 'revoked') throw invitationNotPending();
     const role = await this.prisma.roleAssignment.findFirst({
       where: { organisationId, userId, scopeType: 'organisation' },
       select: { role: true },
@@ -372,6 +448,77 @@ export class OrganisationInvitationsService {
       actor,
     );
     return { status };
+  }
+
+  /** An organisation administrator answers for this invitation from now on. */
+  async takeOver(organisationId: string, userId: string, principal: Principal): Promise<void> {
+    await this.requireOrganisation(organisationId);
+    const actor = await resolveActor(this.prisma, principal);
+    const now = new Date();
+
+    await this.prisma.$transaction(async (tx) => {
+      const administrator = await requireInstitutionalAdministrator(tx, organisationId, principal);
+      // Offboarding cancels from the same locked row, so one of the two wins.
+      await tx.$executeRaw`SELECT 1 FROM "invitation_notification"
+        WHERE "organisation_id" = ${organisationId}::uuid AND "user_id" = ${userId}::uuid FOR UPDATE`;
+      const row = await tx.invitationNotification.findUnique({
+        where: { organisationId_userId: { organisationId, userId } },
+        include: { user: { select: { accountState: true } } },
+      });
+      const membership =
+        row === null
+          ? null
+          : await tx.organisationMembership.findUnique({ where: { id: row.membershipId } });
+      if (
+        row === null ||
+        membership?.state !== 'invited' ||
+        row.user.accountState !== 'invited' ||
+        row.accountableUserId === administrator
+      ) {
+        throw invitationNotPending();
+      }
+
+      await tx.invitationNotification.update({
+        where: { id: row.id },
+        data: { accountableUserId: administrator, updatedAt: now },
+      });
+      await appendAuditEvent(
+        tx,
+        'organisation_membership',
+        row.membershipId,
+        {
+          action: 'organisation_membership.invitation_taken_over',
+          actor,
+          metadata: { from: row.accountableUserId ?? 'not recorded', to: administrator },
+        },
+        now,
+      );
+    });
+  }
+
+  private async removeRole(
+    tx: Prisma.TransactionClient,
+    organisationId: string,
+    userId: string,
+    actor: Actor,
+    at: Date,
+  ): Promise<void> {
+    const row = await tx.roleAssignment.findFirst({ where: { organisationId, userId } });
+    if (row === null) return;
+    const event = removeRoleAssignment(
+      {
+        id: toRoleAssignmentId(row.id),
+        userId: toUserId(userId),
+        role: row.role as WitnessRole,
+        scope: { type: 'organisation', organisationId: toOrganisationId(organisationId) },
+        viaInvitationId: null,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      },
+      actor,
+    );
+    await tx.roleAssignment.delete({ where: { id: row.id } });
+    await appendAuditEvent(tx, 'role_assignment', row.id, event, at);
   }
 
   private async deliver(

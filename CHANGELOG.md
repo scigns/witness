@@ -19,6 +19,8 @@ own subsection, regardless of size — those changes carry obligations for opera
 - Workspace switcher: one signed-in identity can move between every workspace it belongs to, across
   organisations, and always sees the active workspace, organisation and role.
 - Optional last day of access on a workspace membership, set from the program's Manage page.
+- Ending an organisation membership first shows what the person answers for. Their sessions can be
+  given to a colleague, and an administrator can take over their pending invitations.
 
 ### Security and migration
 
@@ -37,6 +39,14 @@ own subsection, regardless of size — those changes carry obligations for opera
   external invitation, with only the role it names. A capture link
   minted by a signed-in join stops working when that person's access ends. The members list marks memberships that no
   longer give access.
+- **Leaving an organisation also withdraws what that person issued for it** (ADR-0035): pending
+  invitations, join links nobody else at the organisation answers for, and their own capture links.
+  Each has an audit event. Evidence, decisions and history are unchanged.
+- Closing a session revokes its join links. Reopening it needs a new link.
+- Using a revoked or expired join link now answers with a clear refusal instead of a server error.
+- Migration `20261225075000_invitation_accountability` is additive. Organisation invitations sent
+  before it have no recorded sender, so they are not cancelled when someone leaves; review those
+  still pending.
 - **Audit actors are identified by an immutable internal reference, not by display name.** Two people
   with the same name shared one audit identity, and a session participant could choose a pseudonym
   that matched a real member. Migration `20261225060000_actor_identity` is additive. Actors recorded

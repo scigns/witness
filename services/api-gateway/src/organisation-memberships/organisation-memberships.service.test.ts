@@ -78,6 +78,13 @@ function fakePrisma() {
         return { ...row };
       },
     },
+    // Nothing issued: what leaving withdraws is covered against PostgreSQL in
+    // `offboarding.live.test.ts`.
+    workspaceInvitation: { findMany: async () => [] },
+    invitationNotification: { findMany: async () => [] },
+    sessionJoinLink: { findMany: async () => [] },
+    workspaceMembership: { findMany: async () => [] },
+    participantCaptureToken: { findMany: async () => [], updateMany: async () => ({ count: 0 }) },
     actor: {
       findUnique: async ({ where }: { where: { subject: string } }) => {
         const row = actors.find((a) => a['subject'] === where.subject);

@@ -36,6 +36,7 @@
 
 import { InvariantViolation } from './errors.js';
 import type { Actor } from './actor.js';
+import type { WithdrawalReason } from './offboarding.js';
 import type { PendingAuditEvent } from './audit.js';
 import type {
   CoDesignSessionId,
@@ -175,10 +176,12 @@ export function createSessionJoinLink(input: CreateSessionJoinLinkInput): Sessio
   };
 }
 
+/** `reason` is given when a rule withdrew the link, not a person choosing to. */
 export function revokeSessionJoinLink(
   link: SessionJoinLink,
   actor: Actor,
   at: Date,
+  reason?: WithdrawalReason,
 ): SessionJoinLinkOutcome {
   if (link.status !== 'active') {
     throw new InvariantViolation(
@@ -194,7 +197,7 @@ export function revokeSessionJoinLink(
     event: {
       action: 'session_join_link.revoked',
       actor,
-      metadata: { sessionId: link.sessionId },
+      metadata: { sessionId: link.sessionId, ...(reason !== undefined ? { reason } : {}) },
     },
   };
 }

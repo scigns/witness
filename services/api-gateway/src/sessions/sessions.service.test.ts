@@ -70,6 +70,7 @@ function fakePrisma(
       findUnique: async ({ where }: { where: { workspaceId_userId: { userId: string } } }) =>
         workspaceMemberships.find((m) => m.userId === where.workspaceId_userId.userId) ?? null,
     },
+    sessionJoinLink: { findMany: async () => [] },
     coDesignSession: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = sessions.find((s) => s['id'] === where.id);

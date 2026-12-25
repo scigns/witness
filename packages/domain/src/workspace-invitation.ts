@@ -27,6 +27,7 @@
 
 import { InvariantViolation } from './errors.js';
 import type { Actor } from './actor.js';
+import type { WithdrawalReason } from './offboarding.js';
 import type { PendingAuditEvent } from './audit.js';
 import type { WitnessRole } from './role.js';
 import { isWitnessRole } from './role.js';
@@ -101,6 +102,8 @@ export interface WorkspaceInvitation {
   readonly invitedEmail: string;
   readonly invitedName: string | null;
   readonly inviterId: UserId;
+  /** Who answers for it since an administrator took it over; `null` means the inviter. */
+  readonly accountableUserId: UserId | null;
   readonly role: WitnessRole;
   readonly affiliationType: AffiliationType;
   readonly affiliationLabel: string | null;
@@ -218,6 +221,7 @@ export function createWorkspaceInvitation(
     invitedEmail: assertEmail(input.invitedEmail),
     invitedName: assertOptional(input.invitedName, INVITED_NAME_MAX, 'INVITED_NAME'),
     inviterId: input.inviterId,
+    accountableUserId: null,
     role: input.role,
     affiliationType: input.affiliationType,
     affiliationLabel: assertOptional(
@@ -387,11 +391,51 @@ export function declineWorkspaceInvitation(
   };
 }
 
-/** Revoke a still-pending invitation. Does not touch any resulting membership — see this file's header. */
+/**
+ * An institutional administrator takes responsibility for an invitation
+ * somebody else sent, so it outlives that person's membership. Who first sent
+ * it stays on the record. The application layer establishes that the new
+ * person is an administrator of the organisation (ADR-0003).
+ */
+export function takeOverWorkspaceInvitation(
+  invitation: WorkspaceInvitation,
+  by: UserId,
+  actor: Actor,
+  at: Date,
+): WorkspaceInvitationOutcome {
+  if (invitation.status !== 'pending' && invitation.status !== 'expired') {
+    throw new InvariantViolation(
+      `Cannot take over an invitation in status '${invitation.status}' — only 'pending' or 'expired'.`,
+      'CANNOT_TAKE_OVER',
+    );
+  }
+  const previous = invitation.accountableUserId ?? invitation.inviterId;
+  if (previous === by) {
+    throw new InvariantViolation(
+      'You are already responsible for this invitation.',
+      'ALREADY_ACCOUNTABLE',
+    );
+  }
+
+  return {
+    invitation: { ...invitation, accountableUserId: by, updatedAt: at },
+    event: {
+      action: 'workspace_invitation.taken_over',
+      actor,
+      metadata: { workspaceId: invitation.workspaceId, from: previous, to: by },
+    },
+  };
+}
+
+/**
+ * Revoke a still-pending invitation. Does not touch any resulting membership — see this file's
+ * header. `reason` is given when a rule withdrew it, not a person choosing to.
+ */
 export function revokeWorkspaceInvitation(
   invitation: WorkspaceInvitation,
   actor: Actor,
   at: Date,
+  reason?: WithdrawalReason,
 ): WorkspaceInvitationOutcome {
   if (invitation.status !== 'pending') {
     throw new InvariantViolation(
@@ -412,7 +456,10 @@ export function revokeWorkspaceInvitation(
     event: {
       action: 'workspace_invitation.revoked',
       actor,
-      metadata: { workspaceId: invitation.workspaceId },
+      metadata: {
+        workspaceId: invitation.workspaceId,
+        ...(reason !== undefined ? { reason } : {}),
+      },
     },
   };
 }

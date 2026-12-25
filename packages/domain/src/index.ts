@@ -19,6 +19,7 @@ export * from './record.js';
 export * from './organisation.js';
 export * from './workspace.js';
 export * from './membership.js';
+export * from './offboarding.js';
 export * from './user.js';
 export * from './organisation-membership.js';
 export * from './workspace-membership.js';

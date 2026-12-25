@@ -18,7 +18,11 @@ import {
   type MembershipState,
   type OrganisationMembership,
 } from '@witness/domain';
-import type { MembershipAction, OrganisationMembershipView } from '@witness/contracts';
+import type {
+  MembershipAction,
+  OffboardingReview,
+  OrganisationMembershipView,
+} from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
@@ -28,6 +32,7 @@ import {
   MEMBERSHIP_ACTION_TO_STATE,
   permittedMembershipActionNames,
 } from '../infrastructure/membership-actions.helper.js';
+import { reviewOffboarding, withdrawDerivedAuthority } from './offboarding.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 
 type MembershipRowWithUser = {
@@ -39,6 +44,9 @@ type MembershipRowWithUser = {
   updatedAt: Date;
   user: { email: string; displayName: string; bio: string | null };
 };
+
+/** Someone who ran many sessions leaves many rows to withdraw, all or nothing. */
+const OFFBOARDING_TRANSACTION = { timeout: 30_000 } as const;
 
 @Injectable()
 export class OrganisationMembershipsService {
@@ -132,12 +140,7 @@ export class OrganisationMembershipsService {
       });
 
       if (row === null || row.organisationId !== organisationId) {
-        throw new NotFoundException({
-          error: {
-            code: 'MEMBERSHIP_NOT_FOUND',
-            message: `No membership '${membershipId}' in organisation '${organisationId}'.`,
-          },
-        });
+        throw membershipNotFound(organisationId, membershipId);
       }
 
       const current: OrganisationMembership = {
@@ -170,8 +173,24 @@ export class OrganisationMembershipsService {
         now,
       );
 
+      // Only on `revoked`, which is final. A suspended member's invitations and
+      // links are refused while it lasts and work again when it ends.
+      if (outcome.membership.state === 'revoked') {
+        await withdrawDerivedAuthority(tx, { organisationId, userId: row.userId }, actor, now);
+      }
+
       return toView({ ...outcome.membership, user: row.user });
+    }, OFFBOARDING_TRANSACTION);
+  }
+
+  /** What this member answers for, to hand over before or after they leave. */
+  async offboarding(organisationId: string, membershipId: string): Promise<OffboardingReview> {
+    const row = await this.prisma.organisationMembership.findUnique({
+      where: { id: membershipId },
     });
+    if (row === null || row.organisationId !== organisationId)
+      throw membershipNotFound(organisationId, membershipId);
+    return reviewOffboarding(this.prisma, row);
   }
 
   private async requireOrganisation(organisationId: string): Promise<void> {
@@ -206,6 +225,15 @@ export class OrganisationMembershipsService {
 
     return user;
   }
+}
+
+function membershipNotFound(organisationId: string, membershipId: string): NotFoundException {
+  return new NotFoundException({
+    error: {
+      code: 'MEMBERSHIP_NOT_FOUND',
+      message: `No membership '${membershipId}' in organisation '${organisationId}'.`,
+    },
+  });
 }
 
 function toView(membership: MembershipRowWithUser): OrganisationMembershipView {

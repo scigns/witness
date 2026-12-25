@@ -1907,6 +1907,46 @@ export interface OrganisationMembershipView {
 }
 
 /**
+ * What one member answers for on the organisation's behalf. Shown before
+ * ending their membership, which cancels the invitations, stops the links that
+ * do not keep working, and leaves the sessions for someone else to be given.
+ */
+export interface OffboardingReview {
+  membershipId: string;
+  state: MembershipState;
+  pendingInvitations: {
+    kind: 'workspace' | 'organisation';
+    /** The invitation for a workspace one, the invited account for an organisation one. */
+    id: string;
+    invitedEmail: string;
+    role: WitnessRole;
+    workspaceId: string | null;
+    workspaceName: string | null;
+  }[];
+  joinLinks: {
+    id: string;
+    sessionId: string;
+    sessionTitle: string;
+    workspaceId: string;
+    workspaceName: string;
+    /** Someone else at the organisation answers for it, so it stays usable. */
+    keepsWorking: boolean;
+  }[];
+  sessionsNeedingFacilitator: {
+    id: string;
+    title: string;
+    status: 'draft' | 'scheduled' | 'open';
+    startAt: string | null;
+    /** Send back as `expectedVersion` when giving the session to someone else. */
+    version: number;
+    workspaceId: string;
+    workspaceName: string;
+  }[];
+  /** How many of their own participant capture links would stop working. */
+  captureLinks: number;
+}
+
+/**
  * The result of `POST /api/v1/organisations/:organisationId/users` — a new
  * account, already a member of that organisation and already carrying the
  * given role. The account is `invited` until the person signs in through the
@@ -1984,6 +2024,8 @@ export interface WorkspaceInvitationView {
   invitedEmail: string;
   invitedName: string | null;
   inviterDisplayName: string;
+  /** The administrator who answers for it instead of the inviter, if one took it over. */
+  takenOverByDisplayName: string | null;
   role: WitnessRole;
   affiliationType: AffiliationType;
   affiliationLabel: string | null;

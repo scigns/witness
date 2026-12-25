@@ -9,6 +9,8 @@
 
 import type { Actor } from './actor.js';
 import type { PendingAuditEvent } from './audit.js';
+import { InvariantViolation } from './errors.js';
+import type { WithdrawalReason } from './offboarding.js';
 import { assertMembershipTransition, type MembershipState } from './membership.js';
 import type { OrganisationId, OrganisationMembershipId, UserId } from './ids.js';
 
@@ -71,6 +73,7 @@ export function transitionOrganisationMembership(
   to: MembershipState,
   actor: Actor,
   at: Date,
+  reason?: WithdrawalReason,
 ): OrganisationMembershipOutcome {
   assertMembershipTransition(membership.state, to);
 
@@ -81,7 +84,36 @@ export function transitionOrganisationMembership(
     event: {
       action: 'organisation_membership.state_changed',
       actor,
-      metadata: { from: membership.state, to },
+      metadata: { from: membership.state, to, ...(reason !== undefined ? { reason } : {}) },
+    },
+  };
+}
+
+/**
+ * Invite someone again whose earlier invitation was cancelled before they ever
+ * signed in. `revoked` is terminal for a person who belonged; this one never
+ * did, so there is no ended membership to reopen. It is its own audit action
+ * rather than a state change, to keep the two apart in the history.
+ */
+export function reinviteOrganisationMember(
+  membership: OrganisationMembership,
+  accountActivated: boolean,
+  actor: Actor,
+  at: Date,
+): OrganisationMembershipOutcome {
+  if (membership.state !== 'revoked' || accountActivated) {
+    throw new InvariantViolation(
+      'Only a cancelled invitation that was never taken up can be sent again.',
+      'CANNOT_REINVITE',
+    );
+  }
+
+  return {
+    membership: { ...membership, state: 'invited', updatedAt: at },
+    event: {
+      action: 'organisation_membership.reinvited',
+      actor,
+      metadata: { organisationId: membership.organisationId, userId: membership.userId },
     },
   };
 }

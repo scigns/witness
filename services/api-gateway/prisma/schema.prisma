@@ -745,6 +745,8 @@ model User {
   workspaceInvitationsSent     WorkspaceInvitation[] @relation("WorkspaceInvitationInviter")
   workspaceInvitationsAccepted WorkspaceInvitation[] @relation("WorkspaceInvitationAcceptedBy")
   invitationNotifications   InvitationNotification[]
+  invitationsAnsweredFor    InvitationNotification[] @relation("InvitationNotificationAccountable")
+  workspaceInvitationsAnsweredFor WorkspaceInvitation[] @relation("WorkspaceInvitationAccountable")
   sessionJoinLinksCreated   SessionJoinLink[]
 
   @@index([accountState])
@@ -763,6 +765,11 @@ model InvitationNotification {
   user           User         @relation(fields: [userId], references: [id], onDelete: Restrict)
   membershipId   String       @map("membership_id") @db.Uuid
   recipientEmail String       @map("recipient_email") @db.VarChar(320)
+  /// Who answers for this invitation: whoever sent it, or the administrator
+  /// who took it over. NULL when no signed-in person sent it, or when it was
+  /// sent before this was recorded; offboarding never guesses who that was.
+  accountableUserId String? @map("accountable_user_id") @db.Uuid
+  accountableUser   User?   @relation("InvitationNotificationAccountable", fields: [accountableUserId], references: [id], onDelete: Restrict)
   status         String       @db.VarChar(16)
   attemptCount   Int          @default(0) @map("attempt_count")
   lastError      String?      @map("last_error") @db.VarChar(500)
@@ -772,6 +779,7 @@ model InvitationNotification {
 
   @@unique([organisationId, userId])
   @@index([status, updatedAt])
+  @@index([accountableUserId])
   @@map("invitation_notification")
 }
 
@@ -1001,6 +1009,11 @@ model WorkspaceInvitation {
   inviterId String @map("inviter_id") @db.Uuid
   inviter   User   @relation("WorkspaceInvitationInviter", fields: [inviterId], references: [id], onDelete: Restrict)
 
+  /// The administrator who took this invitation over from its inviter, so it
+  /// survives the inviter leaving. NULL means the inviter still answers for it.
+  accountableUserId String? @map("accountable_user_id") @db.Uuid
+  accountableUser   User?   @relation("WorkspaceInvitationAccountable", fields: [accountableUserId], references: [id], onDelete: Restrict)
+
   /// One of `packages/domain/src/role.ts`'s `WitnessRole` values.
   role String @db.VarChar(24)
 
@@ -1052,6 +1065,8 @@ model WorkspaceInvitation {
   @@index([workspaceId, status])
   @@index([organisationId])
   @@index([invitedEmail])
+  @@index([inviterId, status])
+  @@index([accountableUserId, status])
   @@map("workspace_invitation")
 }
 

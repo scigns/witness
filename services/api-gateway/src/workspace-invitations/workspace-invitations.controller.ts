@@ -40,6 +40,7 @@ import {
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { SessionService } from '../authn/session.service.js';
 import { sessionToken } from '../authn/browser-session.js';
+import { translateDomainErrors } from '../infrastructure/domain-errors.helper.js';
 import { WorkspaceInvitationsService } from './workspace-invitations.service.js';
 
 @Controller('api/v1/workspaces/:workspaceId/invitations')
@@ -80,7 +81,21 @@ export class WorkspaceInvitationsController {
     @Param('invitationId') invitationId: string,
     @Req() request: RequestWithPrincipal,
   ): Promise<WorkspaceInvitationView> {
-    return this.invitations.resend(workspaceId, invitationId, request.principal!);
+    return translateDomainErrors(() =>
+      this.invitations.resend(workspaceId, invitationId, request.principal!),
+    );
+  }
+
+  @Post(':invitationId/take-over')
+  @Requires('role_assignment:write')
+  async takeOver(
+    @Param('workspaceId') workspaceId: string,
+    @Param('invitationId') invitationId: string,
+    @Req() request: RequestWithPrincipal,
+  ): Promise<WorkspaceInvitationView> {
+    return translateDomainErrors(() =>
+      this.invitations.takeOver(workspaceId, invitationId, request.principal!),
+    );
   }
 
   @Post(':invitationId/revoke')
@@ -90,7 +105,9 @@ export class WorkspaceInvitationsController {
     @Param('invitationId') invitationId: string,
     @Req() request: RequestWithPrincipal,
   ): Promise<WorkspaceInvitationView> {
-    return this.invitations.revoke(workspaceId, invitationId, request.principal!);
+    return translateDomainErrors(() =>
+      this.invitations.revoke(workspaceId, invitationId, request.principal!),
+    );
   }
 }
 

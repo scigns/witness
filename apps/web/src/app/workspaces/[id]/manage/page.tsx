@@ -985,6 +985,11 @@ export default function ManageWorkspacePage({ params }: { params: Promise<{ id: 
                     </td>
                     <td className="py-3 pr-4">
                       <WorkspaceInvitationStatusBadge status={invitation.status} />
+                      {invitation.takenOverByDisplayName !== null && (
+                        <div className="text-xs text-[var(--color-ink-muted)]">
+                          Taken over by {invitation.takenOverByDisplayName}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3">
                       {invitation.status === 'pending' && (

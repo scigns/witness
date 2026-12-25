@@ -62,9 +62,24 @@ External collaborators also had no end date: access lasted until somebody rememb
    and other organisations are unaffected. It is evaluated on read, so there is no cascade to fail
    part way. Someone who left may return only by accepting a new external invitation, on its terms.
    A capture token minted by a signed-in join is checked the same way on every use.
-9. **Clients may remember the last workspace as a convenience only.** With several workspaces and
-   none remembered, the person chooses. The browser and the mobile app read the same `/api/v1/me`
-   contract.
+9. **What a person issued for the institution stays the institution's** (founder decision,
+   2026-12-25). When an organisation membership is revoked, one transaction also:
+   - cancels the pending invitations that person answers for, unless an administrator of the
+     organisation took them over first;
+   - revokes a join link they issued or facilitated, unless its issuer still belongs or the
+     session's primary facilitator is a signed-in member in good standing ("somebody at the
+     organisation" is not accountable, a named person is);
+   - revokes their own capture tokens, except in workspaces they hold on an external invitation.
+
+   Each withdrawal has its own audit event with a reason. Sessions they facilitate are listed for
+   reassignment, never reassigned automatically. Evidence, decisions, knowledge and past audit events
+   are not touched. Suspension withdraws nothing: invitations and links are refused while it lasts.
+   Issuing takes a shared lock on the issuer's membership and leaving an exclusive one, so nothing
+   can be issued on authority that has just ended. Closing a session revokes its join links too.
+
+10. **Clients may remember the last workspace as a convenience only.** With several workspaces and
+    none remembered, the person chooses. The browser and the mobile app read the same `/api/v1/me`
+    contract.
 
 This amends ADR-0028 in two respects: role resolution considers a restricting workspace membership
 before inherited roles, and internal workspace access no longer outlives organisation membership.
@@ -100,11 +115,13 @@ re-admitted to the same workspace, because membership is unique per person and w
 - Whether a person revoked from a workspace itself can be re-admitted.
 - An institutional override, deferred to the delegated governance work. No administrator bypass is
   to be added before then.
+- Handing an invitation to a named third person, or any delegation beyond an administrator taking it
+  over.
 - Personal workspaces, per-workspace profiles, end dates on organisation
   memberships, and database row-level security.
 
 ## Rollback
 
-Both columns are nullable and additive, so the previous application version runs against the migrated
+All added columns are nullable and additive, so the previous application version runs against the migrated
 schema. Rolling the application back restores the unscoped records route, and with it the
 cross-organisation exposure; prefer a forward fix.

@@ -28,6 +28,7 @@ import {
   changeSessionFacilitator,
   closeSession,
   isInGoodStanding,
+  isSessionOver,
   isWorkspaceAccessRestricted,
   openSession,
   permittedSessionTransitions,
@@ -56,9 +57,13 @@ import type {
   UpdateCoDesignSessionRequest,
 } from '@witness/contracts';
 
+import type { Prisma } from '@prisma/client';
+
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
+import { withdrawJoinLinks } from '../infrastructure/institutional-authority.helper.js';
+import { toDomainLink } from '../session-join/session-join.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 
 const LIFECYCLE_ACTIONS = [
@@ -246,7 +251,23 @@ export class SessionsService {
 
     const outcome = this.applyTransition(current, action, actor, now);
 
-    await this.applyOutcomes(sessionId, action.expectedVersion, [outcome], now);
+    // Closing ends every join link of the session. Reopening does too, for any
+    // issued before that was so: whoever reopens it shares a new one.
+    const endsJoinLinks = isSessionOver(outcome.session.status) || isSessionOver(current.status);
+
+    await this.applyOutcomes(sessionId, action.expectedVersion, [outcome], now, async (tx) => {
+      if (!endsJoinLinks) return;
+      const links = await tx.sessionJoinLink.findMany({
+        where: { sessionId, status: 'active' },
+        orderBy: { id: 'asc' },
+      });
+      await withdrawJoinLinks(
+        tx,
+        links.map((row) => ({ link: toDomainLink(row), reason: 'session_ended' as const })),
+        actor,
+        now,
+      );
+    });
 
     return this.get(workspaceId, sessionId);
   }
@@ -310,6 +331,7 @@ export class SessionsService {
     firstExpectedVersion: number,
     outcomes: readonly CoDesignSessionOutcome[],
     at: Date,
+    afterwards?: (tx: Prisma.TransactionClient) => Promise<void>,
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       let expectedVersion = firstExpectedVersion;
@@ -334,6 +356,8 @@ export class SessionsService {
         await appendAuditEvent(tx, 'co_design_session', sessionId, outcome.event, at);
         expectedVersion = outcome.session.version;
       }
+
+      await afterwards?.(tx);
     });
   }
 

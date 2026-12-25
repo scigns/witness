@@ -44,6 +44,7 @@ import {
   addParticipant,
   assertSessionJoinLinkUsable,
   createSessionJoinLink,
+  isSessionOver,
   recordSessionJoinLinkUse,
   revokeSessionJoinLink,
   toCoDesignSessionId,
@@ -70,6 +71,10 @@ import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
+import {
+  assertHasNotLeft,
+  joinLinkReason,
+} from '../infrastructure/institutional-authority.helper.js';
 import { workspaceStanding } from '../infrastructure/workspace-standing.helper.js';
 import { sessionToken } from '../authn/browser-session.js';
 import { SessionService } from '../authn/session.service.js';
@@ -108,7 +113,7 @@ interface JoinLinkRow {
   updatedAt: Date;
 }
 
-function toDomainLink(row: JoinLinkRow): SessionJoinLink {
+export function toDomainLink(row: JoinLinkRow): SessionJoinLink {
   return {
     id: toSessionJoinLinkId(row.id),
     organisationId: toOrganisationId(row.organisationId),
@@ -163,6 +168,21 @@ export class SessionJoinService {
     });
 
     await this.prisma.$transaction(async (tx) => {
+      await assertHasNotLeft(tx, session.organisationId, createdByUserId);
+      // Closing a session revokes its links; hold it open until this one exists.
+      await tx.$executeRaw`SELECT 1 FROM "co_design_session" WHERE "id" = ${sessionId}::uuid FOR SHARE`;
+      const { status } = await tx.coDesignSession.findUniqueOrThrow({
+        where: { id: sessionId },
+        select: { status: true },
+      });
+      if (isSessionOver(status as SessionStatus)) {
+        throw new ConflictException({
+          error: {
+            code: 'SESSION_OVER',
+            message: 'This session is closed. Reopen it before sharing a new join link.',
+          },
+        });
+      }
       await tx.sessionJoinLink.create({ data: toCreateRow(outcome.link) });
       await appendAuditEvent(tx, 'session_join_link', outcome.link.id, outcome.event, now);
     });
@@ -254,7 +274,7 @@ export class SessionJoinService {
     request: JoinSessionRequest,
     httpRequest: Request,
   ): Promise<JoinSessionResult> {
-    const linkRow = await this.findByToken(rawToken);
+    const found = await this.findByToken(rawToken);
     const now = new Date();
 
     return this.prisma.$transaction(async (tx) => {
@@ -263,7 +283,13 @@ export class SessionJoinService {
       // already uses for exactly-once settlement, applied here so a
       // double-submit race can never create two participants for one
       // clientRequestId.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('session_join'), hashtext(${linkRow.id}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('session_join'), hashtext(${found.id}))`;
+
+      // Read again under a lock the revoking side also takes, so a link
+      // withdrawn since the lookup admits nobody, a retry included.
+      await tx.$executeRaw`SELECT 1 FROM "session_join_link" WHERE "id" = ${found.id}::uuid FOR UPDATE`;
+      const linkRow = await tx.sessionJoinLink.findUniqueOrThrow({ where: { id: found.id } });
+      if (linkRow.status === 'revoked') assertSessionJoinLinkUsable(toDomainLink(linkRow), now);
 
       const replay = await tx.sessionJoinAttempt.findUnique({
         where: {
@@ -304,6 +330,17 @@ export class SessionJoinService {
 
       const link = toDomainLink(linkRow);
       assertSessionJoinLinkUsable(link, now);
+
+      // Offboarding revokes these. This also covers an issuer who is only
+      // suspended, and a facilitator changed or lost since.
+      if ((await joinLinkReason(tx, { ...linkRow, session })) !== null) {
+        throw new ForbiddenException({
+          error: {
+            code: 'JOIN_LINK_UNATTENDED',
+            message: 'Nobody at the organisation is responsible for this link any more.',
+          },
+        });
+      }
 
       const identity = await this.resolveIdentity(
         link.governanceMode,
