@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
 
-import { NESTED, WORKSPACE_SECTIONS } from './workspace-content.js';
+import { auditSubjectOf, NESTED, WORKSPACE_SECTIONS } from './workspace-content.js';
 
 /** Everything an export of a workspace leaves out, and why. */
 const LEFT_OUT: Record<string, string> = {
@@ -54,5 +54,10 @@ describe('workspace export', () => {
   it('decides about every model there is, so a new one cannot be forgotten', () => {
     const decided = [...Object.keys(WORKSPACE_SECTIONS), ...NESTED, ...Object.keys(LEFT_OUT)];
     expect(decided.sort()).toEqual(Object.values(Prisma.ModelName).sort());
+  });
+
+  it('finds the history of everything but what has none of its own', () => {
+    const exported = [...Object.keys(WORKSPACE_SECTIONS), ...NESTED];
+    expect(exported.filter((model) => auditSubjectOf(model) === null)).toEqual(['Source']);
   });
 });

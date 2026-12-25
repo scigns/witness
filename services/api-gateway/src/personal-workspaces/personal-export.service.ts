@@ -18,14 +18,15 @@ import type { Writable } from 'node:stream';
 import { ZipDownload } from '../exports/zip-download.js';
 import {
   collectWorkspace,
-  exportedMetadata,
-  idsIn,
+  hideActors,
   isParticipantActor,
+  referencedBy,
   type ExportFile,
   type ExportTransaction,
   type WorkspaceContent,
 } from '../exports/workspace-content.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
+import { visibleDetail } from '../infrastructure/audit-detail.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { StoragePort } from '../storage/storage.port.js';
@@ -45,21 +46,48 @@ account-history.json     The audit trail of your account and profiles.
 workspace/               Everything in your personal workspace, one file per
                          kind of item. Missing if you never created one.
 workspace/files/         Files you uploaded there.
-workspace/history.json   The audit trail of that workspace. "hash" and
-                         "previousHash" are Witness's own integrity chain.
-workspace/people.json    Who or what the ids ending in "ById" refer to.
+workspace/history.json   The audit trail of that workspace.
+workspace/people.json    Who or what the ids ending in "ById" refer to. Empty
+                         where that is another person.
 manifest.json            Every file here with its size and SHA-256 checksum,
-                         and any upload that could not be read.
+                         any upload that could not be read, and how many items
+                         of each kind were left out as described below.
+
+What participants agreed to
+---------------------------
+This is a copy for your own records. It includes what a participant told you
+only while they agree to participate and to internal use. A recording or an
+upload, its transcript, AI summaries and knowledge drawn from it each also need
+their agreement to that use. If they withdrew or did not agree, the item is
+left out, and so is any report that lists it as a source. Knowledge that a
+community has restricted is left out too.
+
+It is not permission to quote, report or publish anything. Those need their
+own consent, which can change after this copy was made.
+
+What people wrote in their own words, such as a decision, a report or a title,
+is included as written. So is evidence not linked to a participant: Witness
+has nobody's consent to check it against.
+
+Checksums and audit hashes
+--------------------------
+The checksums in manifest.json are of the files in this archive. Use them to
+check that your copy is intact.
+
+"hash" and "previousHash" in the audit trails are of Witness's original
+records, not of what is written here. An event marked "redacted" had details
+removed, so its hash cannot be worked out again from this copy.
 
 Not included
 ------------
 Records, sessions and other content in an organisation's workspaces, including
 what you contributed. It belongs to the organisation: ask them for it.
 
-Other people's names in the audit trails, the identity of participants
-restricted to facilitators, which participant gave evidence that is not
-attributed to them, notes about participants, and the detail of their consent
-decisions.
+Other people's names in the audit trails, who a participant is if they are
+restricted to facilitators, withdrew or did not agree to internal use, the
+account of any participant not openly named, which participant gave evidence
+that is not attributed to them, notes about participants, and the detail of
+their consent decisions.
 
 The history of items you have since deleted. Witness still holds it, but
 cannot yet tell which workspace it came from. This copy is incomplete in that
@@ -71,6 +99,7 @@ const NOT_INCLUDED = [
   'institutional_content',
   'other_people_in_history',
   'restricted_participant_details',
+  'content_without_participant_consent',
   'history_of_deleted_items',
 ] as const;
 
@@ -245,20 +274,27 @@ export class PersonalExportService {
     scope: { organisationId: string; workspaceId: string },
   ): Promise<Collected['workspace']> {
     const content = await collectWorkspace(tx, scope);
-    const subjects = [...idsIn(content.sections), scope.organisationId];
+    const { subjects, actorIds } = referencedBy(content.sections);
     const events: unknown[] = [];
-    for (let at = 0; at < subjects.length; at += IDS_PER_QUERY) {
-      const subjectId = { in: subjects.slice(at, at + IDS_PER_QUERY) };
-      events.push(...(await history(tx, ownerId, { subjectId })));
+    for (const { type, ids } of [
+      ...subjects,
+      { type: 'organisation', ids: [scope.organisationId] },
+    ]) {
+      for (const some of batches(ids)) {
+        const about = { subjectType: type, subjectId: { in: some } };
+        events.push(...(await history(tx, ownerId, about, content.withheld.ids)));
+      }
     }
 
-    const actorIds = [...actorIdsIn(content.sections)];
     const people: unknown[] = [];
-    for (let at = 0; at < actorIds.length; at += IDS_PER_QUERY) {
-      const id = { in: actorIds.slice(at, at + IDS_PER_QUERY) };
-      const actors = await tx.actor.findMany({ where: { id } });
-      people.push(...actors.map((actor) => exportedActor(actor, ownerId)));
+    const hidden = new Set<string>();
+    for (const some of batches(actorIds)) {
+      for (const actor of await tx.actor.findMany({ where: { id: { in: some } } })) {
+        if (isShown(actor, ownerId)) people.push(exportedActor(actor, ownerId));
+        else hidden.add(actor.id);
+      }
     }
+    hideActors(content.sections, hidden);
     return { organisationId: scope.organisationId, content, history: events, people };
   }
 
@@ -290,6 +326,10 @@ export class PersonalExportService {
       createdAt: new Date(),
       files: [...zip.entries],
       unreadable,
+      checksumsCover: 'files_in_this_archive',
+      auditHashesCover: 'original_records',
+      permissionBasis: 'participation_and_internal_use',
+      withheld: data.workspace?.content.withheld.counts ?? {},
       notIncluded: NOT_INCLUDED,
     });
     zip.end();
@@ -315,52 +355,69 @@ export class PersonalExportService {
   }
 }
 
+/**
+ * `redacted` marks an event that differs from the one its hash was made from.
+ * Its id is then left out: with it, and the few participants it could name,
+ * the hash would confirm a guess at what was removed.
+ */
 async function history(
   tx: ExportTransaction,
   ownerId: string,
   where: Prisma.AuditEventWhereInput,
+  withheldIds: ReadonlySet<string> = new Set(),
 ): Promise<unknown[]> {
   const events = await tx.auditEvent.findMany({
     where,
     include: { actor: true },
     orderBy: { sequence: 'asc' },
   });
-  return events.map((event) => ({
-    subjectType: event.subjectType,
-    subjectId: event.subjectId,
-    action: event.action,
-    actor: exportedActor(event.actor, ownerId),
-    occurredAt: event.occurredAt,
-    metadata: exportedMetadata(event),
-    previousHash: event.previousHash,
-    hash: event.hash,
-  }));
+  return events.map((event) => {
+    const original = event.metadata as Record<string, string>;
+    const metadata = mentions(original, withheldIds) ? {} : visibleDetail(event);
+    const redacted =
+      !isShown(event.actor, ownerId) ||
+      Object.keys(metadata).length !== Object.keys(original).length;
+    return {
+      ...(redacted ? {} : { id: event.id }),
+      subjectType: event.subjectType,
+      subjectId: event.subjectId,
+      action: event.action,
+      actor: exportedActor(event.actor, ownerId),
+      occurredAt: event.occurredAt,
+      metadata,
+      redacted,
+      previousHash: event.previousHash,
+      hash: event.hash,
+    };
+  });
 }
 
-/** The owner and the machines are named. Anyone else is only "another person". */
-function exportedActor(
-  actor: { id: string; kind: string; displayName: string; subject: string | null },
-  ownerId: string,
-): unknown {
-  if (isParticipantActor(actor.subject)) return { kind: actor.kind, displayName: 'A participant' };
-  const named = actor.kind !== 'human' || actor.subject === `user:${ownerId}`;
+/** Some events list several ids in one value. */
+function mentions(metadata: Record<string, string>, ids: ReadonlySet<string>): boolean {
+  return Object.values(metadata).some((value) =>
+    value.split(/[^\w-]+/u).some((word) => ids.has(word)),
+  );
+}
+
+type Actor = { id: string; kind: string; displayName: string; subject: string | null };
+
+/** The owner and the machines are named. Nobody else is. */
+function isShown(actor: Actor, ownerId: string): boolean {
+  return actor.kind !== 'human' || actor.subject === `user:${ownerId}`;
+}
+
+function exportedActor(actor: Actor, ownerId: string): unknown {
+  if (isShown(actor, ownerId)) {
+    return { id: actor.id, kind: actor.kind, displayName: actor.displayName };
+  }
   return {
-    id: actor.id,
     kind: actor.kind,
-    displayName: named ? actor.displayName : 'Another person',
+    displayName: isParticipantActor(actor.subject) ? 'A participant' : 'Another person',
   };
 }
 
-function actorIdsIn(value: unknown, found = new Set<string>()): Set<string> {
-  if (Array.isArray(value)) for (const item of value) actorIdsIn(item, found);
-  else if (typeof value === 'object' && value !== null && !(value instanceof Date)) {
-    for (const [key, child] of Object.entries(value)) {
-      if (/(?:ById|ByActorId|reviewerActorId)$/u.test(key) && typeof child === 'string') {
-        found.add(child);
-      } else if (typeof child === 'object') actorIdsIn(child, found);
-    }
-  }
-  return found;
+function* batches(ids: readonly string[]): Generator<string[]> {
+  for (let at = 0; at < ids.length; at += IDS_PER_QUERY) yield ids.slice(at, at + IDS_PER_QUERY);
 }
 
 function kebab(model: string): string {

@@ -146,6 +146,12 @@ function PersonalDataExport({ hasPersonalWorkspace }: { hasPersonalWorkspace: bo
         . Your organisations’ content is not included, even what you contributed. Ask them for that.
         Nor, for now, is the history of items you have deleted.
       </p>
+      {hasPersonalWorkspace && (
+        <p className="text-sm text-[var(--color-ink-muted)]">
+          What participants told you is included only while they agree to its use. This copy is for
+          your own records: quoting or publishing from it needs their consent for that.
+        </p>
+      )}
       <p className="text-sm text-[var(--color-ink-muted)]">
         The file is not encrypted. Keep it somewhere only you can open.
       </p>

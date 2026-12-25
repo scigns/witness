@@ -52,9 +52,29 @@ Anything that enumerates organisations must leave personal ones out.
 ### Taking a copy out
 
 The owner can download their account, memberships, profiles and everything in the workspace, with
-provenance and audit history, as one ZIP archive. It holds no institutional content, and withholds
-what participants were promised. It is not yet complete: see the outstanding requirements. The
-archive is streamed to its owner, not stored by Witness, and not encrypted.
+provenance and audit history, as one ZIP archive. It holds no institutional content. It is not yet
+complete: see the outstanding requirements. The archive is streamed to its owner, not stored by
+Witness, and not encrypted.
+
+**Permission basis.** The copy is an archive for the owner's own use, so what a participant gave is
+in it only while they agree to participation and `internal_use`, asked of `ConsentPolicyService`
+when the copy is made. Recordings, other uploads, transcripts, AI processing and knowledge also need
+the category that governs that use. It is not external reporting or publication: those categories
+are neither needed for the copy nor implied by it, and the README says so.
+
+- Without that consent, the item is left out with whatever refers to it: transcripts, uploads, links,
+  summaries, knowledge, and reports that list it as a source. The participant is redacted. The
+  manifest counts what was left out by kind, and identifies none of it.
+- A participant's account appears only if they are named, visible to all and consenting. Evidence
+  says who gave it only if it is attributed, not restricted, and they still agree to attributed
+  quotation.
+- Text a person wrote, such as a decision, is included as written. So is evidence with no
+  participant recorded, because there is no consent to check. The README says both.
+
+**Provenance.** Audit hashes are of the original records and the manifest's checksums are of the
+files. An event that lost details is marked `redacted` and cannot be rehashed. Its id is omitted,
+because the id and the hash together would confirm a guess at the participant removed. History is
+selected by the kind and id of each exported item, never by ids found in text or JSON.
 
 ### What the isolation covers
 

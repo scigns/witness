@@ -4,11 +4,15 @@
  * Every query is bound to a single workspace, and the caller decides who may
  * ask. An export leaves Witness, so it follows the rule the participant export
  * already does: the detail a reader without special permission would see,
- * whoever is asking. Credentials and storage locations are never included.
+ * whoever is asking. What participants have agreed to is applied to all of it
+ * by `export-consent.ts`. Credentials and storage locations are never included.
  */
 
 import type { Prisma } from '@prisma/client';
-import type { AuditAction } from '@witness/domain';
+import { AUDIT_SUBJECT_TYPES, type AuditSubjectType } from '@witness/domain';
+
+import { withholdByConsent, type Withheld } from './export-consent.js';
+import { fieldsOf } from './model-fields.js';
 
 export type ExportTransaction = Prisma.TransactionClient;
 
@@ -24,7 +28,9 @@ export interface ExportFile {
   readonly filename: string;
 }
 
-type Row = { readonly id: string } & Record<string, unknown>;
+export type Row = { readonly id: string } & Record<string, unknown>;
+/** Rows by Prisma model. */
+export type Sections = Record<string, Row[]>;
 type Load = (tx: ExportTransaction, workspaceId: string) => Promise<Row[]>;
 
 /**
@@ -40,32 +46,36 @@ export const WORKSPACE_SECTIONS: Readonly<Record<string, Load>> = {
   CoDesignSession: (tx, workspaceId) => tx.coDesignSession.findMany({ where: { workspaceId } }),
   SessionConsentConfiguration: (tx, workspaceId) =>
     tx.sessionConsentConfiguration.findMany({ where: { workspaceId } }),
-  SessionParticipant: async (tx, workspaceId) =>
-    (await tx.sessionParticipant.findMany({ where: { workspaceId } })).map(withheldParticipant),
+  SessionParticipant: (tx, workspaceId) =>
+    tx.sessionParticipant.findMany({ where: { workspaceId } }),
   ParticipantConsentRecord: async (tx, workspaceId) =>
     (await tx.participantConsentRecord.findMany({ where: { workspaceId } })).map(
-      ({ categoryDecisions: _decisions, withdrawalReason: _reason, ...row }) => row,
+      ({
+        categoryDecisions: _decisions,
+        withdrawalReason: _reason,
+        acknowledgementReference: _acknowledgement,
+        language: _language,
+        ...row
+      }) => row,
     ),
-  Evidence: async (tx, workspaceId) =>
-    (
-      await tx.evidence.findMany({
-        where: { workspaceId },
-        include: {
-          transcript: true,
-          attachment: {
-            select: {
-              id: true,
-              kind: true,
-              originalFilename: true,
-              contentType: true,
-              sizeBytes: true,
-              checksumSha256: true,
-              createdAt: true,
-            },
+  Evidence: (tx, workspaceId) =>
+    tx.evidence.findMany({
+      where: { workspaceId },
+      include: {
+        transcript: true,
+        attachment: {
+          select: {
+            id: true,
+            kind: true,
+            originalFilename: true,
+            contentType: true,
+            sizeBytes: true,
+            checksumSha256: true,
+            createdAt: true,
           },
         },
-      })
-    ).map(withheldEvidence),
+      },
+    }),
   EvidenceLink: (tx, workspaceId) => tx.evidenceLink.findMany({ where: { workspaceId } }),
   ReviewAssignment: (tx, workspaceId) => tx.reviewAssignment.findMany({ where: { workspaceId } }),
   Clarification: (tx, workspaceId) => tx.clarification.findMany({ where: { workspaceId } }),
@@ -130,16 +140,18 @@ export const NESTED: readonly string[] = [
 export interface WorkspaceContent {
   readonly sections: Readonly<Record<string, readonly Row[]>>;
   readonly files: readonly ExportFile[];
+  readonly withheld: Withheld;
 }
 
 export async function collectWorkspace(
   tx: ExportTransaction,
   { workspaceId }: WorkspaceScope,
 ): Promise<WorkspaceContent> {
-  const sections: Record<string, Row[]> = {};
+  const sections: Sections = {};
   for (const [model, load] of Object.entries(WORKSPACE_SECTIONS)) {
     sections[model] = await load(tx, workspaceId);
   }
+  const withheld = await withholdByConsent(tx, sections);
 
   const files: ExportFile[] = [];
   for (const row of sections['Evidence'] ?? []) {
@@ -160,55 +172,81 @@ export async function collectWorkspace(
       filename: (row['originalFilename'] as string | null) ?? 'file',
     });
   }
-  return { sections, files };
+  return { sections, files, withheld };
 }
 
-/** Every `id` in some exported rows, nested ones included: what an audit event can be about. */
-export function idsIn(value: unknown, found = new Set<string>()): Set<string> {
-  if (Array.isArray(value)) for (const item of value) idsIn(item, found);
-  else if (typeof value === 'object' && value !== null && !(value instanceof Date)) {
-    for (const [key, child] of Object.entries(value)) {
-      if (key === 'id' && typeof child === 'string') found.add(child);
-      else if (typeof child === 'object') idsIn(child, found);
-    }
-  }
-  return found;
+export interface AuditSubjects {
+  readonly type: AuditSubjectType;
+  readonly ids: readonly string[];
 }
 
-/** Only evidence a participant agreed to have attributed says which participant it came from. */
-function withheldEvidence<
-  T extends Row & { attributionMode: string; sourceParticipantId: string | null },
->({
-  sourceParticipantId,
-  consentBasis: _basis,
-  withdrawalReason: _reason,
-  ...row
-}: T & Record<string, unknown>): Row {
-  const source = row['attributionMode'] === 'attributed' ? { sourceParticipantId } : {};
-  return { ...row, ...source } as Row;
+/** Which audit events and actors belong to some exported rows. */
+export interface Referenced {
+  readonly subjects: readonly AuditSubjects[];
+  readonly actorIds: readonly string[];
 }
 
 /**
- * An audit event's detail without what its item withholds. The history of a
- * piece of evidence names its participant however it is attributed.
+ * Read from the rows by the schema: an item's own id, and the columns that
+ * refer to an actor. An id that merely appears in text or JSON is not one.
  */
-export function exportedMetadata(event: { action: string; metadata: unknown }): unknown {
-  // The one event that says which account a participant is.
-  if (event.action === 'session_participant.linked_user_changed') return {};
-  const {
-    sourceParticipantId: _participant,
-    consentBasis: _basis,
-    ...metadata
-  } = (event.metadata ?? {}) as Record<string, unknown>;
-  if (WITHDRAWALS.has(event.action)) delete metadata['reason'];
-  return metadata;
+export function referencedBy(sections: WorkspaceContent['sections']): Referenced {
+  const subjects = new Map<AuditSubjectType, Set<string>>();
+  const actorIds = new Set<string>();
+  eachRow(sections, (model, row, actorColumns) => {
+    const type = auditSubjectOf(model);
+    if (type !== null) subjects.set(type, (subjects.get(type) ?? new Set()).add(row.id));
+    for (const column of actorColumns) {
+      const id = row[column];
+      if (typeof id === 'string') actorIds.add(id);
+    }
+  });
+  return {
+    subjects: [...subjects].map(([type, ids]) => ({ type, ids: [...ids] })),
+    actorIds: [...actorIds],
+  };
 }
 
-const WITHDRAWALS: ReadonlySet<string> = new Set<AuditAction>([
-  'evidence.withdrawn',
-  'session_participant.withdrawn',
-  'participant_consent_record.withdrawn',
-]);
+/** Clears these actors from the rows: the same id twice says the same person did both. */
+export function hideActors(sections: WorkspaceContent['sections'], ids: ReadonlySet<string>) {
+  eachRow(sections, (_model, row, actorColumns) => {
+    for (const column of actorColumns) {
+      if (ids.has(row[column] as string)) (row as Record<string, unknown>)[column] = null;
+    }
+  });
+}
+
+function eachRow(
+  sections: WorkspaceContent['sections'],
+  use: (model: string, row: Row, actorColumns: readonly string[]) => void,
+): void {
+  const visit = (model: string, row: Row): void => {
+    const relations = fieldsOf(model).filter((field) => field.kind === 'object');
+    const toActors = relations.filter((field) => field.type === 'Actor');
+    use(
+      model,
+      row,
+      toActors.flatMap((field) => field.relationFromFields ?? []),
+    );
+    for (const { name, type } of relations) {
+      for (const child of [row[name] ?? []].flat()) visit(type, child as Row);
+    }
+  };
+  for (const [model, rows] of Object.entries(sections)) {
+    for (const row of rows) visit(model, row);
+  }
+}
+
+const RENAMED: Readonly<Record<string, AuditSubjectType>> = {
+  KnowledgeCandidateAssertion: 'candidate_assertion',
+  KnowledgeEntityMergeLog: 'entity_merge_log',
+};
+
+/** What the audit trail calls a model, or `null` if it has no history of its own. */
+export function auditSubjectOf(model: string): AuditSubjectType | null {
+  const name = model.replace(/(?<=[a-z])(?=[A-Z])/gu, '_').toLowerCase();
+  return RENAMED[model] ?? AUDIT_SUBJECT_TYPES.find((type) => type === name) ?? null;
+}
 
 /**
  * Whether an actor is a participant acting for themselves. The same actor
@@ -217,22 +255,4 @@ const WITHDRAWALS: ReadonlySet<string> = new Set<AuditAction>([
  */
 export function isParticipantActor(subject: string | null): boolean {
   return /^(?:participant_capture|session_join):/u.test(subject ?? '');
-}
-
-/** Notes are the facilitators' own; the rest is what "facilitators only" withholds. */
-function withheldParticipant<
-  T extends Row & { identityVisibility: string; identityMode: string; displayName: string },
->({ facilitatorNotes: _notes, linkedUserId, ...row }: T & Record<string, unknown>): Row {
-  const linked = row['identityMode'] === 'named' ? { linkedUserId } : {};
-  if (row['identityVisibility'] !== 'facilitators_only') return { ...row, ...linked } as Row;
-  return {
-    ...row,
-    ...linked,
-    displayName: 'Restricted participant',
-    preferredName: null,
-    pronouns: null,
-    affiliation: null,
-    languagePreference: null,
-    accessibilityRequirements: null,
-  } as unknown as Row;
 }
