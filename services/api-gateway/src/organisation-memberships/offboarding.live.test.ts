@@ -779,6 +779,36 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
       expect(await db.sessionParticipant.count({ where: { sessionId: link.sessionId } })).toBe(0);
     });
 
+    it('more joins than database connections: every join and the departure complete', async () => {
+      const url = new URL(process.env['DATABASE_URL']!);
+      url.searchParams.set('connection_limit', '2');
+      const original = process.env['DATABASE_URL'];
+      process.env['DATABASE_URL'] = url.toString();
+      const narrow = new PrismaService();
+      await narrow.$connect(); // reads the address now, not when constructed
+      process.env['DATABASE_URL'] = original;
+      try {
+        const link = await share(await session(colleague), colleague);
+        const { id } = await membershipOf(leaver);
+        const service = new SessionJoinService(narrow, new SessionService(narrow));
+        const results = await Promise.allSettled([
+          ...Array.from({ length: 6 }, () =>
+            service.join(link.token, { clientRequestId: randomUUID() }, HTTP),
+          ),
+          new OrganisationMembershipsService(narrow).transition(
+            organisationId,
+            id,
+            { action: 'revoke' },
+            admin,
+          ),
+        ]);
+        expect(results.filter((result) => result.status === 'rejected')).toEqual([]);
+        expect((await membershipOf(leaver)).state).toBe('revoked');
+      } finally {
+        await narrow.$disconnect();
+      }
+    });
+
     it('many joins, acceptances and departures: no deadlock and no survivor', async () => {
       const link = await share(await session(leaver), leaver);
       const sent = await Promise.all([1, 2, 3, 4].map(() => invite(leaver)));

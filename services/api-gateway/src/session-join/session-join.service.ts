@@ -77,7 +77,7 @@ import {
 } from '../infrastructure/institutional-authority.helper.js';
 import { workspaceStanding } from '../infrastructure/workspace-standing.helper.js';
 import { sessionToken } from '../authn/browser-session.js';
-import { SessionService } from '../authn/session.service.js';
+import { SessionService, type SessionLookupResult } from '../authn/session.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { captureTokenExpiry, generateCaptureToken } from './participant-capture.service.js';
 
@@ -277,6 +277,15 @@ export class SessionJoinService {
     const found = await this.findByToken(rawToken);
     const now = new Date();
 
+    // Read before the transaction, and everything after it on the
+    // transaction's own connection. A join that held this link's locks while
+    // waiting for a second connection let a few simultaneous joins use up the
+    // pool and stall every other request, a revocation included.
+    const verified =
+      found.governanceMode !== 'anonymous' && found.governanceMode !== 'pseudonymous';
+    const token = verified ? sessionToken(httpRequest) : null;
+    const signedIn = token === null ? null : await this.sessions.resolveSession(token);
+
     return this.prisma.$transaction(async (tx) => {
       // Serialises every join against this one link — the same
       // advisory-lock-then-replay-check pattern manual-settlement.service.ts
@@ -343,9 +352,10 @@ export class SessionJoinService {
       }
 
       const identity = await this.resolveIdentity(
+        tx as PrismaService,
         link.governanceMode,
         request,
-        httpRequest,
+        signedIn,
         linkRow.workspaceId,
       );
 
@@ -452,9 +462,10 @@ export class SessionJoinService {
   }
 
   private async resolveIdentity(
+    tx: PrismaService,
     governanceMode: SessionJoinGovernanceMode,
     request: JoinSessionRequest,
-    httpRequest: Request,
+    signedIn: SessionLookupResult | null,
     workspaceId: string,
   ): Promise<{
     identityMode: 'named' | 'pseudonymous' | 'anonymous';
@@ -463,7 +474,7 @@ export class SessionJoinService {
     actor: Actor;
   }> {
     if (governanceMode === 'anonymous') {
-      const actor = await resolveActor(this.prisma, {
+      const actor = await resolveActor(tx, {
         // One shared actor on purpose: anonymous joins must not be told apart.
         subject: 'session_join:anonymous',
         displayName: 'Anonymous participant',
@@ -479,7 +490,7 @@ export class SessionJoinService {
           error: { code: 'DISPLAY_NAME_REQUIRED', message: 'A display name is required to join.' },
         });
       }
-      const actor = await resolveActor(this.prisma, {
+      const actor = await resolveActor(tx, {
         subject: `session_join:pseudonymous:${randomUUID()}`,
         displayName: request.displayName,
         kind: 'human',
@@ -496,26 +507,19 @@ export class SessionJoinService {
     // verified_guest / invited_only both require a real, verified session —
     // never the unverified X-Witness-Dev-User header, same discipline
     // AuthorizationGuard applies to invoice/platform-role actions.
-    const token = sessionToken(httpRequest);
-    if (token === null) {
+    if (signedIn?.status !== 'valid') {
       throw new UnauthorizedException({
         error: { code: 'UNAUTHENTICATED', message: 'Sign in to join this session.' },
       });
     }
-    const resolved = await this.sessions.resolveSession(token);
-    if (resolved.status !== 'valid') {
-      throw new UnauthorizedException({
-        error: { code: 'UNAUTHENTICATED', message: 'Sign in to join this session.' },
-      });
-    }
-    const user = await this.prisma.user.findUnique({ where: { id: resolved.userId } });
+    const user = await tx.user.findUnique({ where: { id: signedIn.userId } });
     if (user === null || user.accountState === 'suspended' || user.accountState === 'deactivated') {
       throw new UnauthorizedException({
         error: { code: 'ACCOUNT_NOT_USABLE', message: 'This account cannot join sessions.' },
       });
     }
 
-    const standing = await workspaceStanding(this.prisma, workspaceId, user.id);
+    const standing = await workspaceStanding(tx, workspaceId, user.id);
 
     // Checked in both verified modes: being signed in as a guest must not be a
     // way back into a workspace this person's own access was ended in.
@@ -537,7 +541,7 @@ export class SessionJoinService {
       });
     }
 
-    const actor = await resolveActor(this.prisma, {
+    const actor = await resolveActor(tx, {
       subject: `user:${user.id}`,
       displayName: user.displayName,
       kind: 'human',

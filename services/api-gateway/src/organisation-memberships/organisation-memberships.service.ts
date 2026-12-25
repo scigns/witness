@@ -45,8 +45,11 @@ type MembershipRowWithUser = {
   user: { email: string; displayName: string; bio: string | null };
 };
 
-/** Someone who ran many sessions leaves many rows to withdraw, all or nothing. */
-const OFFBOARDING_TRANSACTION = { timeout: 30_000 } as const;
+/**
+ * Someone who ran many sessions leaves many rows to withdraw, all or nothing.
+ * On a busy server ending access waits for a connection rather than failing.
+ */
+const OFFBOARDING_TRANSACTION = { maxWait: 15_000, timeout: 30_000 } as const;
 
 @Injectable()
 export class OrganisationMembershipsService {
