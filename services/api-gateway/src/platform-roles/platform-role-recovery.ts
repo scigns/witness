@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { createActor, toActorId } from '@witness/domain';
-
+import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
 
@@ -48,13 +47,10 @@ export async function recoverPlatformRole(prisma: PrismaService, input: RecoverP
       throw new Error('Recovery target already has a platform role assignment.');
 
     const now = new Date();
-    const actorRow = await tx.actor.create({
-      data: { id: randomUUID(), kind: 'system', displayName: 'Platform authority recovery' },
-    });
-    const actor = createActor({
-      id: toActorId(actorRow.id),
+    const actor = await resolveActor(tx, {
+      subject: 'system:platform-authority-recovery',
+      displayName: 'Platform authority recovery',
       kind: 'system',
-      displayName: actorRow.displayName,
     });
     const assignment = await tx.roleAssignment.create({
       data: {

@@ -96,7 +96,7 @@ describe('InvoicesService retrieval boundaries', () => {
         }),
       },
       organisation: { findUnique: vi.fn().mockResolvedValue({ id: row.organisationId }) },
-      actor: { findFirst: vi.fn().mockResolvedValue(actor) },
+      actor: { findUnique: vi.fn().mockResolvedValue(actor) },
       auditEvent: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn() },
       $queryRaw: vi.fn().mockResolvedValue([{ allocate_invoice_number: row.invoiceNumber }]),
       $executeRaw: vi.fn(),

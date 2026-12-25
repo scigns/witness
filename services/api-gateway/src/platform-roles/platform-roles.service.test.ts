@@ -67,7 +67,7 @@ function fakePrisma(
   };
   const prisma = {
     user: { findUnique: vi.fn().mockResolvedValue(user) },
-    actor: { findFirst: vi.fn(), create: vi.fn() },
+    actor: { findUnique: vi.fn(), upsert: vi.fn() },
     roleAssignment,
     $executeRaw: vi.fn(),
     $transaction: vi.fn().mockImplementation((fn: (tx: unknown) => unknown) => fn(prisma)),

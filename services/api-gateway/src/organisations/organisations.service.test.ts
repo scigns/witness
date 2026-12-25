@@ -56,6 +56,13 @@ const DEV_PRINCIPAL: Principal = {
   roles: ['admin'],
 };
 
+interface FakeActor {
+  id: string;
+  subject: string;
+  kind: string;
+  displayName: string;
+}
+
 interface FakeUser {
   id: string;
   email: string;
@@ -81,7 +88,7 @@ function fakePrisma(options: {
     createdAt: new Date(),
   }));
   const users = [...(options.users ?? [])];
-  const actors: { id: string; kind: string; displayName: string }[] = [];
+  const actors: FakeActor[] = [];
   const roleAssignments: {
     id: string;
     scopeType: string;
@@ -152,11 +159,11 @@ function fakePrisma(options: {
       },
     },
     actor: {
-      findFirst: async ({ where }: { where: { displayName: string; kind: string } }) =>
-        actors.find((a) => a.displayName === where.displayName && a.kind === where.kind) ?? null,
-      create: async ({ data }: { data: { id: string; kind: string; displayName: string } }) => {
-        actors.push(data);
-        return data;
+      findUnique: async ({ where }: { where: { subject: string } }) =>
+        actors.find((a) => a.subject === where.subject) ?? null,
+      upsert: async ({ create }: { create: FakeActor }) => {
+        actors.push(create);
+        return create;
       },
     },
     user: {

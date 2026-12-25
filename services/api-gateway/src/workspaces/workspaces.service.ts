@@ -11,20 +11,17 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { randomUUID } from 'node:crypto';
 
 import {
-  createActor,
   createAuditEvent,
   createWorkspace,
   isInGoodStanding,
   isMembershipUsable,
   isWorkspaceAccessRestricted,
   reopenWorkspace,
-  toActorId,
   toAuditEventId,
   toOrganisationId,
   toWorkspaceId,
   transitionWorkspace,
   updateWorkspaceDetails,
-  type Actor,
   type MembershipState,
   type Workspace,
   type WorkspaceOutcome,
@@ -33,6 +30,7 @@ import {
 import type { WorkspaceSummary, WorkspaceTransitionRequest } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { resolveActor } from '../infrastructure/actor.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
@@ -141,7 +139,7 @@ export class WorkspacesService {
       });
     }
 
-    const actor = await this.resolveActor(principal);
+    const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
 
     const outcome = createWorkspace({
@@ -213,7 +211,7 @@ export class WorkspacesService {
     }
 
     const current = toDomain(row);
-    const actor = await this.resolveActor(principal);
+    const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
     const outcome = updateWorkspaceDetails(current, input, actor, now);
 
@@ -241,7 +239,7 @@ export class WorkspacesService {
     }
 
     const current = toDomain(row);
-    const actor = await this.resolveActor(principal);
+    const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
 
     const targetByAction: Record<Exclude<typeof action.action, 'reopen'>, DomainWorkspaceStatus> = {
@@ -295,35 +293,6 @@ export class WorkspacesService {
       }
 
       await appendAuditEvent(tx, 'workspace', workspaceId, outcome.event, at);
-    });
-  }
-
-  /** Find or create the Actor row for a principal. */
-  private async resolveActor(principal: Principal): Promise<Actor> {
-    const existing = await this.prisma.actor.findFirst({
-      where: { displayName: principal.displayName, kind: principal.kind },
-    });
-
-    if (existing !== null) {
-      return createActor({
-        id: toActorId(existing.id),
-        kind: existing.kind as Actor['kind'],
-        displayName: existing.displayName,
-      });
-    }
-
-    const created = await this.prisma.actor.create({
-      data: {
-        id: randomUUID(),
-        kind: principal.kind,
-        displayName: principal.displayName,
-      },
-    });
-
-    return createActor({
-      id: toActorId(created.id),
-      kind: created.kind as Actor['kind'],
-      displayName: created.displayName,
     });
   }
 }

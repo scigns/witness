@@ -29,7 +29,8 @@ function fakePrisma(options: { usableAdmins?: number; user?: typeof USER | null 
       findUnique: vi.fn().mockResolvedValue(options.user === undefined ? USER : options.user),
     },
     actor: {
-      create: vi.fn().mockResolvedValue({
+      findUnique: vi.fn().mockResolvedValue(null),
+      upsert: vi.fn().mockResolvedValue({
         id: '20000000-0000-4000-8000-000000000001',
         kind: 'system',
         displayName: 'Platform authority recovery',

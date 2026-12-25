@@ -52,6 +52,7 @@ import type {
 } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { resolveActor } from '../infrastructure/actor.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import type { Principal } from '../authz/authorization.port.js';
 
@@ -200,7 +201,7 @@ export class RecordsService {
       });
     }
 
-    const actor = await this.resolveActor(principal);
+    const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
 
     const source = createSource({
@@ -262,7 +263,7 @@ export class RecordsService {
     action: ReviewAction,
     principal: Principal,
   ): Promise<RecordDetail> {
-    const actor = await this.resolveActor(principal);
+    const actor = await resolveActor(this.prisma, principal);
     const current = await this.loadDomainRecord(workspaceId, id);
     const now = new Date();
 
@@ -360,27 +361,6 @@ export class RecordsService {
         ...(row.consentGrantId !== null ? { consentGrantId: row.consentGrantId } : {}),
       }),
     };
-  }
-
-  /** Find or create the Actor row for a principal. */
-  private async resolveActor(principal: Principal): Promise<Actor> {
-    const existing = await this.prisma.actor.findFirst({
-      where: { displayName: principal.displayName, kind: principal.kind },
-    });
-
-    if (existing !== null) {
-      return this.toDomainActor(existing);
-    }
-
-    const created = await this.prisma.actor.create({
-      data: {
-        id: randomUUID(),
-        kind: principal.kind,
-        displayName: principal.displayName,
-      },
-    });
-
-    return this.toDomainActor(created);
   }
 
   /**

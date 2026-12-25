@@ -13,11 +13,11 @@
  */
 
 import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
 
-import { failSummary, failTranscription, toActorId, type Actor } from '@witness/domain';
+import { failSummary, failTranscription, type Actor } from '@witness/domain';
 
 import { PrismaService } from './prisma.service.js';
+import { resolveActor } from './actor.helper.js';
 import { appendAuditEvent } from './audit.helper.js';
 import {
   toDomain as transcriptToDomain,
@@ -52,17 +52,11 @@ export class JobRecoveryService implements OnModuleInit {
   }
 
   private async systemActor(): Promise<Actor> {
-    const displayName = 'Local job recovery';
-    const existing = await this.prisma.actor.findFirst({
-      where: { displayName, kind: 'system' },
+    return resolveActor(this.prisma, {
+      subject: 'system:job-recovery',
+      displayName: 'Local job recovery',
+      kind: 'system',
     });
-    if (existing !== null) {
-      return { id: toActorId(existing.id), kind: 'system', displayName };
-    }
-    const created = await this.prisma.actor.create({
-      data: { id: randomUUID(), kind: 'system', displayName },
-    });
-    return { id: toActorId(created.id), kind: 'system', displayName };
   }
 
   private async recoverTranscripts(): Promise<number> {

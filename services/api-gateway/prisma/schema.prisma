@@ -28,6 +28,11 @@ datasource db {
 /// rule is only enforceable if the system can tell them apart.
 model Actor {
   id          String   @id @db.Uuid
+  /// Immutable internal identity (`user:<uuid>`, `system:<job>`). Actors are
+  /// resolved by this, never by display name. NULL only on rows written before
+  /// the column existed: whom those meant cannot be proved, so they are kept
+  /// for the history that refers to them and never matched again.
+  subject     String?  @unique @db.VarChar(200)
   kind        String   @db.VarChar(16)
   displayName String   @map("display_name") @db.VarChar(200)
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)

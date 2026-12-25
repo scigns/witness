@@ -90,7 +90,12 @@ async function main(): Promise<void> {
     // deployment itself rather than a person — recorded as such instead of
     // borrowing the administrator's identity for an action they did not take.
     await tx.actor.create({
-      data: { id: actorId, kind: 'system', displayName: 'Deployment bootstrap' },
+      data: {
+        id: actorId,
+        subject: 'system:deployment-bootstrap',
+        kind: 'system',
+        displayName: 'Deployment bootstrap',
+      },
     });
 
     await tx.organisation.create({

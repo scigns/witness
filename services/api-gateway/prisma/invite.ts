@@ -85,11 +85,17 @@ async function main(): Promise<void> {
 
   const now = new Date();
   const userId = randomUUID();
-  const actorId = randomUUID();
 
   await prisma.$transaction(async (tx) => {
-    await tx.actor.create({
-      data: { id: actorId, kind: 'system', displayName: 'Operator invitation' },
+    const { id: actorId } = await tx.actor.upsert({
+      where: { subject: 'system:operator-invitation' },
+      create: {
+        id: randomUUID(),
+        subject: 'system:operator-invitation',
+        kind: 'system',
+        displayName: 'Operator invitation',
+      },
+      update: {},
     });
 
     await tx.user.create({

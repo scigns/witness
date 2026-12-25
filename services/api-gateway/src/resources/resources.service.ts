@@ -99,7 +99,7 @@ export class ResourcesService {
     await this.requireWorkspace(workspaceId);
     await this.requireResourceContext(workspaceId, request);
     const actor = await resolveActor(this.prisma, principal);
-    const userId = await this.requirePrincipalUserId(principal);
+    const userId = this.requirePrincipalUserId(principal);
     const now = new Date();
 
     const outcome = createResource({
@@ -157,7 +157,7 @@ export class ResourcesService {
     await this.requireResourceContext(workspaceId, metadata);
 
     const actor = await resolveActor(this.prisma, principal);
-    const userId = await this.requirePrincipalUserId(principal);
+    const userId = this.requirePrincipalUserId(principal);
     const now = new Date();
     const id = toResourceId(randomUUID());
 
@@ -354,24 +354,19 @@ export class ResourcesService {
     });
   }
 
-  /** A resource is uploaded by a signed-in user — the dev-header path has no such row to attach to. */
-  private async requirePrincipalUserId(principal: Principal): Promise<string> {
+  /**
+   * A resource is uploaded by a signed-in user. The development header names
+   * nobody in particular, so it is refused rather than matched to whichever
+   * user happens to have the same display name.
+   */
+  private requirePrincipalUserId(principal: Principal): string {
     if (principal.subject.startsWith('user:')) {
       return principal.subject.slice('user:'.length);
     }
 
-    const user = await this.prisma.user.findFirst({
-      where: { displayName: principal.displayName },
-      select: { id: true },
+    throw new NotFoundException({
+      error: { code: 'USER_NOT_FOUND', message: 'No user record for the current principal.' },
     });
-
-    if (user === null) {
-      throw new NotFoundException({
-        error: { code: 'USER_NOT_FOUND', message: 'No user record for the current principal.' },
-      });
-    }
-
-    return user.id;
   }
 
   private async requireResourceContext(

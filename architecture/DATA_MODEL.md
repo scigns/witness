@@ -219,6 +219,10 @@ aggregate — see ADR-0023's documented divergence note.
 ### Audit
 
 ```text
+actor                   (id, subject?, kind, display_name, created_at)
+                       -- subject: immutable internal identity (user:<uuid>, system:<job>), unique.
+                       -- Actors are resolved by it, never by display_name. NULL only on rows
+                       -- that predate it, which are kept for history and never matched.
 audit_event             (id, subject_type, subject_id, action, actor_id, occurred_at,
                          previous_hash, hash, metadata_json)
 ```
