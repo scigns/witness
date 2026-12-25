@@ -24,6 +24,7 @@ import type {
   WorkspaceSummary,
 } from '@witness/contracts';
 
+import { memberIdentity } from '@/lib/member-identity';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { useAuth } from '@/lib/auth';
@@ -404,7 +405,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
             {members.slice(0, 4).map((member) => (
               <PersonCard
                 key={member.id}
-                name={member.userDisplayName}
+                {...memberIdentity(member)}
                 bio={member.userBio}
                 href={`/workspaces/${id}/people`}
               />

@@ -31,10 +31,12 @@ import {
   type MembershipState,
   type WorkspaceMembership,
   type WorkspaceMembershipOutcome,
+  type WorkspaceProfileDetails,
 } from '@witness/domain';
 import type { MembershipAction, WorkspaceMembershipView } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { profileDetails } from '../workspace-profiles/workspace-profiles.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { lockWorkspaceMembership } from '../infrastructure/membership-lock.helper.js';
@@ -55,7 +57,12 @@ type MembershipRowWithUser = {
   expiresAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
-  user: { email: string; displayName: string; bio: string | null };
+  user: {
+    email: string;
+    displayName: string;
+    bio: string | null;
+    workspaceProfiles?: WorkspaceProfileDetails[];
+  };
 };
 
 @Injectable()
@@ -68,7 +75,7 @@ export class WorkspaceMembershipsService {
     const rows = await this.prisma.workspaceMembership.findMany({
       where: { workspaceId },
       orderBy: { createdAt: 'desc' },
-      include: { user: { select: memberUserSelect(organisationId) } },
+      include: { user: { select: memberUserSelect(organisationId, workspaceId) } },
       take: 200,
     });
 
@@ -187,7 +194,7 @@ export class WorkspaceMembershipsService {
 
       const row = await tx.workspaceMembership.findUnique({
         where: { id: membershipId },
-        include: { user: { select: memberUserSelect(organisationId) } },
+        include: { user: { select: memberUserSelect(organisationId, workspaceId) } },
       });
 
       if (row === null || row.workspaceId !== workspaceId) {
@@ -327,13 +334,14 @@ function narrowsAccess(before: WorkspaceMembership, after: WorkspaceMembership):
   return before.expiresAt === null || after.expiresAt.getTime() < before.expiresAt.getTime();
 }
 
-/** The member, with their standing in the workspace's own organisation only. */
-function memberUserSelect(organisationId: string) {
+/** The member, with their standing and profile in this workspace only. */
+function memberUserSelect(organisationId: string, workspaceId: string) {
   return {
     email: true,
     displayName: true,
     bio: true,
     organisationMemberships: { where: { organisationId }, select: { state: true } },
+    workspaceProfiles: { where: { workspaceId } },
   } as const;
 }
 
@@ -347,6 +355,7 @@ function toView(
   membership: MembershipRowWithUser,
   organisationState: MembershipState | null,
 ): WorkspaceMembershipView {
+  const profile = membership.user.workspaceProfiles?.[0];
   const state = membership.state as MembershipState;
   const expiresAt = membership.expiresAt ?? null;
 
@@ -357,6 +366,7 @@ function toView(
     userEmail: membership.user.email,
     userDisplayName: membership.user.displayName,
     userBio: membership.user.bio,
+    profile: profile === undefined ? null : profileDetails(profile),
     state,
     expiresAt: expiresAt?.toISOString() ?? null,
     expired: isInGoodStanding(state) && !isMembershipUsable({ state, expiresAt }, new Date()),

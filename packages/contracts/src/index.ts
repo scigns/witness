@@ -168,6 +168,38 @@ export const updateOwnProfileRequestSchema = z.object({
 });
 export type UpdateOwnProfileRequest = z.infer<typeof updateOwnProfileRequestSchema>;
 
+const profileField = (max: number) => z.string().trim().max(max).nullable().optional();
+
+/** How the caller is represented in one workspace. Omitted fields are unchanged; `null` clears. */
+export const updateWorkspaceProfileRequestSchema = z
+  .object({
+    displayName: profileField(200),
+    title: profileField(200),
+    department: profileField(200),
+    affiliation: profileField(300),
+    responsibility: profileField(1000),
+    qualifications: profileField(1000),
+    contact: profileField(320),
+  })
+  .strict();
+export type UpdateWorkspaceProfileRequest = z.infer<typeof updateWorkspaceProfileRequestSchema>;
+
+export interface WorkspaceProfileDetailsView {
+  displayName: string | null;
+  title: string | null;
+  department: string | null;
+  affiliation: string | null;
+  responsibility: string | null;
+  qualifications: string | null;
+  contact: string | null;
+}
+
+export interface WorkspaceProfileView extends WorkspaceProfileDetailsView {
+  workspaceId: string;
+  /** The account's own name, always shown beside a contextual one. */
+  accountDisplayName: string;
+}
+
 export const createUserRequestSchema = z.object({
   email: z
     .string()
@@ -1982,6 +2014,8 @@ export interface WorkspaceMembershipView {
   userEmail: string;
   userDisplayName: string;
   userBio: string | null;
+  /** How this person describes themselves in this workspace, or `null`. */
+  profile: WorkspaceProfileDetailsView | null;
   state: MembershipState;
   /** When access ends, or `null` if open-ended. */
   expiresAt: string | null;

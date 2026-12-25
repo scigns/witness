@@ -16,6 +16,7 @@ import type {
   WorkspaceSummary,
 } from '@witness/contracts';
 
+import { memberIdentity } from '@/lib/member-identity';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { Card, EmptyState, ErrorNotice, PersonCard, RoleBadge } from '@/components/ui';
@@ -108,6 +109,7 @@ export default function PeoplePage({ params }: { params: Promise<{ id: string }>
     const needle = query.trim().toLowerCase();
     return (
       member.userDisplayName.toLowerCase().includes(needle) ||
+      (member.profile?.displayName ?? '').toLowerCase().includes(needle) ||
       (member.userBio ?? '').toLowerCase().includes(needle)
     );
   });
@@ -195,7 +197,7 @@ export default function PeoplePage({ params }: { params: Promise<{ id: string }>
                 {facilitators.map((member) => (
                   <PersonCard
                     key={member.id}
-                    name={member.userDisplayName}
+                    {...memberIdentity(member)}
                     bio={member.userBio}
                     badge={<RoleBadge role={roleAssignments[member.id]?.role ?? null} />}
                   />
@@ -217,7 +219,7 @@ export default function PeoplePage({ params }: { params: Promise<{ id: string }>
               {others.map((member) => (
                 <PersonCard
                   key={member.id}
-                  name={member.userDisplayName}
+                  {...memberIdentity(member)}
                   bio={member.userBio}
                   badge={<RoleBadge role={roleAssignments[member.id]?.role ?? null} />}
                 />

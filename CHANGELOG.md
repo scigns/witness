@@ -34,6 +34,10 @@ own subsection, regardless of size — those changes carry obligations for opera
 - A suspended, revoked or expired workspace membership now closes that workspace even to someone
   with an organisation role. Only an organisation administrator can restrict another one (ADR-0035).
 - Concurrent membership changes can no longer undo a revocation.
+- **People can describe themselves differently in each workspace.** A profile holds a name to use
+  there, title, department, affiliation, responsibility, qualifications and contact details. Only its
+  owner can write it, other workspaces do not see it, it grants no authority, and the account name is
+  always shown beside a chosen one. The audit trail records which fields changed, not their contents.
 - **Leaving an organisation ends the workspace access that came from it.** External collaborators and
   memberships of other organisations are unaffected. Someone who left can return through a new
   external invitation, with only the role it names. That cannot lift a suspension or a passed end
