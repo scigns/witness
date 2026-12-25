@@ -34,11 +34,15 @@ const SEVERITY: Record<LogLevel, string> = {
 
 /**
  * PostgreSQL quotes the offending row or key when a constraint refuses it, and
- * that row may be someone's words. The constraint's name, which comes before
- * it, is what an operator needs.
+ * Prisma quotes the whole call when it rejects one. Either may be someone's
+ * words. What an operator needs, the constraint or the argument at fault, is
+ * outside the quoted part. Prisma escapes line breaks within values, so only
+ * the end of the call can put a brace at the start of a line.
  */
 function withoutRowValues(text: string): string {
-  return text.replace(/(Failing row contains|Key \().*/gu, '$1 [withheld]');
+  return text
+    .replace(/(Failing row contains|Key \().*/gu, '$1 [withheld]')
+    .replace(/(Invalid `[^`]*` invocation[^{]*)\{[\s\S]*?\n\}/gu, '$1{ [withheld] }');
 }
 
 export class StructuredLogger implements LoggerService {

@@ -15,7 +15,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   CurrentUserView,
@@ -29,6 +29,7 @@ import type {
 import { AuthenticationService } from '../authn/authentication.service.js';
 import { SessionService } from '../authn/session.service.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { StructuredLogger } from '../observability/structured-logger.js';
 
 async function connect(): Promise<PrismaService | null> {
   if ((process.env['DATABASE_URL'] ?? '') === '') {
@@ -535,6 +536,31 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     expect(await status(owner, 'GET', `/workspaces/${workspaceA1}/records/${recordId}`)).toBe(403);
     expect(await visibleWorkspaces(owner)).toEqual({ me: [personal], list: [personal] });
   }, 60_000);
+
+  it('a call the database client rejects reaches the log without its values', async () => {
+    const lines: string[] = [];
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((line) => {
+      lines.push(String(line));
+      return true;
+    });
+    const words = 'what she\n}\nsaid';
+    const error = await db.record
+      .create({ data: { title: words, body: { nested: words }, capturedAt: 'soon' } } as never)
+      .then(
+        () => new Error('not refused'),
+        (caught: unknown) => caught as Error,
+      );
+    expect(error.message).toContain('what she');
+
+    const about = { service: 'test', version: '0', buildId: 'b', profile: 'pilot' };
+    new StructuredLogger(['error'], about).error(error.message, error.stack, 'Records');
+    stderr.mockRestore();
+    const text = lines.join('');
+    // Still says which call, and what was wrong with it.
+    expect(text).toContain('Invalid `prisma.record.create()` invocation');
+    expect(text).toContain('Argument `');
+    expect(text).not.toMatch(/what she|said|soon/u);
+  });
 
   it('a record is 404 through any workspace but its own, even one the caller may use', async () => {
     const created = await call(both, 'POST', `/workspaces/${workspaceA1}/records`, RECORD);

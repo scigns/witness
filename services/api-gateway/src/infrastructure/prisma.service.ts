@@ -15,8 +15,8 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
   constructor() {
     super({
-      // Prisma's default error text quotes the rejected call, values included,
-      // and unhandled errors are logged.
+      // The one format whose quoted values `StructuredLogger` can recognise and
+      // withhold. The others weave them into an excerpt of the source code.
       errorFormat: 'minimal',
       // Query logging is off by default. Queries carry parameter values, and
       // parameter values here are the words people said in a meeting. Logging
