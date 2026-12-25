@@ -154,10 +154,11 @@ export async function countErased(
       `OPTIONAL MATCH (a:Assertion) WHERE a.id IN $ids
        WITH count(a) AS nodes
        OPTIONAL MATCH ()-[r]->() WHERE r.assertionId IN $ids
-       RETURN nodes + count(r) AS left`,
+       WITH nodes, count(r) AS edges
+       RETURN nodes + edges AS remaining`,
       { ids: assertionIds },
     );
-    return Number(records[0]?.get('left') ?? 0);
+    return Number(records[0]?.get('remaining') ?? 0);
   });
 }
 
