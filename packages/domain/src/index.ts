@@ -25,6 +25,7 @@ export * from './user.js';
 export * from './organisation-membership.js';
 export * from './workspace-membership.js';
 export * from './workspace-profile.js';
+export * from './retention.js';
 export * from './role.js';
 export * from './role-assignment.js';
 export * from './workspace-invitation.js';

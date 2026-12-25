@@ -49,6 +49,7 @@ import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
 import { AccessEndControl } from '@/components/access-end-control';
 import { DataDownload, InstitutionalCopyLimits } from '@/components/data-download';
+import { RetentionControl } from '@/components/retention-control';
 import { ProgramNav } from '@/components/program-nav';
 import {
   AffiliationTag,
@@ -1019,6 +1020,8 @@ export default function ManageWorkspacePage({ params }: { params: Promise<{ id: 
           </div>
         )}
       </section>
+
+      {role === 'admin' && <RetentionControl workspaceId={id} user={user} />}
 
       {role === 'admin' && (
         <DataDownload

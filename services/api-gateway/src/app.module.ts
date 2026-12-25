@@ -114,6 +114,8 @@ import { ExportsService } from './exports/exports.service.js';
 import { InstitutionalExportService } from './exports/institutional-export.service.js';
 import { PersonalExportService } from './personal-workspaces/personal-export.service.js';
 import { PersonalWorkspacesService } from './personal-workspaces/personal-workspaces.service.js';
+import { RetentionController } from './retention/retention.controller.js';
+import { RetentionService } from './retention/retention.service.js';
 import { WorkspaceProfilesController } from './workspace-profiles/workspace-profiles.controller.js';
 import { WorkspaceProfilesService } from './workspace-profiles/workspace-profiles.service.js';
 import { WorkspaceRoleAssignmentsController } from './workspace-role-assignments/workspace-role-assignments.controller.js';
@@ -160,6 +162,7 @@ import { MailerService } from './infrastructure/mailer.js';
     OrganisationMembershipsController,
     WorkspaceMembershipsController,
     WorkspaceProfilesController,
+    RetentionController,
     RolesController,
     OrganisationRoleAssignmentsController,
     WorkspaceRoleAssignmentsController,
@@ -235,6 +238,7 @@ import { MailerService } from './infrastructure/mailer.js';
     OrganisationMembershipsService,
     WorkspaceMembershipsService,
     WorkspaceProfilesService,
+    RetentionService,
     PersonalWorkspacesService,
     ExportsService,
     InstitutionalExportService,
