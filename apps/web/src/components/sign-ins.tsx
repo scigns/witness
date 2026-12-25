@@ -22,12 +22,14 @@ const PROBLEMS: Record<string, string> = {
 
 const day = (at: string) => new Date(at).toLocaleDateString(undefined, { dateStyle: 'medium' });
 
-export function SignIns() {
+/** `onPersonal` is told once there is a personal sign-in, since it opens more than this. */
+export function SignIns({ onPersonal }: { onPersonal?: () => void }) {
   const [view, setView] = useState<SignInsView | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [personal, setPersonal] = useState<'new' | 'current' | null>(null);
+  const [mineAlone, setMineAlone] = useState(false);
   const [added, setAdded] = useState(false);
 
   useEffect(() => {
@@ -76,6 +78,7 @@ export function SignIns() {
       setRemoving(null);
     });
 
+  const hasPersonal = view !== null && (view.readOnly || view.signIns.some((s) => s.personal));
   const mayChange = view !== null && view.confirmed && !view.readOnly;
 
   return (
@@ -85,10 +88,21 @@ export function SignIns() {
       </h2>
       <Card className="space-y-4 text-sm">
         <p className="text-[var(--color-ink-muted)]">
-          Have a personal sign-in that will stay yours whoever you work for. If you lose the other,
-          or leave the job it came with, you can still open your account, and only your personal
-          sign-in can change these settings.
+          Have a personal sign-in: one that you alone control, whoever you work for. Only it opens
+          your personal workspace, downloads or deletes what is yours, and changes these settings.
+          If you leave a job, you can still open your account.
         </p>
+        {view !== null && !hasPersonal && (
+          <div role="note" className="rounded border border-[var(--color-line)] p-3">
+            <p className="font-medium">You have no personal sign-in yet</p>
+            <p>
+              Whoever runs the mailbox you sign in with, such as an employer, can reset its password
+              and open your account as you. Until you set up a personal sign-in, anything in your
+              personal workspace is kept but stays closed. Do it while you still control the one you
+              have: Witness cannot tell who is using it.
+            </p>
+          </div>
+        )}
         {added && <p role="status">Your new sign-in was added.</p>}
         {error !== null && <ErrorNotice message={error} />}
         {view !== null && (
@@ -176,6 +190,31 @@ export function SignIns() {
               <p>To change any of this, sign in with your personal sign-in.</p>
             ) : view.confirmed ? (
               <div className="space-y-3">
+                {view.mayConfirmPersonal && (
+                  <div className="space-y-2">
+                    <label className="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={mineAlone}
+                        onChange={(event) => setMineAlone(event.target.checked)}
+                      />
+                      I alone control the sign-in I am using. No employer can read its mailbox or
+                      reset its password.
+                    </label>
+                    <Button
+                      disabled={busy || !mineAlone}
+                      onClick={() =>
+                        void attempt(async () => {
+                          setView(await authApi.confirmPersonalSignIn());
+                          onPersonal?.();
+                        })
+                      }
+                    >
+                      Make it my personal sign-in
+                    </Button>
+                  </div>
+                )}
                 {view.signIns.length > 1 && (
                   <p className="text-[var(--color-ink-muted)]">
                     To remove the one you are using, sign in with another personal one first.
@@ -183,7 +222,7 @@ export function SignIns() {
                 )}
                 <fieldset className="space-y-1">
                   <legend className="font-medium">
-                    Which one will stay yours, whoever you work for?
+                    If you add another, which one do you alone control, whoever you work for?
                   </legend>
                   {(
                     [

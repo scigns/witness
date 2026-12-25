@@ -14,9 +14,11 @@ import type { AuthorizationPort, Principal } from './authorization.port.js';
 import { PolicyEnforcementService } from './policy-enforcement.service.js';
 import type { PolicyEngineService } from './policy-engine.service.js';
 import type { RoleResolutionService } from './role-resolution.service.js';
+import { REACHES_ALL, SESSION_ID } from '../../test/one-sign-in.js';
 
 const SESSION_PRINCIPAL: Principal = {
   subject: 'user:user-1',
+  sessionId: SESSION_ID,
   displayName: 'Real Session User',
   kind: 'human',
   roles: [],
@@ -37,6 +39,8 @@ function service(options: {
   legacyDecide?: AuthorizationPort['decide'];
 }) {
   const roleResolution = {
+    reachOf: async (_userId: string, sessionId: string) =>
+      sessionId === SESSION_ID ? REACHES_ALL : null,
     globalGrantTiers: options.globalGrantTiers ?? vi.fn().mockResolvedValue([]),
     platformGrantTiers: options.platformGrantTiers ?? vi.fn().mockResolvedValue([]),
     scopedGrantTiers: options.scopedGrantTiers ?? vi.fn().mockResolvedValue([]),
@@ -108,7 +112,7 @@ describe('PolicyEnforcementService.decide', () => {
 
     await svc.decide(SESSION_PRINCIPAL, 'record:read', { type: 'global' });
 
-    expect(globalGrantTiers).toHaveBeenCalledWith('user-1');
+    expect(globalGrantTiers).toHaveBeenCalledWith('user-1', REACHES_ALL);
     expect(scopedGrantTiers).not.toHaveBeenCalled();
   });
 
@@ -127,7 +131,7 @@ describe('PolicyEnforcementService.decide', () => {
     });
 
     expect(decision.allowed).toBe(false);
-    expect(platformGrantTiers).toHaveBeenCalledWith('user-1');
+    expect(platformGrantTiers).toHaveBeenCalledWith('user-1', REACHES_ALL);
     expect(scopedGrantTiers).not.toHaveBeenCalled();
   });
 
@@ -161,7 +165,7 @@ describe('PolicyEnforcementService.decide', () => {
     const decision = await svc.decide(SESSION_PRINCIPAL, 'platform_role:write', { type: 'global' });
 
     expect(decision.allowed).toBe(false);
-    expect(platformGrantTiers).toHaveBeenCalledWith('user-1');
+    expect(platformGrantTiers).toHaveBeenCalledWith('user-1', REACHES_ALL);
     expect(globalGrantTiers).not.toHaveBeenCalled();
   });
 

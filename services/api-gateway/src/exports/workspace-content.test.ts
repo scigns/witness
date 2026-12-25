@@ -21,6 +21,7 @@ const LEFT_OUT: Record<string, string> = {
   ErasureFile: 'internal delivery state',
   // Who may enter, not what is inside.
   User: 'an account',
+  AccountAddress: 'an account',
   IdentityLink: 'an account',
   RemovedAddress: 'hashes of addresses, kept only so that nothing is sent to them',
   Organisation: 'its container',

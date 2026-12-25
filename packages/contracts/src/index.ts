@@ -191,11 +191,18 @@ export interface SignInsView {
   confirmed: boolean;
   /** Whether one of the others is personal, so that only it can change these. */
   readOnly: boolean;
+  /** Whether the one in use may be called personal as it is, or another is needed. */
+  mayConfirmPersonal: boolean;
 }
 
 /** Which of the two will still be theirs, whoever employs them. */
 export const addSignInRequestSchema = z.object({ personal: z.enum(['new', 'current']) }).strict();
 export type AddSignInRequest = z.infer<typeof addSignInRequestSchema>;
+
+/** They alone control it: no employer can read its mailbox or reset its password. */
+export const confirmPersonalSignInRequestSchema = z
+  .object({ controlledByMeAlone: z.literal(true) })
+  .strict();
 
 /** Where Witness writes to: the address of one of the account's own sign-ins. */
 export const setNotificationAddressRequestSchema = z
@@ -2272,9 +2279,14 @@ export interface CurrentUserView {
   operatorAccess?: boolean;
   id: string;
   displayName: string;
-  /** Where Witness writes to them. */
+  /**
+   * Whether the sign-in in use may open what is private to the account. If it
+   * may not, either another one may, or the owner has yet to set one up.
+   */
+  personalAccess: 'open' | 'use_personal_sign_in' | 'set_up_personal_sign_in';
+  /** Where Witness writes to them. For a work sign-in beside a personal one, its own address. */
   email: string;
-  /** Every address they have proved is theirs. An invitation to any of them is for them. */
+  /** Every address this sign-in may answer for. An invitation to any of them is for them. */
   addresses: string[];
   bio: string | null;
   accountState: AccountState;

@@ -10,12 +10,14 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Principal } from '../authz/authorization.port.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
+import { notificationAddress } from '../infrastructure/addresses.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import type { MailerService } from '../infrastructure/mailer.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { OrganisationInvitationsService } from '../organisation-invitations/organisation-invitations.service.js';
 import { PersonalWorkspacesService } from '../personal-workspaces/personal-workspaces.service.js';
 import { WorkspaceInvitationsService } from '../workspace-invitations/workspace-invitations.service.js';
+import { liveSession } from '../../test/live-session.js';
 import { AuthenticationService } from './authentication.service.js';
 import { DevelopmentIdentityProviderAdapter } from './development-identity-provider.adapter.js';
 import type { VerifiedIdentity } from './identity-provider.port.js';
@@ -142,16 +144,25 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     return token;
   }
 
-  const adding = (linkingUserId: string, linkingPersonal = true) =>
-    authentication.startLogin('login', undefined, { linkingUserId, linkingPersonal });
+  const sessionOf = async (token: string) => {
+    const session = await sessions.resolveSession(token);
+    if (session.status !== 'valid') throw new Error(session.status);
+    return { userId: session.userId, sessionId: session.sessionId };
+  };
+  const adding = async (token: string, linkingPersonal = true) =>
+    authentication.startLogin('login', undefined, {
+      linkingSessionId: (await sessionOf(token)).sessionId,
+      linkingPersonal,
+    });
 
+  /** Begun with one session, and finished in a browser that holds `token`. */
   async function add(
-    userId: string,
-    token: string | null,
+    begunWith: string,
     email: string,
     personal = true,
+    token: string | null = begunWith,
   ): Promise<string> {
-    const { redirectUrl } = await adding(userId, personal);
+    const { redirectUrl } = await adding(begunWith, personal);
     const result = await goAndProve(redirectUrl, email, token);
     expect(result.token).toBeNull();
     return result.returnPath.replace('/profile?signIn=', '');
@@ -162,7 +173,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     const work = await invited();
     const home = address();
     const atWork = await signIn(work.email);
-    expect(await add(work.id, atWork, home)).toBe('added');
+    expect(await add(atWork, home)).toBe('added');
     return { id: work.id, work: work.email, home, atWork };
   }
 
@@ -216,7 +227,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     const { id, home } = await withTwo();
     const atHome = await signIn(home);
     const other = address();
-    expect(await add(id, atHome, other)).toBe('added');
+    expect(await add(atHome, other)).toBe('added');
     const atOther = await signIn(other);
     const [homeLink, otherLink] = [await linkOf(id, home), await linkOf(id, other)];
     const results = await Promise.allSettled([
@@ -245,11 +256,11 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     const { id, email } = await invited();
     const token = await signIn(email);
     claims = { authenticatedAt: new Date(Date.now() - 2 * 60_000) };
-    expect(await add(id, token, address())).toBe('not_confirmed');
+    expect(await add(token, address())).toBe('not_confirmed');
     claims = { authenticatedAt: null };
-    expect(await add(id, token, address())).toBe('not_confirmed');
+    expect(await add(token, address())).toBe('not_confirmed');
     claims = { emailVerified: false };
-    expect(await add(id, token, address())).toBe('unverified');
+    expect(await add(token, address())).toBe('unverified');
     expect(await db.identityLink.count({ where: { userId: id } })).toBe(1);
   });
 
@@ -260,21 +271,73 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     const atVictim = await signIn(victim.email);
 
     // A link the attacker began, opened by the victim or by somebody signed out.
-    expect(await add(attacker.id, atVictim, address())).toBe('signed_out');
-    expect(await add(attacker.id, null, address())).toBe('signed_out');
+    expect(await add(atAttacker, address(), true, atVictim)).toBe('signed_out');
+    expect(await add(atAttacker, address(), true, null)).toBe('signed_out');
+    // Nor by another session of the same account, whoever has that one.
+    expect(await add(atAttacker, address(), true, await signIn(attacker.email))).toBe('signed_out');
 
-    // A session that ended while they were away.
-    const { redirectUrl } = await adding(attacker.id);
+    // A session that ended while they were away takes what it began with it.
+    const { redirectUrl } = await adding(atAttacker);
     await sessions.revoke(atAttacker);
-    const back = await goAndProve(redirectUrl, address(), atAttacker);
-    expect(back.returnPath).toBe('/profile?signIn=signed_out');
+    await expect(goAndProve(redirectUrl, address(), atAttacker)).rejects.toMatchObject({
+      reason: 'invalid_callback',
+    });
 
     // An account suspended in the meantime.
     await db.user.update({ where: { id: victim.id }, data: { accountState: 'suspended' } });
-    expect(await add(victim.id, atVictim, address())).toBe('signed_out');
+    expect(await add(atVictim, address())).toBe('signed_out');
 
     expect(await db.identityLink.count({ where: { userId: attacker.id } })).toBe(1);
     expect(await db.identityLink.count({ where: { userId: victim.id } })).toBe(1);
+  });
+
+  it('asks everything again at the end, not only when it began', async () => {
+    const work = await invited();
+    const atWork = await signIn(work.email);
+    const alsoAtWork = await signIn(work.email);
+    const began = await adding(alsoAtWork);
+    const { sessionId } = await sessionOf(alsoAtWork);
+    const finish = async (email = address()) => {
+      const { redirectUrl } = await adding(alsoAtWork);
+      return (await goAndProve(redirectUrl, email, alsoAtWork)).returnPath;
+    };
+
+    // Too long at the provider.
+    const at = (authenticatedAt: Date) =>
+      db.authSession.update({ where: { id: sessionId }, data: { authenticatedAt } });
+    await at(new Date(Date.now() - 11 * 60_000));
+    expect(await finish()).toBe('/profile?signIn=not_confirmed');
+    await at(new Date());
+
+    // A personal one was added from elsewhere while this was under way.
+    expect(await add(atWork, address())).toBe('added');
+    expect((await goAndProve(began.redirectUrl, address(), alsoAtWork)).returnPath).toBe(
+      '/profile?signIn=read_only',
+    );
+    expect(await db.identityLink.count({ where: { userId: work.id } })).toBe(2);
+  });
+
+  it('lets only one of two people at the work address set up the personal one', async () => {
+    const work = await invited();
+    const [owner, employer] = [await signIn(work.email), await signIn(work.email)];
+    const results = await Promise.all([add(owner, address()), add(employer, address())]);
+    expect(results.sort()).toEqual(['added', 'read_only']);
+    expect(await db.identityLink.count({ where: { userId: work.id, personal: true } })).toBe(1);
+  });
+
+  it('is not added by a session signed out at the same moment', async () => {
+    for (let round = 0; round < 6; round += 1) {
+      const { id, email } = await invited();
+      const token = await signIn(email);
+      const { redirectUrl } = await adding(token);
+      const [result] = await Promise.allSettled([
+        goAndProve(redirectUrl, address(), token),
+        sessions.revoke(token),
+      ]);
+      const added = result.status === 'fulfilled' && result.value.returnPath.endsWith('=added');
+      expect(await db.identityLink.count({ where: { userId: id } })).toBe(added ? 2 : 1);
+      expect(await sessions.resolveUserId(token)).toBeNull();
+    }
   });
 
   it('never moves a sign-in between accounts, or takes one that is waiting for somebody', async () => {
@@ -284,15 +347,12 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     const atOther = await signIn(other.email);
     const waiting = await invited();
 
-    expect(await add(id, atHome, home)).toBe('already_yours');
-    expect(await add(other.id, atOther, home)).toBe('taken');
-    expect(await add(id, atHome, waiting.email)).toBe('taken');
+    expect(await add(atHome, home)).toBe('already_yours');
+    expect(await add(atOther, home)).toBe('taken');
+    expect(await add(atHome, waiting.email)).toBe('taken');
 
     const wanted = address();
-    const results = await Promise.all([
-      add(id, atHome, wanted),
-      add(other.id, atOther, wanted, false),
-    ]);
+    const results = await Promise.all([add(atHome, wanted), add(atOther, wanted, false)]);
     expect(results.sort()).toEqual(['added', 'taken']);
 
     // Another account's sign-in is not found, rather than refused.
@@ -315,7 +375,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       await expect(attempt()).rejects.toMatchObject(refused);
     }
     // Nor by going to the provider without asking first.
-    expect(await add(id, intruder, address())).toBe('read_only');
+    expect(await add(intruder, address())).toBe('read_only');
 
     await signIns.remove(id, await signIn(home), await linkOf(id, work));
     expect(await sessions.resolveUserId(intruder)).toBeNull();
@@ -329,7 +389,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     const { id, email } = await invited();
     const atHome = await signIn(email);
     const work = address();
-    expect(await add(id, atHome, work, false)).toBe('added');
+    expect(await add(atHome, work, false)).toBe('added');
     const { signIns: both } = await signIns.list(id, atHome);
     expect(both.map((s) => [s.email, s.personal])).toEqual([
       [email, true],
@@ -372,18 +432,22 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       for (const email of [work, home]) {
         await expect(signIn(email)).rejects.toMatchObject({ reason });
       }
-      expect(await add(id, atHome, address())).toBe('signed_out');
+      expect(await add(atHome, address())).toBe('signed_out');
       await expect(signIns.remove(id, atHome, await linkOf(id, work))).rejects.toMatchObject({
         status: 403,
       });
-      expect((await authentication.getCurrentUser(id)).status).toBe(accountState);
+      expect(
+        (await authentication.getCurrentUser(id, (await sessionOf(atHome)).sessionId)).status,
+      ).toBe(accountState);
     }
   });
 
   it('is one account whichever is used, and losing them all hands it to nobody', async () => {
     const { id, work, home } = await withTwo();
+    const atHome = await signIn(home);
+    const { sessionId } = await sessionOf(atHome);
     const person = async () => {
-      const result = await authentication.getCurrentUser(id);
+      const result = await authentication.getCurrentUser(id, sessionId);
       if (result.status !== 'ok') throw new Error(result.status);
       return result.view;
     };
@@ -398,7 +462,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     const [before, actorBefore] = [await container(), await actorId()];
     expect((await person()).addresses.sort()).toEqual([work, home].sort());
 
-    await signIns.remove(id, await signIn(home), await linkOf(id, work));
+    await signIns.remove(id, atHome, await linkOf(id, work));
     expect(await container()).toEqual(before);
     expect(await actorId()).toBe(actorBefore);
     expect((await person()).workspaces.map((w) => w.personal)).toEqual([true]);
@@ -443,7 +507,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       expect(await db.removedAddress.count(kept)).toBe(1);
 
       // Proving it again brings it back.
-      expect(await add(id, atHome, work, false)).toBe('added');
+      expect(await add(atHome, work, false)).toBe('added');
       expect(await db.removedAddress.count(kept)).toBe(0);
     });
 
@@ -457,9 +521,13 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       const { id, email } = await invited();
       await signIn(email);
       const now = address();
+      // Saying nothing about an address is not saying it is no longer theirs.
+      claims = { email: null, emailVerified: false };
+      await signIn(email);
+      expect(await notificationAddress(db, id)).toBe(email);
       claims = { email: now, emailVerified: false };
       await signIn(email);
-      expect((await db.user.findUniqueOrThrow({ where: { id } })).email).toBe(email);
+      expect(await notificationAddress(db, id)).toBeNull();
       claims = { email: now };
       await signIn(email);
       expect(await db.user.findUniqueOrThrow({ where: { id } })).toMatchObject({
@@ -504,7 +572,9 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
           status: 'pending',
         },
       });
+      const { sessionId } = await liveSession(db, administrator.id);
       const principal: Principal = {
+        sessionId,
         subject: `user:${administrator.id}`,
         displayName: 'Administrator',
         kind: 'human',
@@ -526,12 +596,14 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
         await noticesTo(work, home);
         sent.length = 0;
 
-        await toOrganisation.resend(organisationId, id, principal);
-        expect(sent.map((mail) => mail.to)).toEqual([home]);
-        // Whoever sent it is not told where it went.
-        const listed = await toOrganisation.listPending(organisationId);
-        expect(listed).toMatchObject([{ userId: id, email: null }]);
-        expect(JSON.stringify(listed)).not.toContain(home);
+        // Both invitations were for whoever had the address, and ended with it.
+        await expect(toOrganisation.resend(organisationId, id, principal)).rejects.toMatchObject({
+          response: { error: { code: 'INVITATION_NOT_PENDING' } },
+        });
+        expect(await toOrganisation.listPending(organisationId)).toEqual([]);
+        expect(
+          await db.workspaceInvitation.findUniqueOrThrow({ where: { id: waiting.id } }),
+        ).toMatchObject({ status: 'revoked' });
 
         const person = (email: string) => ({ email, displayName: 'Ana', role: 'reader' as const });
         for (const [attempt, code] of [
@@ -543,7 +615,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
         ] as const) {
           await expect(attempt()).rejects.toMatchObject({ response: { error: { code } } });
         }
-        expect(sent).toHaveLength(1);
+        expect(sent).toEqual([]);
       } finally {
         await db.workspaceInvitation.deleteMany({ where: { organisationId } });
         await db.invitationNotification.deleteMany({ where: { organisationId } });

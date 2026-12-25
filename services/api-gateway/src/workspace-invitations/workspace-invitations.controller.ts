@@ -37,7 +37,6 @@ import {
   Requires,
   type RequestWithPrincipal,
 } from '../authz/authorization.guard.js';
-import { verifiedAddresses } from '../infrastructure/addresses.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { SessionService } from '../authn/session.service.js';
 import { sessionToken } from '../authn/browser-session.js';
@@ -137,13 +136,17 @@ export class WorkspaceInvitationTokenController {
     @Param('token') token: string,
     @Req() request: Request,
   ): Promise<{ workspaceId: string; role: string }> {
-    const { userId, addresses, displayName } = await this.requireSession(request);
-    return this.invitations.accept(token, userId, addresses, {
-      subject: `user:${userId}`,
-      displayName,
-      kind: 'human',
-      roles: [],
-    });
+    const { userId, sessionId, displayName } = await this.requireSession(request);
+    return this.invitations.accept(
+      token,
+      { userId, sessionId },
+      {
+        subject: `user:${userId}`,
+        displayName,
+        kind: 'human',
+        roles: [],
+      },
+    );
   }
 
   /** No authentication required — declining needs no proof of identity. */
@@ -155,7 +158,7 @@ export class WorkspaceInvitationTokenController {
 
   private async requireSession(
     request: Request,
-  ): Promise<{ userId: string; addresses: string[]; displayName: string }> {
+  ): Promise<{ userId: string; sessionId: string; displayName: string }> {
     const token = sessionToken(request);
     if (token === null) {
       throw new UnauthorizedException({
@@ -190,7 +193,7 @@ export class WorkspaceInvitationTokenController {
         },
       });
     }
-    const addresses = await verifiedAddresses(this.prisma, session.userId);
-    return { userId: session.userId, addresses, displayName: user.displayName };
+    const { userId, sessionId } = session;
+    return { userId, sessionId, displayName: user.displayName };
   }
 }

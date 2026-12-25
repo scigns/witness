@@ -27,7 +27,11 @@ const work = {
   notified: true,
 };
 
-const show = (view: SignInsView, search = '') => {
+const show = (
+  given: Omit<SignInsView, 'mayConfirmPersonal'> & { mayConfirmPersonal?: boolean },
+  search = '',
+) => {
+  const view = { mayConfirmPersonal: false, ...given };
   window.history.replaceState(null, '', `/profile${search}`);
   vi.spyOn(authApi, 'signIns').mockResolvedValue(view);
   render(<SignIns />);
@@ -47,9 +51,12 @@ describe('sign-ins', () => {
   });
 
   it('removes another sign-in only once confirmed, and never offers the one in use', async () => {
-    const remove = vi
-      .spyOn(authApi, 'removeSignIn')
-      .mockResolvedValue({ signIns: [home], confirmed: true, readOnly: false });
+    const remove = vi.spyOn(authApi, 'removeSignIn').mockResolvedValue({
+      signIns: [home],
+      confirmed: true,
+      readOnly: false,
+      mayConfirmPersonal: false,
+    });
     show({ signIns: [home, work], confirmed: true, readOnly: false });
 
     fireEvent.click(await screen.findByRole('button', { name: `Remove ${work.email}` }));
@@ -83,6 +90,35 @@ describe('sign-ins', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('says what a work sign-in risks, and what stays closed until there is a personal one', async () => {
+    show({ signIns: [{ ...work, current: true }], confirmed: true, readOnly: false });
+    expect((await screen.findByRole('note')).textContent).toMatch(/such as an employer/u);
+    // An organisation added this one, so only another can be the personal one.
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    cleanup();
+    show({ signIns: [home, work], confirmed: true, readOnly: false });
+    await screen.findByText(home.email);
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  it('calls the one in use personal only once its owner has said it is theirs alone', async () => {
+    const own = { ...home, personal: false };
+    const confirm = vi.spyOn(authApi, 'confirmPersonalSignIn').mockResolvedValue({
+      signIns: [home],
+      confirmed: true,
+      readOnly: false,
+      mayConfirmPersonal: false,
+    });
+    show({ signIns: [own], confirmed: true, readOnly: false, mayConfirmPersonal: true });
+    const make = await screen.findByRole('button', { name: 'Make it my personal sign-in' });
+    expect(make).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(make);
+    await screen.findByText('Personal sign-in');
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
   it('lets the owner choose where Witness writes to', async () => {
     const choose = vi.spyOn(authApi, 'setNotified').mockResolvedValue({
       signIns: [
@@ -91,6 +127,7 @@ describe('sign-ins', () => {
       ],
       confirmed: true,
       readOnly: false,
+      mayConfirmPersonal: false,
     });
     show({ signIns: [home, work], confirmed: true, readOnly: false });
     fireEvent.click(await screen.findByRole('button', { name: `Write to me at ${home.email}` }));

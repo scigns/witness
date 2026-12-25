@@ -98,6 +98,7 @@ export const AUDIT_ACTIONS = [
   'user.notification_address_changed',
   'identity_link.created',
   'identity_link.removed',
+  'identity_link.marked_personal',
   'authentication.denied',
   'co_design_session.created',
   'co_design_session.updated',

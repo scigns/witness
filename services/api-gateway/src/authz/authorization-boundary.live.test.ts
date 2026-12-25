@@ -33,6 +33,8 @@ import { AuthenticationService } from '../authn/authentication.service.js';
 import { SessionService } from '../authn/session.service.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { PersonalWorkspacesService } from '../personal-workspaces/personal-workspaces.service.js';
+import { liveSession, type LiveSession } from '../../test/live-session.js';
 
 async function connect(): Promise<PrismaService | null> {
   if ((process.env['DATABASE_URL'] ?? '') === '') {
@@ -150,9 +152,24 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     return id;
   }
 
-  async function organisationRole(userId: string, organisationId: string, role: WitnessRole) {
+  /** From here on they are signed in with one of their own. */
+  async function personalSignIn(userId: string): Promise<LiveSession> {
+    const session = await liveSession(db, userId, {
+      email: `personal-${userId}@test.example`,
+      personal: true,
+    });
+    tokens.set(userId, session.token);
+    return session;
+  }
+
+  async function organisationRole(
+    userId: string,
+    organisationId: string,
+    role: WitnessRole,
+    identityLinkId: string | null = null,
+  ) {
     await db.organisationMembership.create({
-      data: { id: randomUUID(), organisationId, userId, state: 'active' },
+      data: { id: randomUUID(), organisationId, userId, state: 'active', identityLinkId },
     });
     await db.roleAssignment.create({
       data: { id: randomUUID(), scopeType: 'organisation', organisationId, userId, role },
@@ -392,6 +409,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
 
   it('ATTACK — nobody but its owner reaches a personal workspace, by any route there is', async () => {
     const owner = await user('owner');
+    await personalSignIn(owner);
     await organisationRole(owner, orgA, 'reader');
     const platformAdmin = await user('platform-admin');
     await db.roleAssignment.create({
@@ -839,6 +857,226 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     expect((await fetch(`${base}/api/v1/me/sign-ins`)).status).toBe(401);
   });
 
+  describe('a work sign-in, which an employer may control', () => {
+    const code = (body: unknown) => (body as { error?: { code?: string } } | null)?.error?.code;
+    /** With a session named outright, since one person has several here. */
+    async function using(token: string, method: string, path: string, body?: unknown) {
+      const key = `session-${token}`;
+      tokens.set(key, token);
+      return call(key, method, path, body);
+    }
+    /** What is private to the account as a whole, and the bodies that would be accepted. */
+    const privateRoutes = (recordId: string) =>
+      [
+        ['POST', '/me/personal-workspace', undefined],
+        ['GET', '/me/export', undefined],
+        ['GET', '/me/personal-workspace/retention', undefined],
+        ['PUT', '/me/personal-workspace/retention', { months: 1 }],
+        ['GET', `/me/personal-workspace/items/record/${recordId}/erasure`, undefined],
+        [
+          'POST',
+          `/me/personal-workspace/items/record/${recordId}/erasure`,
+          { plan: '0'.repeat(64) },
+        ],
+      ] as const;
+    const accountRoutes = (signInId: string) =>
+      [
+        ['PATCH', '/me', { bio: 'Written by an employer' }],
+        ['POST', '/me/sign-ins', { personal: 'new' }],
+        ['PUT', '/me/sign-ins/personal', { controlledByMeAlone: true }],
+        ['PUT', '/me/sign-ins/notified', { signInId }],
+        ['DELETE', `/me/sign-ins/${signInId}`, undefined],
+      ] as const;
+
+    /** Somebody with a personal workspace that already has a record in it. */
+    async function withPersonalWorkspace(name: string) {
+      const id = await user(name);
+      await new PersonalWorkspacesService(db).ensure({ id, displayName: name });
+      const container = await db.organisation.findUniqueOrThrow({
+        where: { personalOwnerId: id },
+        include: { workspaces: true },
+      });
+      const personal = container.workspaces[0]!.id;
+      personalContainers.push(container.id);
+      workspaceIds.push(personal);
+      const secret = `private-${randomUUID()}`;
+      const actor = await db.actor.upsert({
+        where: { subject: `user:${id}` },
+        create: { id: randomUUID(), subject: `user:${id}`, kind: 'human', displayName: name },
+        update: {},
+      });
+      const { id: sourceId } = await db.source.create({
+        data: { id: randomUUID(), kind: 'meeting', label: secret, occurredAt: new Date() },
+      });
+      const { id: recordId } = await db.record.create({
+        data: {
+          id: randomUUID(),
+          workspaceId: personal,
+          title: secret,
+          body: secret,
+          reviewState: 'draft',
+          sourceId,
+          capturedById: actor.id,
+          capturedAt: new Date(),
+        },
+      });
+      return { id, containerId: container.id, personal, secret, recordId };
+    }
+
+    it('ATTACK — reaches nothing private and no other institution, by any route there is', async () => {
+      const owner = await withPersonalWorkspace('two-sign-ins');
+      const work = await liveSession(db, owner.id, { email: `work-${owner.id}@test.example` });
+      // Open before there was a personal one, as an employer's would be.
+      const home = await liveSession(db, owner.id, {
+        email: `home-${owner.id}@test.example`,
+        personal: true,
+      });
+      await organisationRole(owner.id, orgA, 'admin', work.signInId);
+      await organisationRole(owner.id, orgB, 'admin', home.signInId);
+      await workspaceRole(owner.id, workspaceB, 'admin');
+      await db.roleAssignment.create({
+        data: { id: randomUUID(), scopeType: 'platform', userId: owner.id, role: 'admin' },
+      });
+
+      // Every scoped route, for the personal workspace and for the other institution.
+      const reached: string[] = [];
+      for (const [organisationId, workspaceId] of [
+        [owner.containerId, owner.personal],
+        [orgB, workspaceB],
+      ] as const) {
+        const routes = scopedRoutes();
+        expect(routes.length).toBeGreaterThan(150);
+        for (const { method, path } of routes) {
+          const named = path
+            .replace(':organisationId', organisationId)
+            .replace(':workspaceId', workspaceId)
+            .replace('/records/:id', `/records/${owner.recordId}`)
+            .replace(/:\w+/gu, () => randomUUID());
+          const response = await using(
+            work.token,
+            method,
+            named,
+            method === 'GET' ? undefined : {},
+          );
+          if (response.status !== 403) reached.push(`${method} ${named} ${response.status}`);
+        }
+      }
+      // Every route that names nothing, for a trace of either.
+      const traces = [owner.secret, owner.containerId, owner.personal, orgB, workspaceB, 'home-'];
+      for (const { path } of openReads()) {
+        const response = await fetch(`${base}/api/v1${path}`, {
+          headers: { authorization: `Bearer ${work.token}` },
+          redirect: 'manual',
+        });
+        const text = await response.text();
+        for (const trace of traces) if (text.includes(trace)) reached.push(`${path} has ${trace}`);
+      }
+      expect(reached).toEqual([]);
+      for (const [method, path, body] of [
+        ...privateRoutes(owner.recordId),
+        ...accountRoutes(home.signInId),
+      ]) {
+        const response = await using(work.token, method, path, body);
+        expect([path, response.status, code(response.body)]).toEqual([
+          path,
+          403,
+          'USE_PERSONAL_SIGN_IN',
+        ]);
+      }
+      expect((await using(work.token, 'GET', '/operator/health')).status).toBe(403);
+      expect((await using(work.token, 'GET', '/me')).body).toMatchObject({
+        personalAccess: 'use_personal_sign_in',
+        operatorAccess: false,
+        email: `work-${owner.id}@test.example`,
+        addresses: [`work-${owner.id}@test.example`],
+      });
+      // It is told of no other sign-in, only that it is not enough.
+      const list = (await using(work.token, 'GET', '/me/sign-ins')).body as SignInsView;
+      expect(list).toMatchObject({ readOnly: true, signIns: [{ id: work.signInId }] });
+      expect(list.signIns).toHaveLength(1);
+
+      // The work it was given is untouched.
+      for (const path of [
+        `/organisations/${orgA}/memberships`,
+        `/workspaces/${workspaceA1}/records`,
+      ])
+        expect([path, (await using(work.token, 'GET', path)).status]).toEqual([path, 200]);
+
+      // The owner's own reaches all of it.
+      for (const path of [
+        `/workspaces/${owner.personal}/records/${owner.recordId}`,
+        `/workspaces/${workspaceB}/records`,
+        `/workspaces/${workspaceA1}/records`,
+        '/me/export',
+        '/operator/health',
+      ]) {
+        const { status: answer } = await fetch(`${base}/api/v1${path}`, {
+          headers: { authorization: `Bearer ${home.token}` },
+        });
+        expect([path, answer]).toEqual([path, 200]);
+      }
+      expect((await using(home.token, 'GET', '/me')).body).toMatchObject({
+        personalAccess: 'open',
+        operatorAccess: true,
+      });
+      expect(output).not.toContain(owner.secret);
+    }, 60_000);
+
+    it('keeps what is private, unopened, until its owner has a sign-in of their own', async () => {
+      const owner = await withPersonalWorkspace('work-only');
+      const work = await liveSession(db, owner.id, { email: `work-${owner.id}@test.example` });
+      await organisationRole(owner.id, orgA, 'reader', work.signInId);
+      for (const [method, path, body] of privateRoutes(owner.recordId)) {
+        const response = await using(work.token, method, path, body);
+        expect([path, response.status, code(response.body)]).toEqual([
+          path,
+          403,
+          'PERSONAL_SIGN_IN_NEEDED',
+        ]);
+      }
+      const inside = `/workspaces/${owner.personal}/records/${owner.recordId}`;
+      expect((await using(work.token, 'GET', inside)).status).toBe(403);
+      const me = (await using(work.token, 'GET', '/me')).body as CurrentUserView;
+      expect(me.personalAccess).toBe('set_up_personal_sign_in');
+      expect(JSON.stringify(me)).not.toContain(owner.personal);
+      expect((await using(work.token, 'GET', `/workspaces/${workspaceA1}/records`)).status).toBe(
+        200,
+      );
+
+      // An organisation added them through this one, so saying it is theirs is not enough.
+      const personal = '/me/sign-ins/personal';
+      expect((await using(work.token, 'GET', '/me/sign-ins')).body).toMatchObject({
+        mayConfirmPersonal: false,
+      });
+      const claimed = await using(work.token, 'PUT', personal, { controlledByMeAlone: true });
+      expect([claimed.status, code(claimed.body)]).toEqual([409, 'SEPARATE_SIGN_IN_NEEDED']);
+
+      const home = await liveSession(db, owner.id, {
+        email: `home-${owner.id}@test.example`,
+        personal: true,
+      });
+      const kept = await using(home.token, 'GET', inside);
+      expect(kept).toMatchObject({ status: 200, body: { title: owner.secret } });
+      expect((await using(work.token, 'GET', inside)).status).toBe(403);
+    });
+
+    it('may be called personal by someone no organisation added through it, once they say so', async () => {
+      const owner = await withPersonalWorkspace('on-their-own');
+      const only = await liveSession(db, owner.id, { email: `only-${owner.id}@test.example` });
+      const personal = '/me/sign-ins/personal';
+      const inside = `/workspaces/${owner.personal}/records/${owner.recordId}`;
+      for (const body of [{}, { controlledByMeAlone: false }]) {
+        expect((await using(only.token, 'PUT', personal, body)).status).toBe(400);
+      }
+      expect((await using(only.token, 'GET', inside)).status).toBe(403);
+      const said = await using(only.token, 'PUT', personal, { controlledByMeAlone: true });
+      expect(said).toMatchObject({ status: 200, body: { signIns: [{ personal: true }] } });
+      expect((await using(only.token, 'GET', inside)).status).toBe(200);
+      const events = await db.auditEvent.findMany({ where: { subjectId: owner.id } });
+      expect(events.map((event) => event.action)).toEqual(['identity_link.marked_personal']);
+    });
+  });
+
   it('a personal export goes only to the person signed in, and is never cached', async () => {
     const download = async (id: string | null, query = '') => {
       const response = await fetch(`${base}/api/v1/me/export${query}`, {
@@ -848,6 +1086,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     };
     const [first, second] = [await user('first'), await user('second')];
     for (const id of [first, second]) {
+      await personalSignIn(id);
       await call(id, 'POST', '/me/personal-workspace');
       const container = await db.organisation.findUniqueOrThrow({
         where: { personalOwnerId: id },
@@ -885,6 +1124,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     await organisationRole(owner, orgA, 'admin');
     const places: string[] = [];
     for (const id of [owner, stranger]) {
+      await personalSignIn(id);
       await call(id, 'POST', '/me/personal-workspace');
       const container = await db.organisation.findUniqueOrThrow({
         where: { personalOwnerId: id },

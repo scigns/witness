@@ -21,6 +21,8 @@ import type { Principal } from '../authz/authorization.port.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { WHOLE_ACCOUNT } from '../infrastructure/sign-in-reach.helper.js';
+import { endSignIns, liveSession } from '../../test/live-session.js';
 import { SessionService } from '../authn/session.service.js';
 import { SignInsService } from '../authn/sign-ins.service.js';
 import { SessionJoinService } from './session-join.service.js';
@@ -189,7 +191,7 @@ describe.skipIf(prisma === null)(
       await db.coDesignSession.deleteMany({
         where: { workspaceId: { in: [workspaceId, otherWorkspaceId] } },
       });
-      await db.authSession.deleteMany({ where: { userId: { in: createdUserIds } } });
+      await endSignIns(db, createdUserIds);
       await db.identityLink.deleteMany({ where: { userId: { in: createdUserIds } } });
       await db.workspace.deleteMany({ where: { id: { in: [workspaceId, otherWorkspaceId] } } });
       await db.roleAssignment.deleteMany({ where: { organisationId } });
@@ -550,6 +552,19 @@ describe.skipIf(prisma === null)(
         fakeHttpRequest({ bearer }) as never,
       );
       expect(result.identityMode).toBe('named');
+
+      // Once they have a personal sign-in, not from one the invitation was not given to.
+      const other = await liveSession(db, memberUserId);
+      const own = await liveSession(db, memberUserId, { personal: true });
+      const joining = (token: string) =>
+        svc.join(
+          created.token,
+          { clientRequestId: randomUUID() },
+          fakeHttpRequest({ bearer: token }) as never,
+        );
+      await expect(joining(other.token)).rejects.toMatchObject({ status: 403 });
+      await db.sessionParticipant.deleteMany({ where: { sessionId, linkedUserId: memberUserId } });
+      await expect(joining(own.token)).resolves.toMatchObject({ identityMode: 'named' });
     });
 
     it('THREAT: joining a session grants no workspace or organisation authority of any kind', async () => {
@@ -575,10 +590,18 @@ describe.skipIf(prisma === null)(
 
       const resolution = new RoleResolutionService(db);
       expect(
-        await resolution.scopedGrantTiers(guestUserId, { type: 'workspace', workspaceId }),
+        await resolution.scopedGrantTiers(
+          guestUserId,
+          { type: 'workspace', workspaceId },
+          WHOLE_ACCOUNT,
+        ),
       ).toEqual([]);
       expect(
-        await resolution.scopedGrantTiers(guestUserId, { type: 'organisation', organisationId }),
+        await resolution.scopedGrantTiers(
+          guestUserId,
+          { type: 'organisation', organisationId },
+          WHOLE_ACCOUNT,
+        ),
       ).toEqual([]);
     });
 

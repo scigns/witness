@@ -30,7 +30,7 @@ export interface SessionOrigin {
  * them for callers (`SessionAuthenticator`) that only need a yes/no.
  */
 export type SessionLookupResult =
-  | { readonly status: 'valid'; readonly userId: string }
+  | { readonly status: 'valid'; readonly userId: string; readonly sessionId: string }
   | { readonly status: 'not_found' }
   | { readonly status: 'expired' };
 
@@ -58,12 +58,12 @@ export class SessionService {
   async resolveSession(rawToken: string): Promise<SessionLookupResult> {
     const session = await this.prisma.authSession.findUnique({
       where: { tokenHash: sha256(rawToken) },
-      select: { userId: true, expiresAt: true },
+      select: { id: true, userId: true, expiresAt: true },
     });
 
     if (session === null) return { status: 'not_found' };
     if (session.expiresAt.getTime() < Date.now()) return { status: 'expired' };
-    return { status: 'valid', userId: session.userId };
+    return { status: 'valid', userId: session.userId, sessionId: session.id };
   }
 
   /** Returns the session's user id, or `null` if the token is unknown or expired. */

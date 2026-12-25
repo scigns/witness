@@ -29,6 +29,12 @@ import {
 } from '@witness/domain';
 import type { WorkspaceSummary, WorkspaceTransitionRequest } from '@witness/contracts';
 
+import {
+  reachesMembership,
+  reachesWorkspaceMembership,
+  sessionEnded,
+  signInReach,
+} from '../infrastructure/sign-in-reach.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
@@ -81,6 +87,8 @@ export class WorkspacesService {
     if (!principal.subject.startsWith('user:')) return null;
 
     const userId = principal.subject.slice('user:'.length);
+    const reach = await signInReach(this.prisma, userId, principal.sessionId);
+    if (reach === null) throw sessionEnded();
     const [workspaceMemberships, organisationMemberships, organisationRoles] = await Promise.all([
       this.prisma.workspaceMembership.findMany({
         where: { userId },
@@ -89,12 +97,20 @@ export class WorkspacesService {
           state: true,
           expiresAt: true,
           affiliationType: true,
-          workspace: { select: { organisationId: true } },
+          identityLinkId: true,
+          workspace: {
+            select: { organisationId: true, organisation: { select: { personalOwnerId: true } } },
+          },
         },
       }),
       this.prisma.organisationMembership.findMany({
         where: { userId },
-        select: { organisationId: true, state: true },
+        select: {
+          organisationId: true,
+          state: true,
+          identityLinkId: true,
+          organisation: { select: { personalOwnerId: true } },
+        },
       }),
       this.prisma.roleAssignment.findMany({
         where: { userId, organisationId: { not: null } },
@@ -108,7 +124,15 @@ export class WorkspacesService {
     const organisationStates = new Map(
       organisationMemberships.map((m) => [m.organisationId, m.state as MembershipState]),
     );
+    const inOrganisation = new Map(organisationMemberships.map((m) => [m.organisationId, m]));
     const direct = workspaceMemberships.map((m) => ({
+      inReach:
+        (m.workspace.organisation.personalOwnerId === null || reach.personal) &&
+        reachesWorkspaceMembership(
+          reach,
+          m,
+          inOrganisation.get(m.workspace.organisationId) ?? null,
+        ),
       workspaceId: m.workspaceId,
       state: m.state as MembershipState,
       expiresAt: m.expiresAt,
@@ -118,7 +142,7 @@ export class WorkspacesService {
 
     return {
       workspaceIds: direct
-        .filter((m) => isWorkspaceMembershipUsable(m, now))
+        .filter((m) => m.inReach && isWorkspaceMembershipUsable(m, now))
         .map((m) => m.workspaceId),
       restrictedWorkspaceIds: direct
         .filter((m) => isWorkspaceAccessRestricted(m, now))
@@ -127,6 +151,8 @@ export class WorkspacesService {
         .filter(
           (m) =>
             isInGoodStanding(m.state as MembershipState) &&
+            (m.organisation.personalOwnerId === null || reach.personal) &&
+            reachesMembership(reach, m) &&
             organisationsWithRole.has(m.organisationId),
         )
         .map((m) => m.organisationId),

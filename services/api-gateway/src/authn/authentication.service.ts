@@ -55,7 +55,13 @@ import { lockOrganisationMembership } from '../infrastructure/membership-lock.he
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
-import { verifiedAddresses } from '../infrastructure/addresses.helper.js';
+import { notificationAddress, verifiedAddresses } from '../infrastructure/addresses.helper.js';
+import {
+  reachesMembership,
+  reachesWorkspaceMembership,
+  requireWholeAccount,
+  signInReach,
+} from '../infrastructure/sign-in-reach.helper.js';
 import {
   IdentityProviderPort,
   type SignInPrompt,
@@ -132,7 +138,7 @@ export class AuthenticationService {
   async startLogin(
     prompt?: SignInPrompt,
     returnPath?: string,
-    adding?: { readonly linkingUserId: string; readonly linkingPersonal: boolean },
+    adding?: { readonly linkingSessionId: string; readonly linkingPersonal: boolean },
   ): Promise<{ redirectUrl: string }> {
     const safeReturnPath = validateApplicationReturnPath(returnPath);
     const state = generateState();
@@ -256,10 +262,10 @@ export class AuthenticationService {
       );
     }
 
-    if (attempt.linkingUserId != null) {
+    if (attempt.linkingSessionId != null) {
       const startedAt = new Date(attempt.expiresAt.getTime() - LOGIN_ATTEMPT_TTL_MINUTES * 60_000);
       const result = await this.signIns.add({
-        userId: attempt.linkingUserId,
+        sessionId: attempt.linkingSessionId,
         sessionToken: currentToken,
         provider: this.identityProvider.provider,
         verified,
@@ -328,7 +334,10 @@ export class AuthenticationService {
         where: { id: existingLinkRow.userId },
       });
       const address = verified.emailVerified ? normalisedAddress(verified.email) : null;
-      if (user.accountState === 'active' && address !== null && address !== existingLinkRow.email) {
+      // An address it no longer vouches for goes, whatever the account's state.
+      // Saying nothing about one at all is not saying that.
+      const reports = address === null ? verified.email !== null : user.accountState === 'active';
+      if (reports && address !== existingLinkRow.email) {
         await this.signIns.recordAddress(existingLinkRow.userId, existingLinkRow.id, address);
       }
       const held = await this.prisma.organisationMembership.count({
@@ -411,6 +420,18 @@ export class AuthenticationService {
     const activationOutcome = activateAccount(candidate, actor, now);
 
     await this.prisma.$transaction(async (tx) => {
+      // Two people may both have verified the address, one after the other.
+      await tx.$queryRaw`SELECT 1 FROM "witness_user" WHERE "id" = ${candidateRow.id}::uuid FOR UPDATE`;
+      const still = await tx.user.findUnique({
+        where: { id: candidateRow.id },
+        select: { email: true, accountState: true },
+      });
+      if (still?.accountState !== 'invited' || still.email !== invited.email) {
+        throw new AuthenticationDeniedError(
+          'That invitation has just been taken up.',
+          'unknown_identity',
+        );
+      }
       await this.settleOrganisationInvitations(tx, invited, true, actor, now);
       await tx.identityLink.create({
         data: {
@@ -424,6 +445,10 @@ export class AuthenticationService {
         },
       });
       await appendAuditEvent(tx, 'identity_link', linkOutcome.link.id, linkOutcome.event, now);
+      await tx.organisationMembership.updateMany({
+        where: { userId: candidateRow.id, identityLinkId: null },
+        data: { identityLinkId: linkOutcome.link.id },
+      });
 
       await tx.user.update({
         where: { id: candidateRow.id },
@@ -564,13 +589,18 @@ export class AuthenticationService {
    * `CurrentUserController` tell a suspended user something true instead of
    * a generic "sign in again".
    */
-  async getCurrentUser(userId: string): Promise<CurrentUserResult> {
+  async getCurrentUser(userId: string, sessionId: string): Promise<CurrentUserResult> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (user === null) return { status: 'not_found' };
     if (user.accountState === 'suspended') return { status: 'suspended' };
     if (user.accountState === 'deactivated') return { status: 'deactivated' };
 
-    const addresses = await verifiedAddresses(this.prisma, userId);
+    const reach = await signInReach(this.prisma, userId, sessionId);
+    if (reach === null) return { status: 'signed_out' };
+    // A work sign-in is told its own address, and not that there are others.
+    const addresses = reach.limited
+      ? await this.addressOf(reach.signInId)
+      : await verifiedAddresses(this.prisma, userId);
     const [organisationMemberships, workspaceMemberships, roleAssignments] = await Promise.all([
       this.prisma.organisationMembership.findMany({
         where: { userId },
@@ -614,7 +644,7 @@ export class AuthenticationService {
     // check this set, exactly as the real authorization decision does.
     const goodStandingOrganisationIds = new Set(
       organisationMemberships
-        .filter((m) => isInGoodStanding(m.state as MembershipState))
+        .filter((m) => isInGoodStanding(m.state as MembershipState) && reachesMembership(reach, m))
         .map((m) => m.organisation.id),
     );
 
@@ -634,7 +664,17 @@ export class AuthenticationService {
       affiliationType: m.affiliationType,
       organisationState: organisationStates.get(m.workspace.organisationId) ?? null,
     });
+    const inOrganisation = new Map(organisationMemberships.map((m) => [m.organisationId, m]));
     const explicitWorkspaces = workspaceMemberships
+      .filter(
+        (m) =>
+          (m.workspace.organisation.personalOwnerId === null || reach.personal) &&
+          reachesWorkspaceMembership(
+            reach,
+            m,
+            inOrganisation.get(m.workspace.organisationId) ?? null,
+          ),
+      )
       .filter((m) => !isWorkspaceAccessRestricted(standingOf(m), now))
       .map((m) => ({
         id: m.workspace.id,
@@ -685,7 +725,10 @@ export class AuthenticationService {
       cascadeOrganisationIds.length === 0
         ? []
         : await this.prisma.workspace.findMany({
-            where: { organisationId: { in: cascadeOrganisationIds } },
+            where: {
+              organisationId: { in: cascadeOrganisationIds },
+              ...(reach.personal ? {} : { organisation: { personalOwnerId: null } }),
+            },
             include: { organisation: { select: { name: true, personalOwnerId: true } } },
           });
 
@@ -714,13 +757,21 @@ export class AuthenticationService {
         id: user.id,
         operatorAccess: roleAssignments.some(
           (assignment) =>
+            !reach.limited &&
             assignment.scopeType === 'platform' &&
             assignment.organisationId === null &&
             assignment.workspaceId === null &&
             ROLE_GRANTS[assignment.role]?.includes('operator:read'),
         ),
         displayName: user.displayName,
-        email: user.notificationEmail ?? user.email ?? '',
+        email: reach.limited
+          ? (addresses[0] ?? '')
+          : ((await notificationAddress(this.prisma, userId)) ?? ''),
+        personalAccess: reach.personal
+          ? 'open'
+          : reach.limited
+            ? 'use_personal_sign_in'
+            : 'set_up_personal_sign_in',
         addresses,
         bio: user.bio,
         accountState: user.accountState as AccountState,
@@ -728,6 +779,7 @@ export class AuthenticationService {
           .filter(
             (m) =>
               isInGoodStanding(m.state as MembershipState) &&
+              reachesMembership(reach, m) &&
               m.organisation.personalOwnerId === null,
           )
           .map((m) => ({
@@ -747,11 +799,17 @@ export class AuthenticationService {
    * same "may describe yourself" reasoning as `getCurrentUser` — so this
    * takes a raw `userId` from the caller's own session, not a `Principal`.
    */
-  async updateProfile(userId: string, input: UpdateOwnProfileRequest): Promise<CurrentUserResult> {
+  async updateProfile(
+    userId: string,
+    sessionId: string,
+    input: UpdateOwnProfileRequest,
+  ): Promise<CurrentUserResult> {
     const row = await this.prisma.user.findUnique({ where: { id: userId } });
     if (row === null) return { status: 'not_found' };
     if (row.accountState === 'suspended') return { status: 'suspended' };
     if (row.accountState === 'deactivated') return { status: 'deactivated' };
+    // Shown everywhere they take part, so not for one employer to write.
+    await requireWholeAccount(this.prisma, userId, sessionId);
 
     const user: User = {
       id: toUserId(row.id),
@@ -777,7 +835,13 @@ export class AuthenticationService {
       await appendAuditEvent(tx, 'user', outcome.user.id, outcome.event, now);
     });
 
-    return this.getCurrentUser(userId);
+    return this.getCurrentUser(userId, sessionId);
+  }
+
+  private async addressOf(signInId: string | null): Promise<string[]> {
+    if (signInId === null) return [];
+    const link = await this.prisma.identityLink.findUnique({ where: { id: signInId } });
+    return link === null || link.email === null ? [] : [link.email];
   }
 }
 
@@ -790,5 +854,7 @@ function hostName(organisation: { name: string; personalOwnerId: string | null }
 export type CurrentUserResult =
   | { readonly status: 'ok'; readonly view: CurrentUserView }
   | { readonly status: 'not_found' }
+  /** The session ended while this was being read. */
+  | { readonly status: 'signed_out' }
   | { readonly status: 'suspended' }
   | { readonly status: 'deactivated' };

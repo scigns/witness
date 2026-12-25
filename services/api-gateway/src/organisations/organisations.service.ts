@@ -25,7 +25,16 @@ import {
 } from '@witness/domain';
 import type { OrganisationStorageUsage, OrganisationSummary } from '@witness/contracts';
 
-import { assertMayOpenAccount } from '../infrastructure/addresses.helper.js';
+import {
+  assertMayOpenAccount,
+  lockAddresses,
+  signInGivenTo,
+} from '../infrastructure/addresses.helper.js';
+import {
+  reachesMembership,
+  sessionEnded,
+  signInReach,
+} from '../infrastructure/sign-in-reach.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
@@ -94,12 +103,14 @@ export class OrganisationsService {
     if (!principal.subject.startsWith('user:')) return null;
 
     const userId = principal.subject.slice('user:'.length);
+    const reach = await signInReach(this.prisma, userId, principal.sessionId);
+    if (reach === null) throw sessionEnded();
     const memberships = await this.prisma.organisationMembership.findMany({
       where: { userId },
-      select: { organisationId: true, state: true },
+      select: { organisationId: true, state: true, identityLinkId: true },
     });
     return memberships
-      .filter((m) => isInGoodStanding(m.state as MembershipState))
+      .filter((m) => isInGoodStanding(m.state as MembershipState) && reachesMembership(reach, m))
       .map((m) => m.organisationId);
   }
 
@@ -234,6 +245,7 @@ export class OrganisationsService {
           },
         });
 
+        await lockAddresses(tx, [administratorEmail]);
         const existingUser = await tx.user.findUnique({ where: { email: administratorEmail } });
         let userId = existingUser?.id ?? administratorUserId;
         let createdNewUser = existingUser === null;
@@ -270,6 +282,7 @@ export class OrganisationsService {
             id: randomUUID(),
             organisationId: outcome.organisation.id,
             userId,
+            identityLinkId: await signInGivenTo(tx, userId),
             state: 'active',
             createdAt: now,
             updatedAt: now,

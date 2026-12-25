@@ -48,7 +48,13 @@ import type { Prisma } from '@prisma/client';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
-import { assertMayOpenAccount, notificationAddress } from '../infrastructure/addresses.helper.js';
+import {
+  assertMayOpenAccount,
+  lockAddresses,
+  notificationAddress,
+  ownerOf,
+  signInGivenTo,
+} from '../infrastructure/addresses.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import {
   assertHasNotLeft,
@@ -119,7 +125,6 @@ export class OrganisationInvitationsService {
       });
     }
 
-    await assertMayOpenAccount(this.prisma, email);
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
 
@@ -154,6 +159,8 @@ export class OrganisationInvitationsService {
       if (accountableUserId !== null) {
         await assertHasNotLeft(tx, organisationId, accountableUserId);
       }
+      await lockAddresses(tx, [email]);
+      await assertMayOpenAccount(tx, email);
       await tx.user.create({
         data: {
           id: userOutcome.user.id,
@@ -297,12 +304,16 @@ export class OrganisationInvitationsService {
       if (accountableUserId !== null) {
         await assertHasNotLeft(tx, organisation.id, accountableUserId);
       }
+      // They may have taken the address off their account a moment ago.
+      await lockAddresses(tx, [existing.email]);
+      if ((await ownerOf(tx, existing.email)) !== existing.id) throw invitationNotPending();
+      const identityLinkId = await signInGivenTo(tx, existing.id);
       if (cancelled === null) {
-        await tx.organisationMembership.create({ data: { ...membership } });
+        await tx.organisationMembership.create({ data: { ...membership, identityLinkId } });
       } else {
         const { count } = await tx.organisationMembership.updateMany({
           where: { id: membership.id, state: 'revoked' },
-          data: { state: membership.state, updatedAt: now },
+          data: { state: membership.state, identityLinkId, updatedAt: now },
         });
         if (count === 0) throw invitationNotPending();
       }
@@ -612,6 +623,12 @@ export class OrganisationInvitationsService {
     const attemptCount = (current?.attemptCount ?? 0) + 1;
     let result: { readonly messageId: string | null };
     try {
+      // Both as they are now: it may have been cancelled, or the address taken off.
+      const { state } = await this.prisma.organisationMembership.findUniqueOrThrow({
+        where: { id: membershipId },
+        select: { state: true },
+      });
+      if (state === 'revoked') throw new Error('The invitation has ended.');
       const to = await notificationAddress(this.prisma, userId);
       if (to === null) throw new Error('The account has no address.');
       result = await this.mailer.sendInvitation({

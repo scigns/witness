@@ -67,6 +67,11 @@ import type {
   SessionJoinLinkView,
 } from '@witness/contracts';
 
+import {
+  reachesWorkspace,
+  sessionEnded,
+  signInReach,
+} from '../infrastructure/sign-in-reach.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
@@ -304,12 +309,8 @@ export class SessionJoinService {
         // Removing a sign-in ends its sessions and capture tokens under this
         // lock, so none is minted for a session that has just ended.
         await tx.$queryRaw`SELECT 1 FROM "witness_user" WHERE "id" = ${signedIn.userId}::uuid FOR SHARE`;
-        const live = await tx.authSession.count({ where: { tokenHash: sha256(token ?? '') } });
-        if (live === 0) {
-          throw new UnauthorizedException({
-            error: { code: 'UNAUTHENTICATED', message: 'Your session has ended. Sign in again.' },
-          });
-        }
+        const reach = await signInReach(tx, signedIn.userId, signedIn.sessionId);
+        if (reach === null) throw sessionEnded();
       }
 
       // Serialises every join against this one link — the same
@@ -540,7 +541,11 @@ export class SessionJoinService {
       });
     }
 
-    if (governanceMode === 'invited_only' && standing.directState !== 'active') {
+    if (
+      governanceMode === 'invited_only' &&
+      (standing.directState !== 'active' ||
+        !(await reachesWorkspace(tx, signedIn.sessionId, user.id, workspaceId)))
+    ) {
       throw new ForbiddenException({
         error: {
           code: 'NOT_INVITED',

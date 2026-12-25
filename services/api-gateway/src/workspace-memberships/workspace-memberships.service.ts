@@ -39,6 +39,7 @@ import type {
   WorkspaceProfileListingView,
 } from '@witness/contracts';
 
+import { reachesOrganisation } from '../infrastructure/institutional-authority.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
@@ -268,7 +269,12 @@ export class WorkspaceMembershipsService {
     if (!(await isOrganisationAdministrator(tx, organisationId, targetUserId))) return;
 
     const actingUserId = principal.subject.slice('user:'.length);
-    if (await isOrganisationAdministrator(tx, organisationId, actingUserId)) return;
+    if (
+      (await isOrganisationAdministrator(tx, organisationId, actingUserId)) &&
+      (await reachesOrganisation(tx, organisationId, actingUserId, principal.sessionId))
+    ) {
+      return;
+    }
 
     throw new ForbiddenException({
       error: {

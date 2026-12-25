@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { UsersService } from './users.service.js';
+import { ONE_SIGN_IN } from '../../test/one-sign-in.js';
 
 const ADMIN: Principal = {
   subject: 'dev:admin',
@@ -30,8 +31,8 @@ function fakePrisma() {
   const auditEvents: Record<string, unknown>[] = [];
 
   const prisma = {
+    ...ONE_SIGN_IN,
     removedAddress: { count: async () => 0 },
-    identityLink: { count: async () => 0 },
     user: {
       findMany: async ({ take }: { take?: number }) =>
         users.slice(0, take).map((row) => ({ ...row })),

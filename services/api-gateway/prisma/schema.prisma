@@ -760,7 +760,7 @@ model User {
   roleAssignments           RoleAssignment[]
   identityLinks             IdentityLink[]
   authSessions              AuthSession[]
-  signInsBeingAdded         AuthLoginAttempt[]
+  addresses                 AccountAddress[]
   facilitatedSessions       CoDesignSession[]
   linkedSessionParticipants SessionParticipant[]
   reviewAssignments         ReviewAssignment[]       @relation("ReviewAssignmentReviewer")
@@ -823,15 +823,19 @@ model IdentityLink {
   user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   /// Shown to the account's owner so they can tell their sign-ins apart.
-  /// Never a key: see packages/domain/src/identity-link.ts.
+  /// Never a key: see packages/domain/src/identity-link.ts. NULL when the
+  /// provider does not vouch for one, or it belongs to another account.
   email        String?   @db.VarChar(320)
-  /// The owner says they alone control it, whoever employs them. Once there is
-  /// one, only it can change the account's sign-ins or where Witness writes to.
+  /// The owner says they alone control it, whoever employs them. Only such a
+  /// sign-in reaches what is private to the account, and once there is one,
+  /// any other reaches just the memberships that were given to it.
   personal     Boolean   @default(false)
   linkedAt     DateTime  @map("linked_at") @db.Timestamptz(6)
   lastSignInAt DateTime? @map("last_sign_in_at") @db.Timestamptz(6)
 
-  sessions AuthSession[]
+  sessions                AuthSession[]
+  organisationMemberships OrganisationMembership[]
+  workspaceMemberships    WorkspaceMembership[]
 
   @@unique([provider, providerSubject])
   @@index([userId])
@@ -859,6 +863,7 @@ model AuthSession {
   /// When the provider last checked who this is, by its own account. Not
   /// `createdAt`: a provider that remembers the browser asks nothing.
   authenticatedAt DateTime? @map("authenticated_at") @db.Timestamptz(6)
+  signInsBeingAdded AuthLoginAttempt[]
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
@@ -867,6 +872,17 @@ model AuthSession {
   @@index([identityLinkId])
   @@index([expiresAt])
   @@map("auth_session")
+}
+
+/// Whose each address is: one account's at most. Written only by the database
+/// triggers on `witness_user` and `identity_link`, whichever code changes them.
+model AccountAddress {
+  address String @id @db.VarChar(320)
+  userId  String @map("user_id") @db.Uuid
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("account_address")
 }
 
 /// An address its owner took off their account. Nothing is sent to it, and no
@@ -895,10 +911,11 @@ model AuthLoginAttempt {
   redirectUri  String @map("redirect_uri") @db.VarChar(500)
   returnPath   String? @map("return_path") @db.VarChar(2048)
   /// Set when this is somebody adding a sign-in to their account, not signing in.
-  linkingUserId String? @map("linking_user_id") @db.Uuid
+  /// It has to be finished in the very session that began it.
+  linkingSessionId String? @map("linking_session_id") @db.Uuid
   /// Whether the one being added is the personal one, or else the one in use.
   linkingPersonal Boolean? @map("linking_personal")
-  linkingUser   User?   @relation(fields: [linkingUserId], references: [id], onDelete: Cascade)
+  linkingSession  AuthSession? @relation(fields: [linkingSessionId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
@@ -924,12 +941,17 @@ model OrganisationMembership {
 
   state String @db.VarChar(24)
 
+  /// The sign-in it was given to. See `IdentityLink.personal`.
+  identityLinkId String?       @map("identity_link_id") @db.Uuid
+  identityLink   IdentityLink? @relation(fields: [identityLinkId], references: [id], onDelete: SetNull)
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@unique([organisationId, userId])
   @@index([organisationId, state])
   @@index([userId])
+  @@index([identityLinkId])
   @@map("organisation_membership")
 }
 
@@ -997,6 +1019,10 @@ model WorkspaceMembership {
   /// written back to `state` by a job.
   expiresAt DateTime? @map("expires_at") @db.Timestamptz(6)
 
+  /// The sign-in it was given to. See `IdentityLink.personal`.
+  identityLinkId String?       @map("identity_link_id") @db.Uuid
+  identityLink   IdentityLink? @relation(fields: [identityLinkId], references: [id], onDelete: SetNull)
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -1004,6 +1030,7 @@ model WorkspaceMembership {
   @@index([workspaceId, state])
   @@index([userId])
   @@index([viaInvitationId])
+  @@index([identityLinkId])
   @@map("workspace_membership")
 }
 

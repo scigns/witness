@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { WorkspacesService } from './workspaces.service.js';
+import { ONE_SIGN_IN, SESSION_ID } from '../../test/one-sign-in.js';
 
 const ORG_1 = '11111111-1111-4111-8111-111111111111';
 const ORG_2 = '22222222-2222-4222-8222-222222222222';
@@ -24,6 +25,7 @@ const USER_1 = '33333333-3333-4333-8333-333333333333';
 
 const SESSION_PRINCIPAL: Principal = {
   subject: `user:${USER_1}`,
+  sessionId: SESSION_ID,
   displayName: 'Real Session User',
   kind: 'human',
   roles: [],
@@ -56,16 +58,18 @@ function fakePrisma(options: {
     state: 'active',
     expiresAt: null,
     affiliationType: 'independent',
-    workspace: { organisationId: ORG_1 },
+    workspace: { organisationId: ORG_1, organisation: { personalOwnerId: null } },
     ...m,
   }));
   const organisationMemberships = (options.organisationMemberships ?? []).map((m) => ({
     state: 'active',
     role: 'reader' as string | null,
+    organisation: { personalOwnerId: null },
     ...m,
   }));
 
   const prisma = {
+    ...ONE_SIGN_IN,
     workspace: {
       findMany: async ({
         where,
@@ -227,6 +231,7 @@ function fakeWritablePrisma() {
   const auditEvents: Record<string, unknown>[] = [];
 
   const prisma = {
+    ...ONE_SIGN_IN,
     workspace: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = workspaces.find((w) => w['id'] === where.id);

@@ -20,6 +20,7 @@ import { describe, expect, it } from 'vitest';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { OrganisationInvitationsService } from './organisation-invitations.service.js';
+import { ONE_SIGN_IN } from '../../test/one-sign-in.js';
 
 const ADMIN: Principal = {
   subject: 'user:admin-1',
@@ -40,8 +41,8 @@ function fakePrisma() {
   const invitationNotifications: Record<string, unknown>[] = [];
 
   const prisma = {
+    ...ONE_SIGN_IN,
     removedAddress: { count: async () => 0 },
-    identityLink: { count: async () => 0 },
     organisation: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = organisations.find((o) => o.id === where.id);

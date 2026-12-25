@@ -63,6 +63,11 @@ Keycloak for a fresh password both to start and to finish, and relies on the `au
 ID token to know that it did. If a realm omits that claim, nobody can add or remove a sign-in. The
 versioned realm sends it. Once a sign-in is marked personal, only a personal one can change them.
 
+Someone who says that their personal workspace or another organisation has disappeared is probably
+signed in with their work sign-in. Ask them to use their personal one. With only a work sign-in, a
+personal workspace stays closed until they set up a personal one in My profile. Do not mark a
+sign-in as personal for them.
+
 Operators must not link or unlink identities, change where Witness writes to someone, or move a
 personal workspace in the database. Someone who has lost every sign-in cannot be let back in yet:
 there is no approved procedure. Say so, record the request, and change nothing. Their workspace stays
@@ -74,9 +79,10 @@ After somebody removes a sign-in:
   account. Do not delete it to help: that needs the same approval as any identity change.
 - Administrators see no address for that person, and inviting the removed address is refused with
   "Whoever used this address with Witness has removed it". Ask the person for the one they use now.
-  If a new employee has been given the address, there is no way yet to clear it for them.
-- Do not roll the API back to a release from before second sign-ins. It cannot read an account that
-  has no address of its own.
+  After 90 days the address can be invited for somebody new. Until then there is no way to clear it.
+- Their pending invitations at that address have ended. Send them again to the one they use now.
+- Do not roll the API back to a release from before second sign-ins. See
+  [the deployment and recovery plan](SECOND_SIGN_IN_MIGRATION.md).
 
 No registration or password reset can grant an organisation role, platform role, or
 `payment:settle` authority.

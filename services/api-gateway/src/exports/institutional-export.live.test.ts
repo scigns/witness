@@ -32,6 +32,7 @@ import { KnowledgeCandidatesService } from '../knowledge/knowledge-candidates.se
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { endSignIns, liveSession } from '../../test/live-session.js';
 import { PersonalWorkspacesService } from '../personal-workspaces/personal-workspaces.service.js';
 import { ExportsService } from './exports.service.js';
 import { InstitutionalExportService } from './institutional-export.service.js';
@@ -77,7 +78,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
   const former = { id: randomUUID(), displayName: 'Former Account' };
   const replacement = { id: randomUUID(), displayName: 'Replacement Account' };
   const users = [admin, colleague, former, replacement];
-  const principal: Principal = {
+  let principal: Principal = {
     subject: `user:${admin.id}`,
     displayName: admin.displayName,
     kind: 'human',
@@ -212,6 +213,8 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
         data: { ...user, email: `${user.id}@test.example`, accountState: 'active' },
       });
     }
+    const signedIn = await liveSession(db, admin.id, { personal: true });
+    principal = { ...principal, sessionId: signedIn.sessionId };
     await new PersonalWorkspacesService(db).ensure({ ...admin, email: '' } as never);
     const own = await db.organisation.findUniqueOrThrow({
       where: { personalOwnerId: admin.id },
@@ -321,6 +324,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     await db.billingAccount.deleteMany({ where: { organisationId } });
     await db.workspace.deleteMany({ where: { organisationId } });
     await db.organisation.deleteMany({ where: { id: organisationId } });
+    await endSignIns(db, [admin.id]);
     await db.user.deleteMany({ where: { id: userId } });
     await db.actor.deleteMany({ where: actors });
     await db.$disconnect();

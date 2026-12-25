@@ -40,6 +40,7 @@ import type { Request, Response } from 'express';
 import {
   addSignInRequestSchema,
   confirmErasureRequestSchema,
+  confirmPersonalSignInRequestSchema,
   setNotificationAddressRequestSchema,
   setRetentionPeriodRequestSchema,
   updateOwnProfileRequestSchema,
@@ -53,6 +54,7 @@ import {
 import type { WitnessConfig } from '@witness/config';
 
 import type { Principal } from '../authz/authorization.port.js';
+import { notPersonal, sessionEnded } from '../infrastructure/sign-in-reach.helper.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 import {
   AuthenticationDeniedError,
@@ -250,8 +252,7 @@ export class CurrentUserController {
 
   @Get()
   async me(@Req() request: Request): Promise<CurrentUserView> {
-    const userId = await this.requireSessionUserId(request);
-    return toCurrentUserView(await this.authentication.getCurrentUser(userId));
+    return (await this.requireAccount(request)).view;
   }
 
   /**
@@ -262,7 +263,7 @@ export class CurrentUserController {
    */
   @Patch()
   async updateProfile(@Req() request: Request, @Body() body: unknown): Promise<CurrentUserView> {
-    const userId = await this.requireSessionUserId(request);
+    const { userId, sessionId } = await requireSession(this.sessions, request);
     const parsed = updateOwnProfileRequestSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -275,30 +276,30 @@ export class CurrentUserController {
       });
     }
 
-    return toCurrentUserView(await this.authentication.updateProfile(userId, parsed.data));
+    return toCurrentUserView(
+      await this.authentication.updateProfile(userId, sessionId, parsed.data),
+    );
   }
 
   /** Create the signed-in person's own workspace, once. It has no input: it can only ever be theirs. */
   @Post('personal-workspace')
   @HttpCode(200)
   async createPersonalWorkspace(@Req() request: Request): Promise<CurrentUserView> {
-    const userId = await this.requireSessionUserId(request);
-    const owner = toCurrentUserView(await this.authentication.getCurrentUser(userId));
-    await this.personalWorkspaces.ensure(owner);
-    return toCurrentUserView(await this.authentication.getCurrentUser(userId));
+    await this.personalWorkspaces.ensure((await this.requireOwner(request)).owner);
+    return (await this.requireAccount(request)).view;
   }
 
   /** The signed-in person's copy of their own data. It has no input: it can only ever be theirs. */
   @Get('export')
   async exportPersonalData(@Req() request: Request, @Res() response: Response): Promise<void> {
-    const owner = await this.requireOwner(request);
+    const { owner } = await this.requireOwner(request);
     await this.personalExport.write(owner, () => startDownload(response, 'witness-my-data'));
   }
 
   /** What is past the period the owner set for themselves. */
   @Get('personal-workspace/retention')
   async personalRetention(@Req() request: Request): Promise<RetentionView> {
-    return this.retention.view({ ownerId: (await this.requireOwner(request)).id });
+    return this.retention.view({ ownerId: (await this.requireOwner(request)).owner.id });
   }
 
   @Put('personal-workspace/retention')
@@ -306,7 +307,7 @@ export class CurrentUserController {
     @Req() request: Request,
     @Body() body: unknown,
   ): Promise<RetentionView> {
-    const owner = await this.requireOwner(request);
+    const { owner, principal } = await this.requireOwner(request);
     const parsed = setRetentionPeriodRequestSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException({
@@ -316,7 +317,7 @@ export class CurrentUserController {
         },
       });
     }
-    return this.retention.setPeriod({ ownerId: owner.id }, parsed.data.months, principalOf(owner));
+    return this.retention.setPeriod({ ownerId: owner.id }, parsed.data.months, principal);
   }
 
   /** What would go, for the owner about to confirm it. Refused if it may not. */
@@ -326,8 +327,8 @@ export class CurrentUserController {
     @Param('type', new ParseEnumPipe(RETAINED_TYPE_PARAM)) type: RetainedType,
     @Param('itemId', ParseUUIDPipe) itemId: string,
   ): Promise<ErasurePreviewView> {
-    const owner = await this.requireOwner(request);
-    return this.erasure.preview({ ownerId: owner.id }, type, itemId, principalOf(owner));
+    const { owner, principal } = await this.requireOwner(request);
+    return this.erasure.preview({ ownerId: owner.id }, type, itemId, principal);
   }
 
   /** The owner's confirmation of what they were shown. It cannot be undone, and needs no period to have ended. */
@@ -339,7 +340,7 @@ export class CurrentUserController {
     @Param('itemId', ParseUUIDPipe) itemId: string,
     @Body() body: unknown,
   ): Promise<RetentionView> {
-    const owner = await this.requireOwner(request);
+    const { owner, principal } = await this.requireOwner(request);
     const parsed = confirmErasureRequestSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException({
@@ -350,18 +351,34 @@ export class CurrentUserController {
       });
     }
     const place = { ownerId: owner.id };
-    await this.erasure.erase(place, type, itemId, parsed.data.plan, principalOf(owner));
+    await this.erasure.erase(place, type, itemId, parsed.data.plan, principal);
     return this.retention.view({ ownerId: owner.id });
   }
 
-  /** The account signed in, refused if it is suspended or closed. */
-  private async requireOwner(request: Request): Promise<CurrentUserView> {
-    const userId = await this.requireSessionUserId(request);
-    return toCurrentUserView(await this.authentication.getCurrentUser(userId));
+  /**
+   * The owner, for what is private to them: refused if the account is
+   * suspended or closed, and unless a personal sign-in is asking (ADR-0036).
+   */
+  private async requireOwner(
+    request: Request,
+  ): Promise<{ owner: CurrentUserView; principal: Principal }> {
+    const { view, sessionId } = await this.requireAccount(request);
+    if (view.personalAccess !== 'open') {
+      throw notPersonal({ limited: view.personalAccess === 'use_personal_sign_in' });
+    }
+    const { id, displayName } = view;
+    return {
+      owner: view,
+      principal: { subject: `user:${id}`, displayName, kind: 'human', roles: [], sessionId },
+    };
   }
 
-  private async requireSessionUserId(request: Request): Promise<string> {
-    return (await requireSession(this.sessions, request)).userId;
+  private async requireAccount(
+    request: Request,
+  ): Promise<{ view: CurrentUserView; sessionId: string }> {
+    const { userId, sessionId } = await requireSession(this.sessions, request);
+    const view = toCurrentUserView(await this.authentication.getCurrentUser(userId, sessionId));
+    return { view, sessionId };
   }
 }
 
@@ -394,11 +411,26 @@ export class SignInsController {
         },
       });
     }
-    await this.signIns.assertMayChange(userId, token);
+    const { sessionId } = await this.signIns.assertMayChange(userId, token);
     return this.authentication.startLogin('login', undefined, {
-      linkingUserId: userId,
+      linkingSessionId: sessionId,
       linkingPersonal: parsed.data.personal === 'new',
     });
+  }
+
+  /** The owner's word that the sign-in in use is theirs alone, whoever employs them. */
+  @Put('personal')
+  async confirmPersonal(@Req() request: Request, @Body() body: unknown): Promise<SignInsView> {
+    const { userId, token } = await this.requireAccount(request);
+    if (!confirmPersonalSignInRequestSchema.safeParse(body).success) {
+      throw new BadRequestException({
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: 'Confirm that you alone control this sign-in, whoever you work for.',
+        },
+      });
+    }
+    return this.signIns.confirmPersonal(userId, token);
   }
 
   /** Where Witness writes to: only ever an address already on the account. */
@@ -425,7 +457,7 @@ export class SignInsController {
 
   private async requireAccount(request: Request): Promise<{ userId: string; token: string }> {
     const session = await requireSession(this.sessions, request);
-    toCurrentUserView(await this.authentication.getCurrentUser(session.userId));
+    toCurrentUserView(await this.authentication.getCurrentUser(session.userId, session.sessionId));
     return session;
   }
 }
@@ -433,7 +465,7 @@ export class SignInsController {
 async function requireSession(
   sessions: SessionService,
   request: Request,
-): Promise<{ userId: string; token: string }> {
+): Promise<{ userId: string; sessionId: string; token: string }> {
   const token = sessionToken(request);
   if (token === null) {
     throw new UnauthorizedException({
@@ -453,17 +485,15 @@ async function requireSession(
     });
   }
 
-  return { userId: session.userId, token };
-}
-
-function principalOf({ id, displayName }: CurrentUserView): Principal {
-  return { subject: `user:${id}`, displayName, kind: 'human', roles: [] };
+  return { userId: session.userId, sessionId: session.sessionId, token };
 }
 
 function toCurrentUserView(currentUser: CurrentUserResult): CurrentUserView {
   switch (currentUser.status) {
     case 'ok':
       return currentUser.view;
+    case 'signed_out':
+      throw sessionEnded();
     case 'not_found':
       // The session token was valid, but its account no longer is —
       // defensive only: `AuthSession.user` has `onDelete: Restrict`, so a

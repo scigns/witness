@@ -2851,6 +2851,12 @@ export const authApi = {
       method: 'PUT',
       body: JSON.stringify({ signInId }),
     }),
+  /** The owner's word that the one in use is theirs alone, whoever employs them. */
+  confirmPersonalSignIn: (): Promise<SignInsView> =>
+    request('/api/v1/me/sign-ins/personal', null, {
+      method: 'PUT',
+      body: JSON.stringify({ controlledByMeAlone: true }),
+    }),
   removeSignIn: (id: string): Promise<SignInsView> =>
     request(`/api/v1/me/sign-ins/${encodeURIComponent(id)}`, null, { method: 'DELETE' }),
 

@@ -22,6 +22,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Principal } from '../authz/authorization.port.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { WHOLE_ACCOUNT } from '../infrastructure/sign-in-reach.helper.js';
+import { endSignIns, liveSession, type LiveSession } from '../../test/live-session.js';
 import { WorkspaceMembershipsService } from '../workspace-memberships/workspace-memberships.service.js';
 import { WorkspaceInvitationsService } from './workspace-invitations.service.js';
 
@@ -78,12 +80,16 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
     roles: [],
   };
 
+  const sessions = new Map<string, LiveSession>();
+  const sessionOf = (userId: string) => sessions.get(userId)!;
+
   async function createUser(email: string): Promise<string> {
     const id = randomUUID();
     await db.user.create({
       data: { id, email, displayName: email.split('@')[0] ?? email, accountState: 'active' },
     });
     createdUserIds.push(id);
+    sessions.set(id, await liveSession(db, id, { email }));
     return id;
   }
 
@@ -191,7 +197,7 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
     await db.workspaceInvitation.deleteMany({
       where: { workspaceId: { in: [workspaceAId, workspaceA2Id, workspaceBId] } },
     });
-    await db.authSession.deleteMany({ where: { userId: { in: createdUserIds } } });
+    await endSignIns(db, createdUserIds);
     await db.roleAssignment.deleteMany({ where: { organisationId: organisationAId } });
     await db.organisationMembership.deleteMany({
       where: { organisationId: { in: [organisationAId, organisationBId] } },
@@ -257,12 +263,12 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
         roles: [],
       };
 
-      const accepted = await svc.accept(rawToken, userId, [email], userPrincipal);
+      const accepted = await svc.accept(rawToken, sessionOf(userId), userPrincipal);
       expect(accepted.workspaceId).toBe(workspaceAId);
       expect(accepted.role).toBe('reviewer');
 
       // 3: replay — same token, same invitation, now already accepted.
-      await expect(svc.accept(rawToken, userId, [email], userPrincipal)).rejects.toThrow();
+      await expect(svc.accept(rawToken, sessionOf(userId), userPrincipal)).rejects.toThrow();
 
       // 7: reviewer does not become an Organisation A member.
       const orgMembership = await db.organisationMembership.findUnique({
@@ -348,12 +354,16 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
         { invitedEmail: email, role: 'reader', affiliationType: 'independent' },
         ADMIN_PRINCIPAL,
       );
-      const accept = () => svc.accept(tokens[0] as string, userId, [email], principal);
+      const accept = () => svc.accept(tokens[0] as string, sessionOf(userId), principal);
       const tiers = () =>
-        new RoleResolutionService(db).scopedGrantTiers(userId, {
-          type: 'workspace',
-          workspaceId: workspaceA2Id,
-        });
+        new RoleResolutionService(db).scopedGrantTiers(
+          userId,
+          {
+            type: 'workspace',
+            workspaceId: workspaceA2Id,
+          },
+          WHOLE_ACCOUNT,
+        );
 
       // Still an internal member: an invitation must not rewrite that.
       await expect(accept()).rejects.toMatchObject({
@@ -429,7 +439,7 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
         kind: 'human',
         roles: [],
       };
-      await expect(svc.accept(rawToken, userId, [email], userPrincipal)).rejects.toThrow();
+      await expect(svc.accept(rawToken, sessionOf(userId), userPrincipal)).rejects.toThrow();
 
       const membership = await db.workspaceMembership.findFirst({
         where: { userId, workspaceId: workspaceAId },
@@ -476,10 +486,10 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
 
       // Neither the original nor the resent token works once revoked.
       await expect(
-        svc.accept(firstToken as string, userId, [email], userPrincipal),
+        svc.accept(firstToken as string, sessionOf(userId), userPrincipal),
       ).rejects.toThrow();
       await expect(
-        svc.accept(secondToken as string, userId, [email], userPrincipal),
+        svc.accept(secondToken as string, sessionOf(userId), userPrincipal),
       ).rejects.toThrow();
 
       // No membership or role was ever created for a revoked invitation.
@@ -513,7 +523,7 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
       // there is no request field that could carry a different email; this
       // proves the email-match check actually fires for a real mismatch.
       await expect(
-        svc.accept(rawToken, attackerId, [attackerEmail], attackerPrincipal),
+        svc.accept(rawToken, sessionOf(attackerId), attackerPrincipal),
       ).rejects.toThrow();
 
       const noGrant = await db.roleAssignment.findFirst({ where: { userId: attackerId } });
@@ -529,7 +539,7 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
         kind: 'human',
         roles: [],
       };
-      const accepted = await svc.accept(rawToken, userId, [email], userPrincipal);
+      const accepted = await svc.accept(rawToken, sessionOf(userId), userPrincipal);
       expect(accepted.role).toBe('admin');
       expect(accepted.workspaceId).toBe(workspaceAId);
     });
@@ -553,9 +563,9 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
       };
 
       const results = await Promise.allSettled([
-        svc.accept(rawToken, userId, [email], userPrincipal),
-        svc.accept(rawToken, userId, [email], userPrincipal),
-        svc.accept(rawToken, userId, [email], userPrincipal),
+        svc.accept(rawToken, sessionOf(userId), userPrincipal),
+        svc.accept(rawToken, sessionOf(userId), userPrincipal),
+        svc.accept(rawToken, sessionOf(userId), userPrincipal),
       ]);
 
       const fulfilled = results.filter((r) => r.status === 'fulfilled');
@@ -607,7 +617,7 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
         kind: 'human',
         roles: [],
       };
-      await svc.accept(rawToken, userId, [email], userPrincipal);
+      await svc.accept(rawToken, sessionOf(userId), userPrincipal);
 
       const orgMembership = await db.organisationMembership.findUnique({
         where: { organisationId_userId: { organisationId: organisationAId, userId } },
@@ -680,7 +690,7 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
           kind: 'human',
           roles: [],
         };
-        const result = await svc.accept(rawToken, userId, [invitee.email], userPrincipal);
+        const result = await svc.accept(rawToken, sessionOf(userId), userPrincipal);
         expect(result.role).toBe(invitee.role);
         accepted.push({ key: invitee.key, userId });
       }
@@ -779,7 +789,7 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
       // Every captured token attempts to accept. Last-write-wins on the
       // single tokenHash column means at most one can ever match.
       const results = await Promise.allSettled(
-        capturedTokens.map((token) => svc.accept(token, userId, [email], userPrincipal)),
+        capturedTokens.map((token) => svc.accept(token, sessionOf(userId), userPrincipal)),
       );
       const fulfilled = results.filter((r) => r.status === 'fulfilled');
       expect(fulfilled.length).toBeLessThanOrEqual(1);
@@ -815,23 +825,31 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
         kind: 'human',
         roles: [],
       };
-      await svc.accept(rawToken, userId, [email], userPrincipal);
+      await svc.accept(rawToken, sessionOf(userId), userPrincipal);
 
       const resolution = new RoleResolutionService(db);
-      const organisationTiers = await resolution.scopedGrantTiers(userId, {
-        type: 'organisation',
-        organisationId: organisationAId,
-      });
+      const organisationTiers = await resolution.scopedGrantTiers(
+        userId,
+        {
+          type: 'organisation',
+          organisationId: organisationAId,
+        },
+        WHOLE_ACCOUNT,
+      );
       expect(organisationTiers).toEqual([]);
 
       // Billing routes (BillingController, InvoicesController) resolve to
       // an *organisation* scope — never workspace — so an empty
       // organisation-tier set here is the actual authorization-layer proof,
       // not an inference from row shape.
-      const workspaceTiers = await resolution.scopedGrantTiers(userId, {
-        type: 'workspace',
-        workspaceId: workspaceAId,
-      });
+      const workspaceTiers = await resolution.scopedGrantTiers(
+        userId,
+        {
+          type: 'workspace',
+          workspaceId: workspaceAId,
+        },
+        WHOLE_ACCOUNT,
+      );
       expect(workspaceTiers).toContain('admin');
     });
 
@@ -883,16 +901,24 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
         // scopes a session's workspace touches.
         const resolution = new RoleResolutionService(db);
         expect(
-          await resolution.scopedGrantTiers(participantUserId, {
-            type: 'workspace',
-            workspaceId: workspaceAId,
-          }),
+          await resolution.scopedGrantTiers(
+            participantUserId,
+            {
+              type: 'workspace',
+              workspaceId: workspaceAId,
+            },
+            WHOLE_ACCOUNT,
+          ),
         ).toEqual([]);
         expect(
-          await resolution.scopedGrantTiers(participantUserId, {
-            type: 'organisation',
-            organisationId: organisationAId,
-          }),
+          await resolution.scopedGrantTiers(
+            participantUserId,
+            {
+              type: 'organisation',
+              organisationId: organisationAId,
+            },
+            WHOLE_ACCOUNT,
+          ),
         ).toEqual([]);
 
         // 3. There is no such thing as a session-scoped role assignment to

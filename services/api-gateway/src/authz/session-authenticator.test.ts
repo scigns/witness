@@ -12,6 +12,7 @@ import type { PrismaService } from '../infrastructure/prisma.service.js';
 import { SessionService } from '../authn/session.service.js';
 import { RoleResolutionService } from './role-resolution.service.js';
 import { SessionAuthenticator } from './session-authenticator.js';
+import { ONE_SIGN_IN } from '../../test/one-sign-in.js';
 
 const USER_1 = 'user-1';
 const ORG_1 = 'org-1';
@@ -54,7 +55,10 @@ function fakePrisma(options: {
         const row = sessions.find((s) => s['tokenHash'] === where.tokenHash);
         return row === undefined ? null : { ...row };
       },
+      findFirst: async ({ where }: { where: { id: string } }) =>
+        sessions.some((s) => s['id'] === where.id) ? { identityLink: null } : null,
     },
+    identityLink: ONE_SIGN_IN.identityLink,
     user: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         if (where.id !== USER_1) return null;
@@ -79,9 +83,9 @@ function fakePrisma(options: {
       }) => {
         calls.organisationFindMany += 1;
         if (where.userId !== USER_1) return [];
-        return organisationMemberships.filter((m) =>
-          where.organisationId.in.includes(m.organisationId),
-        );
+        return organisationMemberships
+          .filter((m) => where.organisationId.in.includes(m.organisationId))
+          .map((m) => ({ ...m, organisation: { personalOwnerId: null } }));
       },
     },
     workspaceMembership: {
@@ -93,7 +97,7 @@ function fakePrisma(options: {
           .map((m) => ({
             ...m,
             affiliationType: 'independent',
-            workspace: { organisation: { memberships: [] } },
+            workspace: { organisation: { personalOwnerId: null, memberships: [] } },
           }));
       },
     },

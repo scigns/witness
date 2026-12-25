@@ -18,7 +18,7 @@ import { SignIns } from '@/components/sign-ins';
 import { Avatar, Button, Card, ErrorNotice } from '@/components/ui';
 
 export default function ProfilePage() {
-  const { status, currentUser } = useAuth();
+  const { status, currentUser, refresh } = useAuth();
 
   const [bio, setBio] = useState('');
   const [saving, setSaving] = useState(false);
@@ -41,6 +41,7 @@ export default function ProfilePage() {
     return <ErrorNotice message="Sign in to see your profile." />;
   }
 
+  const limited = currentUser.personalAccess === 'use_personal_sign_in';
   const hasPersonalWorkspace = currentUser.workspaces.some((w) => w.personal);
 
   const save = async () => {
@@ -92,6 +93,7 @@ export default function ProfilePage() {
             id="bio"
             rows={4}
             maxLength={1000}
+            readOnly={limited}
             value={bio}
             onChange={(event) => setBio(event.target.value)}
             placeholder="Your background, what you care about, what perspective you bring…"
@@ -100,16 +102,36 @@ export default function ProfilePage() {
         </div>
 
         <div className="flex items-center gap-3">
-          <Button variant="primary" disabled={saving} onClick={() => void save()}>
+          <Button variant="primary" disabled={saving || limited} onClick={() => void save()}>
             {saving ? 'Saving…' : 'Save'}
           </Button>
+          {limited && (
+            <span className="text-sm">Sign in with your personal sign-in to change this.</span>
+          )}
           {saved && <span className="text-sm text-emerald-700 dark:text-emerald-400">Saved.</span>}
         </div>
       </Card>
 
-      <SignIns />
-      <PersonalDataExport hasPersonalWorkspace={hasPersonalWorkspace} />
-      {hasPersonalWorkspace && <OwnRetentionControl />}
+      <SignIns onPersonal={() => void refresh()} />
+      {currentUser.personalAccess === 'open' ? (
+        <>
+          <PersonalDataExport hasPersonalWorkspace={hasPersonalWorkspace} />
+          {hasPersonalWorkspace && <OwnRetentionControl />}
+        </>
+      ) : (
+        <section aria-labelledby="private-heading" className="space-y-3">
+          <h2 id="private-heading" className="text-lg font-semibold">
+            My private data
+          </h2>
+          <Card className="text-sm">
+            <p>
+              {limited
+                ? 'Sign in with your personal sign-in to open your personal workspace, or to download or delete what is yours.'
+                : 'Set up a personal sign-in above to open or create a personal workspace, or to download or delete what is yours. Anything already there is kept.'}
+            </p>
+          </Card>
+        </section>
+      )}
     </div>
   );
 }

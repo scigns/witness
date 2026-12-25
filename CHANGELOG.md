@@ -49,12 +49,15 @@ own subsection, regardless of size — those changes carry obligations for opera
   They can also set a period in My profile that lists old items as a reminder. No administrator can do
   either for them. It erases the same things, and is refused behind community-restricted knowledge.
 - A second sign-in: anyone can add another verified address to their account from My profile, say which
-  one is personal, choose where Witness writes to them, and remove one they no longer control. Only a
-  personal sign-in can change these once there is one. Removing one signs the account out everywhere
-  else and ends its recording links. After that Witness never writes to that address, apart from one
-  notice without details, administrators see no address for the person, and it cannot be invited until
-  somebody proves it on an account. Migration `20261225120000_second_sign_in` is additive, but **do not
-  return to an older API once anyone has removed a sign-in**: it cannot read their account (ADR-0036).
+  one is personal, choose where Witness writes to them, and remove one they no longer control.
+  **Only a personal sign-in opens a personal workspace, its export, deletion and retention, or changes
+  the account's settings.** Beside one, a work sign-in reaches only the memberships given to it. With
+  only a work sign-in, an existing personal workspace is kept and stays closed until its owner sets up
+  a personal one. An address belongs to one account at most. Removing one signs the account out
+  everywhere else, ends its recording links and the invitations sent to it, and Witness never writes
+  there again, apart from one notice without details. Migration `20261225120000_second_sign_in`:
+  **stop the older API first and never return to it**
+  ([plan](docs/operations/SECOND_SIGN_IN_MIGRATION.md), ADR-0036).
 - Optional last day of access on a workspace membership, set from the program's Manage page.
 - Ending an organisation membership first shows what the person answers for. Their sessions can be
   given to a colleague, and an administrator can take over their pending invitations.

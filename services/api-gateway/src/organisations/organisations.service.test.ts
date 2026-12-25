@@ -15,6 +15,7 @@ import type { Principal } from '../authz/authorization.port.js';
 import { OrganisationsService } from './organisations.service.js';
 import type { StorageQuotaService } from './storage-quota.service.js';
 import type { ConsentTemplatesService } from '../consent-templates/consent-templates.service.js';
+import { ONE_SIGN_IN, SESSION_ID } from '../../test/one-sign-in.js';
 
 function fakeConsentTemplates(): ConsentTemplatesService & { create: ReturnType<typeof vi.fn> } {
   return { create: vi.fn().mockResolvedValue(undefined) } as unknown as ConsentTemplatesService & {
@@ -44,6 +45,7 @@ const USER_1 = '33333333-3333-4333-8333-333333333333';
 
 const SESSION_PRINCIPAL: Principal = {
   subject: `user:${USER_1}`,
+  sessionId: SESSION_ID,
   displayName: 'Real Session User',
   kind: 'human',
   roles: [],
@@ -137,6 +139,7 @@ function fakePrisma(options: {
   };
 
   const tx = {
+    ...ONE_SIGN_IN,
     organisation: organisationOps,
     billingAccount: {
       create: async ({
@@ -167,7 +170,6 @@ function fakePrisma(options: {
       },
     },
     removedAddress: { count: async () => 0 },
-    identityLink: { count: async () => 0 },
     user: {
       findUnique: async ({ where }: { where: { email: string } }) =>
         users.find((u) => u.email === where.email) ?? null,
@@ -219,6 +221,7 @@ function fakePrisma(options: {
   };
 
   const prisma = {
+    ...ONE_SIGN_IN,
     organisation: {
       findMany: async ({ where }: { where?: { id?: { in: string[] } } }) => {
         const rows = organisations.map((o) => ({ ...o }));

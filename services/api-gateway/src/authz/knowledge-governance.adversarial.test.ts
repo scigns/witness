@@ -29,6 +29,7 @@ import { PolicyEnforcementService } from './policy-enforcement.service.js';
 import { PolicyEngineService } from './policy-engine.service.js';
 import { RoleResolutionService } from './role-resolution.service.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
+import { ONE_SIGN_IN, SESSION_ID } from '../../test/one-sign-in.js';
 
 const PLATFORM_ADMIN_USER = 'platform-admin-1';
 const WORKSPACE = 'workspace-1';
@@ -51,6 +52,7 @@ const KNOWLEDGE_ACTIONS = [
  */
 function platformOnlyPrisma(): PrismaService {
   return {
+    ...ONE_SIGN_IN,
     roleAssignment: {
       findMany: async ({
         where,
@@ -74,7 +76,10 @@ function platformOnlyPrisma(): PrismaService {
       findMany: async () => [],
     },
     workspace: {
-      findUnique: async () => ({ organisationId: ORGANISATION }),
+      findUnique: async () => ({
+        organisationId: ORGANISATION,
+        organisation: { personalOwnerId: null },
+      }),
     },
   } as unknown as PrismaService;
 }
@@ -92,6 +97,7 @@ async function realService(): Promise<PolicyEnforcementService> {
 
 const PLATFORM_ADMIN_PRINCIPAL: Principal = {
   subject: `user:${PLATFORM_ADMIN_USER}`,
+  sessionId: SESSION_ID,
   displayName: 'Platform Administrator',
   kind: 'human',
   roles: [],
@@ -126,6 +132,7 @@ describe('ATTACK — a platform-scope admin cannot reach knowledge governance ac
 
   it('the same platform admin IS granted an org-scoped admin action once given a real organisation-scoped assignment — proving the denial above is about scope, not a broken test double', async () => {
     const prisma = {
+      ...ONE_SIGN_IN,
       roleAssignment: {
         findMany: async ({
           where,
@@ -139,11 +146,16 @@ describe('ATTACK — a platform-scope admin cannot reach knowledge governance ac
         },
       },
       organisationMembership: {
-        findUnique: async () => ({ state: 'active' }),
+        findUnique: async () => ({ state: 'active', organisation: { personalOwnerId: null } }),
         findMany: async () => [{ organisationId: ORGANISATION, state: 'active' }],
       },
       workspaceMembership: { findUnique: async () => null, findMany: async () => [] },
-      workspace: { findUnique: async () => ({ organisationId: ORGANISATION }) },
+      workspace: {
+        findUnique: async () => ({
+          organisationId: ORGANISATION,
+          organisation: { personalOwnerId: null },
+        }),
+      },
     } as unknown as PrismaService;
 
     const roleResolution = new RoleResolutionService(prisma);

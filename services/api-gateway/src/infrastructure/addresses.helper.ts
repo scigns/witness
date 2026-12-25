@@ -10,42 +10,91 @@
 import { ConflictException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 
+import type { Actor } from '@witness/domain';
+
+import { appendAuditEvent } from './audit.helper.js';
 import { sha256 } from './hashing.js';
+import { lockOrganisationMembership } from './membership-lock.helper.js';
 
 type Tx = Prisma.TransactionClient;
 
+/**
+ * How long a removed address is left alone. After that it may be given to a
+ * new person's account, which starts empty: whatever was addressed to the last
+ * holder ended when they removed it.
+ */
+const REMOVED_FOR_MS = 90 * 24 * 60 * 60_000;
+
 /** The addresses the account's owner has proved they can read. */
 export async function verifiedAddresses(tx: Tx, userId: string): Promise<string[]> {
-  const [user, links] = await Promise.all([
-    tx.user.findUnique({ where: { id: userId }, select: { email: true } }),
-    tx.identityLink.findMany({ where: { userId }, select: { email: true } }),
-  ]);
-  const addresses = new Set(links.flatMap(({ email }) => (email === null ? [] : [email])));
-  // A sign-in last used before addresses were kept came with the account's own.
-  const olderSignIn = links.length === 0 || links.some(({ email }) => email === null);
-  if (olderSignIn && user !== null && user.email !== null) addresses.add(user.email);
-  return [...addresses];
+  const links = await tx.identityLink.findMany({ where: { userId }, select: { email: true } });
+  return [...new Set(links.flatMap(({ email }) => (email === null ? [] : [email])))];
 }
 
-/** Read this when sending, never when queueing: it may have changed since. */
+/**
+ * Where to write to this person, or `null` for nowhere. Read it when sending,
+ * never when queueing. An address the account no longer holds is never given,
+ * whatever is recorded as chosen.
+ */
 export async function notificationAddress(tx: Tx, userId: string): Promise<string | null> {
   const user = await tx.user.findUnique({
     where: { id: userId },
-    select: { email: true, notificationEmail: true },
+    select: { email: true, notificationEmail: true, accountState: true },
   });
-  return user?.notificationEmail ?? user?.email ?? null;
+  if (user === null) return null;
+  // Invited and never signed in: an administrator gave this address for them.
+  if (user.accountState === 'invited') return user.email;
+  const current = await verifiedAddresses(tx, userId);
+  const chosen = [user.notificationEmail, user.email];
+  return chosen.find((address) => address !== null && current.includes(address)) ?? null;
+}
+
+/**
+ * Holds addresses still for the rest of the transaction, so that inviting one
+ * and taking it off an account happen one after the other. Feature-detected
+ * for the in-memory test doubles, as in `audit.helper.ts`.
+ */
+export async function lockAddresses(tx: Tx, addresses: readonly string[]): Promise<void> {
+  if (typeof tx.$executeRaw !== 'function') return;
+  for (const address of [...new Set(addresses.map((one) => one.trim().toLowerCase()))].sort()) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('address'), hashtext(${address}))`;
+  }
+}
+
+/** The one account an address belongs to, however it came by it. */
+export async function ownerOf(tx: Tx, address: string): Promise<string | null> {
+  const row = await tx.accountAddress.findUnique({ where: { address: address.toLowerCase() } });
+  return row?.userId ?? null;
+}
+
+/**
+ * The sign-in a membership is given to: the one with the address the giver
+ * knows the account by, or the only one there is. With neither, `null`, and
+ * then only a personal sign-in reaches it.
+ */
+export async function signInGivenTo(tx: Tx, userId: string): Promise<string | null> {
+  const user = await tx.user.findUnique({ where: { id: userId }, select: { email: true } });
+  const links = await tx.identityLink.findMany({
+    where: { userId },
+    orderBy: [{ linkedAt: 'asc' }, { id: 'asc' }],
+    select: { id: true, email: true },
+  });
+  const known = links.find(({ email }) => email !== null && email === user?.email);
+  return known?.id ?? (links.length === 1 ? links[0]!.id : null);
 }
 
 /**
  * Makes the account agree with the sign-ins it has now. The caller holds the
- * account's lock. An address that is no longer on it stops being where Witness
- * writes and what organisations see. They are not shown another in its place:
- * a former employer would learn the private one.
+ * account's lock and has locked `removed`. An address that is no longer on it
+ * stops being where Witness writes and what organisations see, and invitations
+ * still waiting there end. Nobody is shown another in its place: a former
+ * employer would learn the private one.
  */
 export async function settleAddresses(
   tx: Tx,
   userId: string,
-  change: { readonly removed: string | null; readonly fallback: string },
+  change: { readonly removed: string | null; readonly fallback: string | null },
+  actor: Actor,
   now: Date,
 ): Promise<void> {
   const user = await tx.user.findUniqueOrThrow({
@@ -53,34 +102,74 @@ export async function settleAddresses(
     select: { email: true, notificationEmail: true },
   });
   const current = new Set(await verifiedAddresses(tx, userId));
-  const gone = [change.removed, user.email, user.notificationEmail].filter(
-    (address): address is string => address !== null && !current.has(address),
+  const gone = new Set(
+    [change.removed, user.email, user.notificationEmail].filter(
+      (address): address is string => address !== null && !current.has(address),
+    ),
   );
   const writesTo = user.notificationEmail ?? user.email;
   await tx.user.update({
     where: { id: userId },
     data: {
-      ...(user.email !== null && gone.includes(user.email) ? { email: null } : {}),
-      ...(writesTo === null || gone.includes(writesTo)
-        ? { notificationEmail: change.fallback }
-        : {}),
+      ...(user.email !== null && gone.has(user.email) ? { email: null } : {}),
+      ...(writesTo === null || gone.has(writesTo) ? { notificationEmail: change.fallback } : {}),
     },
   });
-  for (const addressHash of new Set(gone.map((address) => sha256(address)))) {
+  for (const address of gone) {
+    const addressHash = sha256(address);
     await tx.removedAddress.upsert({
       where: { addressHash },
       create: { addressHash, removedAt: now },
       update: { removedAt: now },
     });
+    await endInvitationsTo(tx, userId, address, actor, now);
   }
   await tx.removedAddress.deleteMany({
     where: { addressHash: { in: [...current].map((address) => sha256(address)) } },
   });
 }
 
+/** They were for whoever had the address then, and not for whoever has it next. */
+async function endInvitationsTo(
+  tx: Tx,
+  userId: string,
+  address: string,
+  actor: Actor,
+  at: Date,
+): Promise<void> {
+  const reason = 'address_removed';
+  const invitations = await tx.$queryRaw<{ id: string; workspaceId: string }[]>`
+    UPDATE "workspace_invitation"
+    SET "status" = 'revoked', "revoked_at" = ${at}, "updated_at" = ${at}
+    WHERE lower("invited_email") = ${address} AND "status" = 'pending'
+    RETURNING "id", "workspace_id" AS "workspaceId"`;
+  for (const { id, workspaceId } of invitations) {
+    const metadata = { workspaceId, reason };
+    const event = { action: 'workspace_invitation.revoked', actor, metadata } as const;
+    await appendAuditEvent(tx, 'workspace_invitation', id, event, at);
+  }
+
+  const waiting = await tx.invitationNotification.findMany({
+    where: { userId, recipientEmail: { equals: address, mode: 'insensitive' } },
+    select: { membershipId: true },
+  });
+  for (const { membershipId } of waiting) {
+    await lockOrganisationMembership(tx, membershipId);
+    const { count } = await tx.organisationMembership.updateMany({
+      where: { id: membershipId, state: 'on_hold' },
+      data: { state: 'revoked', updatedAt: at },
+    });
+    if (count === 0) continue;
+    const metadata = { from: 'on_hold', to: 'revoked', reason };
+    const event = { action: 'organisation_membership.state_changed', actor, metadata } as const;
+    await appendAuditEvent(tx, 'organisation_membership', membershipId, event, at);
+  }
+}
+
 export async function wasRemoved(tx: Tx, email: string): Promise<boolean> {
   const addressHash = sha256(email.trim().toLowerCase());
-  return (await tx.removedAddress.count({ where: { addressHash } })) > 0;
+  const since = new Date(Date.now() - REMOVED_FOR_MS);
+  return (await tx.removedAddress.count({ where: { addressHash, removedAt: { gt: since } } })) > 0;
 }
 
 /** Before inviting an address: a removed one would reach whoever has it now. */
@@ -100,7 +189,7 @@ export async function assertMayBeWrittenTo(tx: Tx, email: string): Promise<void>
 /** Before opening an account for an address that no account is known by. */
 export async function assertMayOpenAccount(tx: Tx, email: string): Promise<void> {
   await assertMayBeWrittenTo(tx, email);
-  if ((await tx.identityLink.count({ where: { email } })) > 0) {
+  if ((await ownerOf(tx, email)) !== null) {
     throw new ConflictException({
       error: {
         code: 'DUPLICATE_EMAIL',
