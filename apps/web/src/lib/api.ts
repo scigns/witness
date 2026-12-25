@@ -843,6 +843,33 @@ export const api = {
   createPersonalWorkspace: (): Promise<CurrentUserView> =>
     request<CurrentUserView>('/api/v1/me/personal-workspace', null, { method: 'POST' }),
 
+  /** What is past the period its owner set for their personal workspace. */
+  getOwnRetention: (): Promise<RetentionView> =>
+    request('/api/v1/me/personal-workspace/retention', null),
+
+  setOwnRetentionPeriod: (body: SetRetentionPeriodRequest): Promise<RetentionView> =>
+    request('/api/v1/me/personal-workspace/retention', null, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  previewOwnErasure: (item: Pick<RetentionItemView, 'type' | 'id'>): Promise<ErasurePreviewView> =>
+    request(
+      `/api/v1/me/personal-workspace/items/${item.type}/${encodeURIComponent(item.id)}/erasure`,
+      null,
+    ),
+
+  /** Confirms the plan that was previewed. Cannot be undone. */
+  eraseOwnItem: (
+    item: Pick<RetentionItemView, 'type' | 'id'>,
+    body: ConfirmErasureRequest,
+  ): Promise<RetentionView> =>
+    request(
+      `/api/v1/me/personal-workspace/items/${item.type}/${encodeURIComponent(item.id)}/erasure`,
+      null,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
   takeOverOrganisationInvitation: (
     organisationId: string,
     userId: string,

@@ -91,6 +91,18 @@ files. An event that lost details is marked `redacted` and cannot be rehashed. I
 because the id and the hash together would confirm a guess at the participant removed. History is
 selected by the kind and id of each exported item, never by ids found in text or JSON.
 
+### Keeping and deleting
+
+Personal content is kept until its owner deletes it (founder's decision, 2026-12-25). They can
+delete a record, or a session that is not open, at any time and after seeing what goes with it. They
+can also set a period that lists what is older, as a reminder: it deletes nothing. No institution's
+period applies, nobody else can delete it or put it on hold, and there is no route that names another
+owner.
+
+What is erased, what stays in the audit history, the check that it is still what they reviewed, the
+retries until every file is gone, and the refusal where a community has restricted the knowledge
+drawn from a session are the same as for an institution. Backups are not reached.
+
 ### What the isolation covers
 
 - **Through Witness:** no other account can open a personal workspace. That includes an employer, a
@@ -109,10 +121,9 @@ it must not be handed to an institution as its export.
 
 ### Outstanding requirements
 
-The founder requires these. They are not built, so no test covers them, and passing isolation tests
-say nothing about them:
+The founder requires this. It is not built, so no test covers it, and passing isolation tests say
+nothing about it:
 
-- **Record retention:** how long personal content is kept, and how it is deleted.
 - **Ownership continuity:** what happens to the workspace when its owner loses their sign-in, or
   their account is suspended or closed.
 

@@ -1,9 +1,9 @@
 /**
- * How long an institution's workspace keeps what it holds.
+ * How long a workspace keeps what it holds.
  *
  * Nothing here deletes. A period lists what is past it, and an administrator
- * can put an item on hold. A personal workspace is its owner's, who answers to
- * no institution's period, so it cannot be reached from here.
+ * can put an item on hold. A personal workspace has a period only if its owner
+ * sets one, as a reminder: they need none to delete what is theirs.
  */
 
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
@@ -21,6 +21,7 @@ import type { Principal } from '../authz/authorization.port.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { findPlace, type Place } from './place.js';
 
 const LISTED = 200;
 
@@ -28,8 +29,8 @@ const LISTED = 200;
 export class RetentionService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async view(workspaceId: string): Promise<RetentionView> {
-    const months = await this.periodOf(workspaceId);
+  async view(place: Place): Promise<RetentionView> {
+    const { id: workspaceId, retentionMonths: months } = await findPlace(this.prisma, place);
     const cutoff = months === null ? null : retentionCutoff(new Date(), months);
     const held = { retentionHoldReason: { not: null } };
 
@@ -94,11 +95,11 @@ export class RetentionService {
   }
 
   async setPeriod(
-    workspaceId: string,
+    place: Place,
     months: number | null,
     principal: Principal,
   ): Promise<RetentionView> {
-    const current = await this.periodOf(workspaceId);
+    const { id: workspaceId, retentionMonths: current } = await findPlace(this.prisma, place);
     const actor = await resolveActor(this.prisma, principal);
     const event = changeRetentionPeriod(current, months, actor);
     if (event !== null) {
@@ -111,7 +112,7 @@ export class RetentionService {
         await appendAuditEvent(tx, 'workspace', workspaceId, event, new Date());
       });
     }
-    return this.view(workspaceId);
+    return this.view(place);
   }
 
   /** `reason` is `null` to release the hold. */
@@ -122,7 +123,7 @@ export class RetentionService {
     reason: string | null,
     principal: Principal,
   ): Promise<RetentionView> {
-    await this.periodOf(workspaceId);
+    await findPlace(this.prisma, workspaceId);
     const actor = await resolveActor(this.prisma, principal);
     const hold =
       reason === null
@@ -152,19 +153,6 @@ export class RetentionService {
       await appendAuditEvent(tx, type, id, hold.event, new Date());
     });
     return this.view(workspaceId);
-  }
-
-  private async periodOf(workspaceId: string): Promise<number | null> {
-    const workspace = await this.prisma.workspace.findFirst({
-      where: { id: workspaceId, organisation: { personalOwnerId: null } },
-      select: { retentionMonths: true },
-    });
-    if (workspace === null) {
-      throw new NotFoundException({
-        error: { code: 'WORKSPACE_NOT_FOUND', message: 'No such program.' },
-      });
-    }
-    return workspace.retentionMonths;
   }
 }
 

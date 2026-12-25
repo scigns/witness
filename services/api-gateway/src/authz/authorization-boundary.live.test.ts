@@ -270,6 +270,11 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     await db.auditEvent.deleteMany({
       where: { subjectId: { in: [...records, ...memberships].map((row) => row.id) } },
     });
+    const inside = { workspaceId: { in: workspaceIds } };
+    const erasures = await db.erasure.findMany({ where: inside, select: { id: true } });
+    const erasureId = { in: erasures.map(({ id }) => id) };
+    await db.auditEvent.deleteMany({ where: { OR: [{ erasureId }, { subjectId: erasureId }] } });
+    await db.erasure.deleteMany({ where: inside });
     await db.coDesignSession.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
     await db.record.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
     await db.source.deleteMany({ where: { id: { in: records.map((r) => r.sourceId) } } });
@@ -823,6 +828,62 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     }
     await db.user.update({ where: { id: first }, data: { accountState: 'suspended' } });
     expect((await download(first)).response.status).toBe(403);
+  });
+
+  it('an owner deletes from their own personal workspace, and nowhere else', async () => {
+    const [owner, stranger] = [await user('owner'), await user('stranger')];
+    await organisationRole(owner, orgA, 'admin');
+    const places: string[] = [];
+    for (const id of [owner, stranger]) {
+      await call(id, 'POST', '/me/personal-workspace');
+      const container = await db.organisation.findUniqueOrThrow({
+        where: { personalOwnerId: id },
+        include: { workspaces: true },
+      });
+      personalContainers.push(container.id);
+      workspaceIds.push(container.workspaces[0]!.id);
+      places.push(container.workspaces[0]!.id);
+    }
+    const [own, theirs] = places as [string, string];
+    const record = async (as: string, place: string) =>
+      ((await call(as, 'POST', `/workspaces/${place}/records`, RECORD)).body as { id: string }).id;
+    const mine = await record(owner, own);
+    const institutional = await record(owner, workspaceA1);
+    const strangers = await record(stranger, theirs);
+    const erasure = (id: string) => `/me/personal-workspace/items/record/${id}/erasure`;
+    const unseen = { plan: '0'.repeat(64) };
+
+    // Not the institution's they administer, not another person's.
+    for (const id of [institutional, strangers]) {
+      expect(await status(owner, 'GET', erasure(id))).toBe(404);
+      expect(await status(owner, 'POST', erasure(id), unseen)).toBe(404);
+    }
+    expect(await status(stranger, 'POST', erasure(mine), unseen)).toBe(404);
+    expect(await status('not-a-token', 'POST', erasure(mine), unseen)).toBe(401);
+    // The institutional way in does not reach it either, even for its owner.
+    const other = `/workspaces/${own}/retention/record/${mine}/erasure`;
+    expect(await status(owner, 'POST', other, unseen)).toBeGreaterThanOrEqual(403);
+
+    // A reminder lists only their own, and nothing captured just now.
+    const period = '/me/personal-workspace/retention';
+    expect(await status(owner, 'PUT', period, { months: 0 })).toBe(400);
+    const set = await call(owner, 'PUT', period, { months: 1 });
+    expect(set).toMatchObject({ status: 200, body: { months: 1, items: [] } });
+    await db.record.update({ where: { id: mine }, data: { capturedAt: new Date(0) } });
+    expect((await call(owner, 'GET', period)).body).toMatchObject({ items: [{ id: mine }] });
+    expect((await call(stranger, 'GET', period)).body).toMatchObject({ months: null, items: [] });
+
+    // No period need have ended.
+    await db.record.update({ where: { id: mine }, data: { capturedAt: new Date() } });
+    // Only what they were shown.
+    expect(await status(owner, 'POST', erasure(mine))).toBe(400);
+    expect(await status(owner, 'POST', erasure(mine), unseen)).toBe(409);
+    const { plan } = (await call(owner, 'GET', erasure(mine))).body as { plan: string };
+    expect(await status(owner, 'POST', erasure(mine), { plan })).toBe(200);
+    const left = await db.record.findMany({
+      where: { id: { in: [mine, institutional, strangers] } },
+    });
+    expect(left.map(({ id }) => id).sort()).toEqual([institutional, strangers].sort());
   });
 
   it('an account keeps one audit identity across a rename, organisations and workspaces', async () => {

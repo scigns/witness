@@ -211,7 +211,7 @@ describe.skipIf(prisma === null)('retention (live PostgreSQL)', () => {
     expect(await actions(id)).toHaveLength(1);
   });
 
-  it('cannot reach a personal workspace', async () => {
+  it('cannot reach a personal workspace by its id', async () => {
     const own = await db.workspace.findFirstOrThrow({ where: { organisationId: container } });
     await expect(service.view(own.id)).rejects.toMatchObject({ status: 404 });
     await expect(service.setPeriod(own.id, 1, principal)).rejects.toMatchObject({ status: 404 });

@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { RetentionView } from '@witness/contracts';
 
-import { RetentionControl } from '@/components/retention-control';
+import { DeleteOwnItem } from '@/components/erasure-confirmation';
+import { OwnRetentionControl, RetentionControl } from '@/components/retention-control';
 import { api, ApiError } from '@/lib/api';
 
 const user = { name: 'Ana', role: 'admin' } as never;
@@ -105,5 +106,50 @@ describe('retention control', () => {
     await screen.findByText('Nothing is past the period.');
     expect(erase).toHaveBeenLastCalledWith('w', session, { plan: 'p1' }, user);
     expect(screen.getByRole('status').textContent).toMatch(/still removing 2 files/u);
+  });
+
+  it('lets an owner set a reminder and delete, with nothing to put on hold', async () => {
+    vi.spyOn(api, 'getOwnRetention').mockResolvedValue(due);
+    vi.spyOn(api, 'previewOwnErasure').mockResolvedValue({
+      plan: 'p2',
+      erased: {},
+      quarantinedKnowledge: 0,
+      untraceableUploads: 0,
+    });
+    const erase = vi.spyOn(api, 'eraseOwnItem').mockResolvedValue({ ...due, items: [] });
+    render(<OwnRetentionControl />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Old minutes' }));
+    expect(screen.queryByRole('button', { name: /on hold/u })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete for good' }));
+    await screen.findByText('Nothing is past the period.');
+    expect(erase).toHaveBeenCalledWith(item, { plan: 'p2' });
+  });
+
+  it('deletes from the page of the item itself, and stays there if refused', async () => {
+    vi.spyOn(api, 'previewOwnErasure').mockResolvedValue({
+      plan: 'p2',
+      erased: {},
+      quarantinedKnowledge: 0,
+      untraceableUploads: 0,
+    });
+    const erase = vi
+      .spyOn(api, 'eraseOwnItem')
+      .mockRejectedValueOnce(new ApiError('File storage is unavailable.', 503, 'X'))
+      .mockResolvedValueOnce(none);
+    const onDeleted = vi.fn();
+    render(<DeleteOwnItem type="record" id="r1" title="Old minutes" onDeleted={onDeleted} />);
+
+    const look = () => fireEvent.click(screen.getByRole('button', { name: 'Delete…' }));
+    look();
+    let confirm = await screen.findByRole('button', { name: 'Delete for good' });
+    expect(erase).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    expect((await screen.findByRole('alert')).textContent).toContain('File storage');
+    expect(onDeleted).not.toHaveBeenCalled();
+    look();
+    confirm = await screen.findByRole('button', { name: 'Delete for good' });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce());
   });
 });

@@ -12,6 +12,7 @@
  */
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { use, useCallback, useEffect, useState } from 'react';
 
 import type {
@@ -29,6 +30,7 @@ import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
+import { DeleteOwnItem } from '@/components/erasure-confirmation';
 import { Button, Card, ErrorNotice, SessionStatusBadge } from '@/components/ui';
 
 /**
@@ -163,7 +165,9 @@ export default function SessionDetailPage({
   // institutional ones included, to a participant for one frame while
   // `/me` was still in flight. `authReady` keeps the two apart.
   const authReady = authStatus !== 'loading';
-  const role = currentUser?.workspaces.find((w) => w.id === workspaceId)?.role ?? null;
+  const membership = currentUser?.workspaces.find((w) => w.id === workspaceId);
+  const role = membership?.role ?? null;
+  const router = useRouter();
   // Fails closed like Program Home's identical `canManage` check: a role
   // that hasn't loaded yet must not briefly show edit controls it then
   // yanks away, and a role genuinely outside the set never sees them at all.
@@ -753,6 +757,15 @@ export default function SessionDetailPage({
       )}
 
       <SessionTimeline history={history} journey={journey} />
+
+      {membership?.personal === true && session.status !== 'open' && (
+        <DeleteOwnItem
+          type="co_design_session"
+          id={sessionId}
+          title={session.title}
+          onDeleted={() => router.replace(`/workspaces/${workspaceId}/sessions`)}
+        />
+      )}
     </div>
   );
 }

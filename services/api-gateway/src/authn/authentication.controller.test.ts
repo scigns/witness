@@ -39,6 +39,8 @@ describe('CurrentUserController — error mapping', () => {
       fakeSessions({ status: 'not_found' }),
       {} as never,
       {} as never,
+      {} as never,
+      {} as never,
     );
 
     await expect(controller.me(fakeRequest(undefined))).rejects.toMatchObject({
@@ -55,6 +57,8 @@ describe('CurrentUserController — error mapping', () => {
       fakeSessions({ status: 'not_found' }),
       {} as never,
       {} as never,
+      {} as never,
+      {} as never,
     );
 
     await expect(controller.me(fakeRequest('Bearer never-issued'))).rejects.toMatchObject({
@@ -68,6 +72,8 @@ describe('CurrentUserController — error mapping', () => {
       fakeSessions({ status: 'expired' }),
       {} as never,
       {} as never,
+      {} as never,
+      {} as never,
     );
 
     await expect(controller.me(fakeRequest('Bearer expired-token'))).rejects.toMatchObject({
@@ -79,6 +85,8 @@ describe('CurrentUserController — error mapping', () => {
     const controller = new CurrentUserController(
       fakeAuthentication({ status: 'suspended' }),
       fakeSessions({ status: 'valid', userId: 'user-1' }),
+      {} as never,
+      {} as never,
       {} as never,
       {} as never,
     );
@@ -96,6 +104,8 @@ describe('CurrentUserController — error mapping', () => {
       fakeSessions({ status: 'valid', userId: 'user-1' }),
       {} as never,
       {} as never,
+      {} as never,
+      {} as never,
     );
 
     await expect(controller.me(fakeRequest('Bearer valid-token'))).rejects.toMatchObject({
@@ -107,6 +117,8 @@ describe('CurrentUserController — error mapping', () => {
     const controller = new CurrentUserController(
       fakeAuthentication({ status: 'not_found' }),
       fakeSessions({ status: 'valid', userId: 'ghost' }),
+      {} as never,
+      {} as never,
       {} as never,
       {} as never,
     );
@@ -130,6 +142,8 @@ describe('CurrentUserController — error mapping', () => {
       fakeSessions({ status: 'valid', userId: 'user-1' }),
       {} as never,
       {} as never,
+      {} as never,
+      {} as never,
     );
 
     await expect(controller.me(fakeRequest('Bearer valid-token'))).resolves.toEqual(view);
@@ -148,6 +162,8 @@ describe('CurrentUserController — error mapping', () => {
     const controller = new CurrentUserController(
       fakeAuthentication({ status: 'ok', view }),
       sessions,
+      {} as never,
+      {} as never,
       {} as never,
       {} as never,
     );

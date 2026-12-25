@@ -33,7 +33,7 @@ import {
 import { ErasureService } from './erasure.service.js';
 import { RetentionService } from './retention.service.js';
 
-const TYPES = Object.fromEntries(RETAINED_TYPES.map((type) => [type, type]));
+export const RETAINED_TYPE_PARAM = Object.fromEntries(RETAINED_TYPES.map((type) => [type, type]));
 
 @Controller('api/v1/workspaces/:workspaceId/retention')
 @UseGuards(AuthorizationGuard)
@@ -67,7 +67,7 @@ export class RetentionController {
   @Requires('workspace:manage_retention')
   async setHold(
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
-    @Param('type', new ParseEnumPipe(TYPES)) type: RetainedType,
+    @Param('type', new ParseEnumPipe(RETAINED_TYPE_PARAM)) type: RetainedType,
     @Param('itemId', ParseUUIDPipe) itemId: string,
     @Body() body: unknown,
     @Req() request: RequestWithPrincipal,
@@ -88,7 +88,7 @@ export class RetentionController {
   @Requires('workspace:erase')
   async previewErasure(
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
-    @Param('type', new ParseEnumPipe(TYPES)) type: RetainedType,
+    @Param('type', new ParseEnumPipe(RETAINED_TYPE_PARAM)) type: RetainedType,
     @Param('itemId', ParseUUIDPipe) itemId: string,
     @Req() request: RequestWithPrincipal,
   ): Promise<ErasurePreviewView> {
@@ -101,7 +101,7 @@ export class RetentionController {
   @Requires('workspace:erase')
   async erase(
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
-    @Param('type', new ParseEnumPipe(TYPES)) type: RetainedType,
+    @Param('type', new ParseEnumPipe(RETAINED_TYPE_PARAM)) type: RetainedType,
     @Param('itemId', ParseUUIDPipe) itemId: string,
     @Body() body: unknown,
     @Req() request: RequestWithPrincipal,
