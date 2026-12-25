@@ -9,7 +9,7 @@
  * further use needs the consent it needed when it was made.
  */
 
-import type { EvidenceAttributionMode } from '@witness/domain';
+import type { EvidenceAttributionMode, PerspectiveTag, SensitivityClass } from '@witness/domain';
 
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
@@ -105,9 +105,7 @@ export async function withholdByConsent(
     return evidence;
   });
 
-  for (const row of sections['KnowledgeEntity'] ?? []) {
-    if (row['communityRestrictionId'] !== null) ids.add(row.id);
-  }
+  for (const id of withheldKnowledge(sections, count)) ids.add(id);
   for (const row of sections['KnowledgeCandidateAssertion'] ?? []) {
     if (row['extractionMethod'] === 'ai_model' && refersTo(row, notForAi)) ids.add(row.id);
   }
@@ -124,6 +122,54 @@ export async function withholdByConsent(
     withheldParticipant(row, permissions.get(row.id)?.use === true),
   );
   return { counts, ids };
+}
+
+/** Set by a community, or by whoever curated it: no role lifts either in an export. */
+function isRestricted(row: Row): boolean {
+  const tags = (row['perspectiveTags'] ?? []) as readonly PerspectiveTag[];
+  return (
+    (row['communityRestrictionId'] ?? null) !== null ||
+    row['sensitivityClass'] === ('restricted' satisfies SensitivityClass) ||
+    tags.includes('community_restricted')
+  );
+}
+
+/**
+ * Restricted knowledge, everything that states it, and the evidence it was
+ * drawn from, which says the same in other words.
+ */
+function withheldKnowledge(sections: Sections, count: Count): Set<string> {
+  const rows = (model: string) => sections[model] ?? [];
+  const ids = new Set<string>();
+  for (const row of rows('KnowledgeEntity').filter(isRestricted)) {
+    ids.add(row.id);
+    for (const attribute of (row['attributes'] ?? []) as Row[]) {
+      ids.add(attribute['assertionId'] as string);
+    }
+  }
+  for (const row of rows('KnowledgeRelationship')) {
+    if (refersTo(row, ids)) ids.add(row['assertionId'] as string);
+  }
+  for (const row of rows('KnowledgeAssertion')) {
+    if (!isRestricted(row) && !refersTo(row, ids)) continue;
+    ids.add(row.id);
+    if (typeof row['candidateId'] === 'string') ids.add(row['candidateId']);
+  }
+  if (ids.size === 0) return ids;
+
+  const sources = [
+    ...rows('KnowledgeCandidateAssertion').map((row) => ({ id: row.id, from: row })),
+    ...rows('KnowledgeAssertion').map((row) => ({
+      id: row.id,
+      from: row['provenanceChain'] as Row,
+    })),
+  ];
+  leaveOut(sections, KNOWLEDGE, ids, count);
+  for (const { id, from } of sources) {
+    if (!ids.has(id)) continue;
+    for (const evidenceId of from['sourceEvidenceIds'] as string[]) ids.add(evidenceId);
+  }
+  return ids;
 }
 
 /** Evidence of these kinds has no participant whose consent could be asked. */

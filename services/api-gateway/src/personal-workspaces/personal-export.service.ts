@@ -60,8 +60,9 @@ upload, its transcript, AI summaries and knowledge drawn from it each also need
 their agreement to that use. If they withdrew or did not agree, the item is
 left out, and so is any report that lists it as a source. The same goes for
 evidence that was itself withdrawn, and for evidence that came from a
-participant but no longer records which one. Knowledge that a community has
-restricted is left out too.
+participant but no longer records which one. Knowledge that a community
+restricted, or that is marked restricted, is left out with the evidence it was
+drawn from.
 
 It is not permission to quote, report or publish anything. Those need their
 own consent, which can change after this copy was made.

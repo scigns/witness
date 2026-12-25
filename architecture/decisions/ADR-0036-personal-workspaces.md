@@ -71,6 +71,9 @@ are neither needed for the copy nor implied by it, and the README says so.
 - Evidence that was itself withdrawn is left out in the same way, whatever its participant still
   agrees to. So is evidence that came from a participant and no longer records which, read from its
   own history as well as its attribution. Evidence that never had a participant is included.
+- Restricted knowledge is left out with everything that states it and the evidence it was drawn
+  from, whoever exports it: entities with a community restriction, assertions tagged
+  `community_restricted`, and either where its sensitivity is `restricted`.
 - **Accepted limitation:** text a person wrote, such as a decision, is included as written, even if
   it repeats what a participant said. Witness does not record what such text drew on, so this is
   left to later governance and provenance work. The README says so.

@@ -422,6 +422,11 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
     await db.record.deleteMany({ where: { sourceId } });
     await db.source.deleteMany({ where: { id: sourceId } });
     const inside = { where: { organisationId: organisations } };
+    await db.knowledgeEntityAttribute.deleteMany({
+      where: { entity: { organisationId: organisations } },
+    });
+    await db.knowledgeAssertion.deleteMany(inside);
+    await db.knowledgeProvenanceChain.deleteMany({ where: { confirmedBy: { subject } } });
     await db.knowledgeCandidateAssertion.deleteMany(inside);
     await db.entityAlias.deleteMany({ where: { entity: { organisationId: organisations } } });
     await db.knowledgeEntity.deleteMany(inside);
@@ -808,6 +813,100 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
       publication: ['recording', 'transcript', 'summary', 'byAi', 'byPerson'],
     });
   });
+
+  it.each(['community restriction', 'community tag', 'sensitivity'])(
+    'leaves out knowledge under a %s, with the evidence it was drawn from',
+    async (kind) => {
+      const mine = await personal(owner.id);
+      const me = await actorOf(owner);
+      const secret = `secret-${randomUUID()}`;
+      const sessionId = await session();
+      const from = await participant(sessionId, everyUse);
+      const knowledge = async (text: string, restricted: boolean) => {
+        const evidenceId = await evidence(sessionId, from, { content: text });
+        const entityId = randomUUID();
+        await db.knowledgeEntity.create({
+          data: {
+            ...mine,
+            id: entityId,
+            entityType: 'topic',
+            canonicalLabel: text,
+            ontologyVersion: '1',
+            createdById: me.id,
+            communityRestrictionId:
+              restricted && kind === 'community restriction' ? randomUUID() : null,
+          },
+        });
+        const drawn = { sourceEvidenceIds: [evidenceId], extractionMethod: 'human' };
+        const candidateId = randomUUID();
+        await db.knowledgeCandidateAssertion.create({
+          data: {
+            ...mine,
+            ...drawn,
+            id: candidateId,
+            assertionType: 'attribute',
+            // Names the entity in words only: nothing here refers to it.
+            payload: { text },
+            proposedById: me.id,
+          },
+        });
+        const assertionId = randomUUID();
+        await db.knowledgeAssertion.create({
+          data: {
+            organisation: { connect: { id: mine.organisationId } },
+            workspace: { connect: { id: mine.workspaceId } },
+            candidate: { connect: { id: candidateId } },
+            createdBy: { connect: { id: me.id } },
+            id: assertionId,
+            assertionType: 'attribute',
+            confidence: 1,
+            validFrom: new Date(),
+            perspectiveTags: restricted && kind === 'community tag' ? ['community_restricted'] : [],
+            sensitivityClass: restricted && kind === 'sensitivity' ? 'restricted' : 'internal',
+            provenanceChain: {
+              create: {
+                ...drawn,
+                id: randomUUID(),
+                candidateId,
+                consentBasis: [],
+                confirmedByActorId: me.id,
+                confirmedAt: new Date(),
+              },
+            },
+          },
+        });
+        await db.knowledgeEntityAttribute.create({
+          data: {
+            id: randomUUID(),
+            entityId,
+            attributeKey: 'note',
+            attributeValue: kind === 'community restriction' || !restricted ? text : secret,
+            assertionId,
+            validFrom: new Date(),
+            createdById: me.id,
+          },
+        });
+        return { evidenceId, assertionId, entityId };
+      };
+      const open = await knowledge('Known openly', false);
+      const closed = await knowledge(kind === 'community restriction' ? secret : 'Label', true);
+      await db.evidence.update({ where: { id: closed.evidenceId }, data: { content: secret } });
+      await db.knowledgeCandidateAssertion.updateMany({
+        where: { sourceEvidenceIds: { has: closed.evidenceId } },
+        data: { payload: { text: secret } },
+      });
+
+      const { read, raw } = await download(owner);
+
+      expect(raw).not.toContain(secret);
+      expect(raw).not.toContain(closed.evidenceId);
+      expect(raw).not.toContain(closed.assertionId);
+      expect(read('workspace/evidence.json').map((row) => row['id'])).toContain(open.evidenceId);
+      expect(read('workspace/knowledge-assertion.json').map((row) => row['id'])).toContain(
+        open.assertionId,
+      );
+    },
+  );
 
   it('exports history only for items of the workspace, and says which hashes can be checked', async () => {
     const mine = await personal(owner.id);
