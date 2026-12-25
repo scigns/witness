@@ -80,13 +80,13 @@ External collaborators also had no end date: access lasted until somebody rememb
    person are refused while it lasts, and lifting it revives nothing revoked or expired meanwhile.
    Answering for something takes a working account and a role that could issue it today, not
    membership alone. A session is handed over only to someone able to run it there, and once its
-   facilitator no longer could, only by an administrator of the organisation. The audit event of a handover names
-   both people, the administrator and the time. The preview is advisory: ending the membership locks
-   the affected rows and judges them again.
-   Issuing takes a shared lock on the issuer's membership and leaving an exclusive one, so nothing
-   can be issued on authority that has just ended. Closing a session revokes its join links too.
-   Retrying a join mints a new capture token, so it meets every condition of a first join except
-   that it takes no further place on the link.
+   facilitator no longer could, only by an administrator of the organisation. The audit event of a
+   handover names both people, the administrator and the time. The preview is advisory: ending the
+   membership locks the affected rows and judges them again. Issuing takes a shared lock on the
+   issuer's membership and leaving an exclusive one, so nothing can be issued on authority that
+   has just ended. Closing a session revokes its join links too. Retrying a join mints a new
+   capture token, so it meets every condition of a first join except that it takes no further
+   place on the link.
 
    **Activating an account admits nobody by itself.** Each organisation invitation is judged on its
    own at sign-in. If nobody can answer for one while another institution's stands, its membership
@@ -142,5 +142,5 @@ re-admitted to the same workspace, because membership is unique per person and w
 
 All added columns are nullable and additive, so the previous application version runs against the migrated
 schema. It treats an `on_hold` membership as giving no access, but cannot list its organisation's
-members until that membership is activated or revoked. Rolling the application back restores the unscoped records route, and with it the
-cross-organisation exposure; prefer a forward fix.
+members until that membership is activated or revoked. Rolling the application back restores the
+unscoped records route, and with it the cross-organisation exposure; prefer a forward fix.
