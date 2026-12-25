@@ -634,6 +634,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
         }
         return tx.auditEvent.findMany({
           where: { subjectId: { in: [evidenceId, participantId] } },
+          orderBy: { sequence: 'asc' },
         });
       });
 
@@ -665,7 +666,10 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
       }
       // What is stored, and what its hash covers, is untouched.
       expect(
-        await db.auditEvent.findMany({ where: { subjectId: { in: [evidenceId, participantId] } } }),
+        await db.auditEvent.findMany({
+          where: { subjectId: { in: [evidenceId, participantId] } },
+          orderBy: { sequence: 'asc' },
+        }),
       ).toEqual(stored);
     },
   );
