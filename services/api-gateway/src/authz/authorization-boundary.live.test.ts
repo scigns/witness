@@ -445,20 +445,62 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     // A title is a description, not authority.
     expect(await status(person, 'GET', `/workspaces/${workspaceA1}/memberships`)).toBe(403);
 
-    // The administrator sees the account name beside the chosen one.
-    const { memberships } = (await call(orgAdmin, 'GET', `/workspaces/${workspaceA1}/memberships`))
-      .body as { memberships: WorkspaceMembershipView[] };
-    const listed = memberships.find((m) => m.userId === person);
-    expect(listed?.profile?.displayName).toBe('Trustee Ana');
-    expect(listed?.userDisplayName).toBe(`profiled ${person}`);
+    // The administrator sees the account name beside the chosen one, and only
+    // the fields the lists show.
+    const kept = { responsibility: 'kept-a', qualifications: 'kept-b', contact: 'kept-c' };
+    expect(await status(person, 'PATCH', path(workspaceA1), kept)).toBe(200);
+    const listing = async () => {
+      const { body } = await call(orgAdmin, 'GET', `/workspaces/${workspaceA1}/memberships`);
+      expect(JSON.stringify(body)).not.toContain('kept-');
+      return (body as { memberships: WorkspaceMembershipView[] }).memberships.find(
+        (m) => m.userId === person,
+      );
+    };
+    const shown = { displayName: 'Trustee Ana', title: 'Administrator' };
+    const listed = await listing();
+    expect(listed).toMatchObject({ current: true, userDisplayName: `profiled ${person}` });
+    expect(listed?.profile).toEqual({ ...shown, department: null, affiliation: null });
+
+    // Without access, whatever took it away, they are not presented as taking
+    // part. The profile is kept, and is theirs again when access returns.
+    const here = { workspaceId_userId: { workspaceId: workspaceA1, userId: person } };
+    const institution = { organisationId_userId: { organisationId: orgA, userId: person } };
+    const barred: [() => Promise<unknown>, () => Promise<unknown>][] = [
+      [
+        () => db.workspaceMembership.update({ where: here, data: { state: 'suspended' } }),
+        () => db.workspaceMembership.update({ where: here, data: { state: 'active' } }),
+      ],
+      [
+        () => db.workspaceMembership.update({ where: here, data: { state: 'revoked' } }),
+        () => db.workspaceMembership.update({ where: here, data: { state: 'active' } }),
+      ],
+      [
+        () => db.workspaceMembership.update({ where: here, data: { expiresAt: PAST() } }),
+        () => db.workspaceMembership.update({ where: here, data: { expiresAt: null } }),
+      ],
+      [
+        () => db.organisationMembership.update({ where: institution, data: { state: 'revoked' } }),
+        () => db.organisationMembership.update({ where: institution, data: { state: 'active' } }),
+      ],
+      [
+        () => db.user.update({ where: { id: person }, data: { accountState: 'suspended' } }),
+        () => db.user.update({ where: { id: person }, data: { accountState: 'active' } }),
+      ],
+    ];
+    for (const [bar, restore] of barred) {
+      await bar();
+      expect(await listing()).toMatchObject({ current: false, profile: null });
+      await restore();
+      expect(await listing()).toMatchObject({ current: true, profile: shown });
+    }
 
     const events = await db.auditEvent.findMany({
       where: { subjectType: 'workspace_profile' },
       include: { actor: true },
     });
     const mine = events.filter((e) => e.actor.subject === `user:${person}`);
-    expect(mine).toHaveLength(2);
-    expect(JSON.stringify(mine.map((e) => e.metadata))).not.toContain('Trustee Ana');
+    expect(mine).toHaveLength(3);
+    expect(JSON.stringify(mine.map((e) => e.metadata))).not.toMatch(/Trustee Ana|kept-/u);
 
     await db.organisationMembership.updateMany({
       where: { userId: person, organisationId: orgA },

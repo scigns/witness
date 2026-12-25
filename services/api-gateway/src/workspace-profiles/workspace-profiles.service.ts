@@ -1,6 +1,6 @@
 /**
  * A person's own profile in one workspace. Read and written only by its
- * owner here; other members see it through the workspace's people list.
+ * owner here; administrators see part of it in the workspace's member list.
  */
 
 import { ForbiddenException, Injectable } from '@nestjs/common';
@@ -19,7 +19,7 @@ import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 
-export function profileDetails(row: WorkspaceProfileDetails | null): WorkspaceProfileDetails {
+function profileDetails(row: WorkspaceProfileDetails | null): WorkspaceProfileDetails {
   if (row === null) return EMPTY_WORKSPACE_PROFILE;
   return Object.fromEntries(
     WORKSPACE_PROFILE_FIELDS.map((field) => [field, row[field]]),

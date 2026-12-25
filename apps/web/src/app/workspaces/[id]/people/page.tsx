@@ -49,11 +49,14 @@ export default function PeoplePage({ params }: { params: Promise<{ id: string }>
         try {
           const membershipsResult = await api.listWorkspaceMemberships(id, user);
           if (cancelledRef.current) return;
-          setMembers(membershipsResult.memberships);
+          // Former and suspended members are managed elsewhere. Listing them here
+          // would present them as still taking part.
+          const current = membershipsResult.memberships.filter((member) => member.current);
+          setMembers(current);
           setMembersForbidden(false);
 
           const assignments = await Promise.all(
-            membershipsResult.memberships.map((membership) =>
+            current.map((membership) =>
               api.getWorkspaceRoleAssignment(id, membership.id, user).catch(() => null),
             ),
           );
@@ -104,7 +107,6 @@ export default function PeoplePage({ params }: { params: Promise<{ id: string }>
   }, [ready, load]);
 
   const visible = members.filter((member) => {
-    if (member.state !== 'active') return false;
     if (query.trim() === '') return true;
     const needle = query.trim().toLowerCase();
     return (
@@ -147,7 +149,7 @@ export default function PeoplePage({ params }: { params: Promise<{ id: string }>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">People</h1>
         <p className="mt-1 text-sm text-[var(--color-ink-muted)]">
-          Everyone taking part in {workspace.name}.
+          Everyone taking part in {workspace.name} now.
         </p>
       </div>
 
@@ -174,7 +176,7 @@ export default function PeoplePage({ params }: { params: Promise<{ id: string }>
         />
       ) : members.length === 0 ? (
         <EmptyState
-          title="No one has joined yet"
+          title="No one is taking part at present"
           body="Invite the people who will take part in this co-design from the manage-program screen."
         />
       ) : visible.length === 0 ? (
@@ -199,7 +201,7 @@ export default function PeoplePage({ params }: { params: Promise<{ id: string }>
                     key={member.id}
                     {...memberIdentity(member)}
                     bio={member.userBio}
-                    badge={<RoleBadge role={roleAssignments[member.id]?.role ?? null} />}
+                    role={<RoleBadge role={roleAssignments[member.id]?.role ?? null} />}
                   />
                 ))}
               </div>
@@ -221,7 +223,7 @@ export default function PeoplePage({ params }: { params: Promise<{ id: string }>
                   key={member.id}
                   {...memberIdentity(member)}
                   bio={member.userBio}
-                  badge={<RoleBadge role={roleAssignments[member.id]?.role ?? null} />}
+                  role={<RoleBadge role={roleAssignments[member.id]?.role ?? null} />}
                 />
               ))}
             </div>

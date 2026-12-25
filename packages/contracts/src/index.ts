@@ -194,6 +194,12 @@ export interface WorkspaceProfileDetailsView {
   contact: string | null;
 }
 
+/** What the member lists show of a profile. The rest is returned to its owner only. */
+export type WorkspaceProfileListingView = Pick<
+  WorkspaceProfileDetailsView,
+  'displayName' | 'title' | 'department' | 'affiliation'
+>;
+
 export interface WorkspaceProfileView extends WorkspaceProfileDetailsView {
   workspaceId: string;
   /** The account's own name, always shown beside a contextual one. */
@@ -2014,8 +2020,16 @@ export interface WorkspaceMembershipView {
   userEmail: string;
   userDisplayName: string;
   userBio: string | null;
-  /** How this person describes themselves in this workspace, or `null`. */
-  profile: WorkspaceProfileDetailsView | null;
+  /**
+   * How this person describes themselves here: their own words, not verified and
+   * not authority. `null` if they said nothing, or are not `current`.
+   */
+  profile: WorkspaceProfileListingView | null;
+  /**
+   * Server-computed: an active member who can use this workspace right now. False
+   * once suspended, revoked or expired here, or barred by the organisation or account.
+   */
+  current: boolean;
   state: MembershipState;
   /** When access ends, or `null` if open-ended. */
   expiresAt: string | null;

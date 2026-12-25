@@ -10,14 +10,23 @@ import { use, useEffect, useState, type FormEvent } from 'react';
 
 import type { WorkspaceProfileDetailsView, WorkspaceProfileView } from '@witness/contracts';
 
-import { Button, Card, ErrorNotice } from '@/components/ui';
+import { Button, Card, ErrorNotice, RoleBadge } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { useWorkspaceContext } from '@/lib/workspace-context';
 
 type Field = keyof WorkspaceProfileDetailsView;
 
-const FIELDS: { field: Field; label: string; max: number; hint?: string; long?: boolean }[] = [
+interface FieldSpec {
+  field: Field;
+  label: string;
+  max: number;
+  hint?: string;
+  long?: boolean;
+}
+
+/** Exactly what `WorkspaceProfileListingView` returns to the member lists. */
+const SHOWN: FieldSpec[] = [
   {
     field: 'displayName',
     label: 'Name to use here',
@@ -27,6 +36,9 @@ const FIELDS: { field: Field; label: string; max: number; hint?: string; long?: 
   { field: 'title', label: 'Title', max: 200 },
   { field: 'department', label: 'Department', max: 200 },
   { field: 'affiliation', label: 'Affiliation', max: 300 },
+];
+
+const PRIVATE: FieldSpec[] = [
   { field: 'responsibility', label: 'Your responsibility here', max: 1000, long: true },
   { field: 'qualifications', label: 'Relevant qualifications', max: 1000, long: true },
   { field: 'contact', label: 'Contact details for this workspace', max: 320 },
@@ -88,7 +100,7 @@ function ProfileForm({ workspaceId }: { workspaceId: string }) {
         <h1 className="text-2xl font-semibold tracking-tight">My profile here</h1>
         <p className="mt-1 text-[var(--color-ink-muted)]">
           How you are represented in {active?.name ?? 'this workspace'}. Your other workspaces do
-          not see it, and it does not change your role.
+          not see it. It does not change your role, and no one has checked it.
         </p>
       </div>
 
@@ -106,35 +118,58 @@ function ProfileForm({ workspaceId }: { workspaceId: string }) {
             <p className="text-sm">
               Signed in as <strong>{profile.accountDisplayName}</strong>
             </p>
-            {FIELDS.map(({ field, label, max, hint, long }) => {
-              const props = {
-                id: `profile-${field}`,
-                maxLength: max,
-                value: profile[field] ?? '',
-                className: INPUT,
-                ...(hint === undefined ? {} : { 'aria-describedby': `profile-${field}-hint` }),
-                onChange: (event: { target: { value: string } }) => {
-                  setSaved(false);
-                  setProfile({ ...profile, [field]: event.target.value });
-                },
-              };
-              return (
-                <div key={field}>
-                  <label htmlFor={props.id} className="mb-1 block text-sm font-medium">
-                    {label}
-                  </label>
-                  {long === true ? <textarea rows={3} {...props} /> : <input {...props} />}
-                  {hint !== undefined && (
-                    <p
-                      id={`profile-${field}-hint`}
-                      className="mt-1 text-xs text-[var(--color-ink-muted)]"
-                    >
-                      {hint}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
+            <p className="flex flex-wrap items-center gap-2 text-sm">
+              Role assigned to you here <RoleBadge role={active?.role ?? null} />
+            </p>
+            {[
+              {
+                heading: 'Shown to administrators',
+                note: 'People who administer this workspace or its organisation see these in the member lists while you have access, marked as your own description.',
+                fields: SHOWN,
+              },
+              {
+                heading: 'Only you see these',
+                note: 'No page in Witness shows these to anyone else.',
+                fields: PRIVATE,
+              },
+            ].map(({ heading, note, fields }) => (
+              <fieldset
+                key={heading}
+                className="space-y-4 border-t border-[var(--color-line)] pt-4"
+              >
+                <legend className="float-left w-full font-medium">{heading}</legend>
+                <p className="clear-both text-sm text-[var(--color-ink-muted)]">{note}</p>
+                {fields.map(({ field, label, max, hint, long }) => {
+                  const props = {
+                    id: `profile-${field}`,
+                    maxLength: max,
+                    value: profile[field] ?? '',
+                    className: INPUT,
+                    ...(hint === undefined ? {} : { 'aria-describedby': `profile-${field}-hint` }),
+                    onChange: (event: { target: { value: string } }) => {
+                      setSaved(false);
+                      setProfile({ ...profile, [field]: event.target.value });
+                    },
+                  };
+                  return (
+                    <div key={field}>
+                      <label htmlFor={props.id} className="mb-1 block text-sm font-medium">
+                        {label}
+                      </label>
+                      {long === true ? <textarea rows={3} {...props} /> : <input {...props} />}
+                      {hint !== undefined && (
+                        <p
+                          id={`profile-${field}-hint`}
+                          className="mt-1 text-xs text-[var(--color-ink-muted)]"
+                        >
+                          {hint}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </fieldset>
+            ))}
             <div className="flex items-center gap-3">
               <Button type="submit" variant="primary" disabled={saving}>
                 {saving ? 'Saving…' : 'Save'}

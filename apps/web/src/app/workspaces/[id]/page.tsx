@@ -95,7 +95,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
         try {
           const membersResult = await api.listWorkspaceMemberships(id, user);
           if (cancelledRef.current) return;
-          setMembers(membersResult.memberships);
+          setMembers(membersResult.memberships.filter((member) => member.current));
           setMembersForbidden(false);
         } catch (membersCaught) {
           if (cancelledRef.current) return;
@@ -390,8 +390,8 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
           </Card>
         ) : members.length === 0 ? (
           <EmptyState
-            title="No one has joined yet"
-            body="No program memberships have been added yet."
+            title="No one is taking part at present"
+            body="No one has a current program membership."
             action={
               role === 'admin' ? (
                 <Link href={`/workspaces/${id}/manage`}>

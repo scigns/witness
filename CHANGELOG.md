@@ -38,6 +38,10 @@ own subsection, regardless of size — those changes carry obligations for opera
   there, title, department, affiliation, responsibility, qualifications and contact details. Only its
   owner can write it, other workspaces do not see it, it grants no authority, and the account name is
   always shown beside a chosen one. The audit trail records which fields changed, not their contents.
+  Administrators see only the name, title, department and affiliation, marked as self-described. The
+  profile page says who sees what.
+- The workspace home and People pages list only members who can use the workspace now. Suspended,
+  revoked, expired and departed members no longer appear there as taking part.
 - **Leaving an organisation ends the workspace access that came from it.** External collaborators and
   memberships of other organisations are unaffected. Someone who left can return through a new
   external invitation, with only the role it names. That cannot lift a suspension or a passed end
