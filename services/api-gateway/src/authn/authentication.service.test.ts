@@ -433,6 +433,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
         id: 'workspace-1',
         name: 'Workspace One',
         organisationId: 'org-1',
+        organisation: { name: 'Org One' },
         status: 'draft',
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -493,6 +494,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       id: 'workspace-1',
       name: 'Workspace One',
       organisationId: 'org-1',
+      organisation: { name: 'Org One' },
       description: null,
       status: 'draft',
       createdAt: new Date(),
@@ -525,6 +527,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
         id: 'workspace-1',
         name: 'Workspace One',
         organisationId: 'org-1',
+        organisation: { name: 'Org One' },
         status: 'draft',
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -569,6 +572,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       id: 'workspace-1',
       name: 'Workspace One',
       organisationId: 'org-1',
+      organisation: { name: 'Org One' },
       description: null,
       status: 'draft',
       createdAt: new Date(),
@@ -606,6 +610,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
         id: 'workspace-1',
         name: 'Workspace One',
         organisationId: 'org-1',
+        organisation: { name: 'Org One' },
         status: 'draft',
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -623,6 +628,66 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     if (current.status !== 'ok') throw new Error(`expected 'ok', got '${current.status}'`);
     expect(current.view.workspaces).toEqual([
       expect.objectContaining({ id: 'workspace-1', role: null }),
+    ]);
+  });
+
+  it('getCurrentUser drops a workspace once access has ended, and describes one that is still open', async () => {
+    const { prisma, workspaceMemberships, roleAssignments } = fakePrisma();
+    const sessions = new SessionService(prisma);
+    const service = new AuthenticationService(
+      prisma,
+      new StubIdentityProvider(),
+      sessions,
+      REDIRECT_URI,
+      480,
+    );
+    const workspace = (id: string) => ({
+      id,
+      name: id,
+      organisationId: 'org-host',
+      organisation: { name: 'Host Organisation' },
+      description: null,
+      status: 'active',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      version: 1,
+    });
+    const stillOpenUntil = new Date(Date.now() + 60_000);
+
+    for (const [id, expiresAt] of [
+      ['ended', new Date(Date.now() - 1_000)],
+      ['open', stillOpenUntil],
+    ] as const) {
+      workspaceMemberships.push({
+        userId: INVITED_USER,
+        state: 'active',
+        expiresAt,
+        affiliationType: 'community',
+        affiliationLabel: 'Eastern Settlements Association',
+        workspace: workspace(id),
+      });
+      roleAssignments.push({
+        userId: INVITED_USER,
+        role: 'reviewer',
+        organisationId: null,
+        workspaceId: id,
+      });
+    }
+
+    const current = await service.getCurrentUser(INVITED_USER);
+    if (current.status !== 'ok') throw new Error(`expected 'ok', got '${current.status}'`);
+
+    // An external collaborator: no organisation of their own, but the host is named.
+    expect(current.view.organisations).toEqual([]);
+    expect(current.view.workspaces).toEqual([
+      expect.objectContaining({
+        id: 'open',
+        role: 'reviewer',
+        organisationName: 'Host Organisation',
+        affiliationType: 'community',
+        affiliationLabel: 'Eastern Settlements Association',
+        accessExpiresAt: stillOpenUntil.toISOString(),
+      }),
     ]);
   });
 
@@ -648,6 +713,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       id: 'workspace-other-org',
       name: 'Someone Else’s Workspace',
       organisationId: 'org-2',
+      organisation: { name: 'Org One' },
       description: null,
       status: 'draft',
       createdAt: new Date(),

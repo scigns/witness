@@ -87,7 +87,14 @@ function fakePrisma() {
           .filter((m) => m['workspaceId'] === where.workspaceId)
           .map((m) => ({ ...m, user: users.find((u) => u['id'] === m['userId']) })),
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        workspaceMemberships.push({ ...data });
+        // Columns the caller omitted come back as NULL, as PostgreSQL returns them.
+        workspaceMemberships.push({
+          affiliationType: null,
+          affiliationLabel: null,
+          viaInvitationId: null,
+          expiresAt: null,
+          ...data,
+        });
         return { ...data };
       },
       update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
@@ -254,5 +261,36 @@ describe('WorkspaceMembershipsService', () => {
     await expect(
       service.transition(WORKSPACE_B, created.id, { action: 'activate' }, ADMIN),
     ).rejects.toThrow(NotFoundException);
+    await expect(
+      service.setExpiry(WORKSPACE_B, created.id, new Date(Date.now() + 60_000), ADMIN),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('sets an end date, audits it, and keeps it when the state later changes', async () => {
+    const { prisma, workspaces, users, organisationMemberships, auditEvents } = fakePrisma();
+    workspaces.push({ id: WORKSPACE_A, organisationId: ORG_A, name: 'Workspace A' });
+    users.push({ id: USER_1, email: 'a@example.com', displayName: 'A' });
+    organisationMemberships.push({
+      id: 'membership-a',
+      organisationId: ORG_A,
+      userId: USER_1,
+      state: 'active',
+    });
+    const service = new WorkspaceMembershipsService(prisma);
+    const created = await service.add(WORKSPACE_A, USER_1, ADMIN);
+    expect(created).toMatchObject({ expiresAt: null, expired: false });
+
+    const end = new Date(Date.now() + 60_000);
+    const limited = await service.setExpiry(WORKSPACE_A, created.id, end, ADMIN);
+    expect(limited).toMatchObject({ expiresAt: end.toISOString(), expired: false });
+    expect(auditEvents.at(-1)).toMatchObject({ action: 'workspace_membership.expiry_changed' });
+
+    const activated = await service.transition(
+      WORKSPACE_A,
+      created.id,
+      { action: 'activate' },
+      ADMIN,
+    );
+    expect(activated).toMatchObject({ state: 'active', expiresAt: end.toISOString() });
   });
 });

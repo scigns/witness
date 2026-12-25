@@ -11,7 +11,15 @@
  * frontend JavaScript never receives or stores the credential.
  */
 
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 
 import type { CurrentUserView } from '@witness/contracts';
 
@@ -38,6 +46,8 @@ interface AuthContextValue {
   currentUser: CurrentUserView | null;
   /** Set only when `status` is `'error'` — the message the API gave for why `/me` could not be checked. */
   errorMessage: string | null;
+  /** Re-read `/me` now, e.g. after joining a workspace. Never signs anyone out; the poll does that. */
+  refresh: () => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -146,11 +156,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const refresh = useCallback(async () => {
+    try {
+      setCurrentUser(await authApi.me());
+    } catch {
+      // The periodic check above owns every failure state.
+    }
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       status,
       currentUser,
       errorMessage,
+      refresh,
       signOut: async () => {
         setStatus('loading');
         try {
@@ -176,7 +195,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       },
     }),
-    [status, currentUser, errorMessage],
+    [status, currentUser, errorMessage, refresh],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

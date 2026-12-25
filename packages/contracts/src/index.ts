@@ -182,6 +182,12 @@ export const membershipActionSchema = z.discriminatedUnion('action', [
 ]);
 export type MembershipAction = z.infer<typeof membershipActionSchema>;
 
+/** `null` clears the end date and makes the membership open-ended again. */
+export const setMembershipExpiryRequestSchema = z.object({
+  expiresAt: z.string().datetime({ offset: true }).nullable(),
+});
+export type SetMembershipExpiryRequest = z.infer<typeof setMembershipExpiryRequestSchema>;
+
 export const assignRoleRequestSchema = z.object({
   role: z.enum(WITNESS_ROLES, { message: 'A recognised Witness role is required' }),
 });
@@ -1703,6 +1709,8 @@ export interface AuditEventView {
 
 export interface RecordSummary {
   id: string;
+  /** The workspace that owns this record. A record is never visible outside it. */
+  workspaceId: string;
   title: string;
   reviewState: ReviewState;
   isInstitutionalRecord: boolean;
@@ -1889,6 +1897,10 @@ export interface WorkspaceMembershipView {
   userDisplayName: string;
   userBio: string | null;
   state: MembershipState;
+  /** When access ends, or `null` if open-ended. */
+  expiresAt: string | null;
+  /** Server-computed: the end date has passed, so the membership no longer grants anything. */
+  expired: boolean;
   permittedActions: MembershipAction['action'][];
   createdAt: string;
   updatedAt: string;
@@ -1982,8 +1994,23 @@ export interface CurrentUserOrganisationView extends OrganisationSummary {
   role: WitnessRole | null;
 }
 
+/**
+ * One operating context the signed-in person may switch into. Web and mobile
+ * clients build their workspace switcher from this list and nothing else.
+ *
+ * It is a description, not a credential: a client chooses a workspace by
+ * calling that workspace's own routes, and the server re-derives membership and
+ * role on every one of those requests.
+ */
 export interface CurrentUserWorkspaceView extends WorkspaceSummary {
   role: WitnessRole | null;
+  /** The host organisation's name, present even when the person is not a member of it. */
+  organisationName: string;
+  /** How this person is represented here, when they joined as an external collaborator. */
+  affiliationType: AffiliationType | null;
+  affiliationLabel: string | null;
+  /** When this person's own access ends, or `null` if it is open-ended. */
+  accessExpiresAt: string | null;
 }
 
 /**

@@ -36,7 +36,12 @@
 
 import { Injectable } from '@nestjs/common';
 
-import { isInGoodStanding, type MembershipState, type WitnessRole } from '@witness/domain';
+import {
+  isInGoodStanding,
+  isMembershipUsable,
+  type MembershipState,
+  type WitnessRole,
+} from '@witness/domain';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 
@@ -201,7 +206,7 @@ export class RoleResolutionService {
       }),
       this.prisma.workspaceMembership.findUnique({
         where: { workspaceId_userId: { workspaceId, userId } },
-        select: { state: true },
+        select: { state: true, expiresAt: true },
       }),
       this.prisma.roleAssignment.findMany({
         where: { userId, organisationId: workspace.organisationId },
@@ -220,7 +225,13 @@ export class RoleResolutionService {
     if (
       workspaceAssignments.length > 0 &&
       workspaceMembership !== null &&
-      isInGoodStanding(workspaceMembership.state as MembershipState)
+      isMembershipUsable(
+        {
+          state: workspaceMembership.state as MembershipState,
+          expiresAt: workspaceMembership.expiresAt,
+        },
+        new Date(),
+      )
     ) {
       for (const a of workspaceAssignments) tiers.add(ROLE_TO_TIER[a.role as WitnessRole]);
     }
@@ -260,9 +271,11 @@ export class RoleResolutionService {
         ? Promise.resolve([])
         : this.prisma.workspaceMembership.findMany({
             where: { userId, workspaceId: { in: workspaceIds } },
-            select: { workspaceId: true, state: true },
+            select: { workspaceId: true, state: true, expiresAt: true },
           }),
     ]);
+
+    const now = new Date();
 
     return {
       goodOrganisations: new Set(
@@ -272,7 +285,9 @@ export class RoleResolutionService {
       ),
       goodWorkspaces: new Set(
         workspaceMemberships
-          .filter((m) => isInGoodStanding(m.state as MembershipState))
+          .filter((m) =>
+            isMembershipUsable({ state: m.state as MembershipState, expiresAt: m.expiresAt }, now),
+          )
           .map((m) => m.workspaceId),
       ),
     };

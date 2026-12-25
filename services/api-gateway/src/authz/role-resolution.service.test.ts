@@ -21,7 +21,7 @@ const WORKSPACE_2 = 'workspace-2';
 function fakePrisma(options: {
   roleAssignments?: { role: string; organisationId: string | null; workspaceId: string | null }[];
   organisationMemberships?: { organisationId: string; state: string }[];
-  workspaceMemberships?: { workspaceId: string; state: string }[];
+  workspaceMemberships?: { workspaceId: string; state: string; expiresAt?: Date }[];
   workspaces?: { id: string; organisationId: string }[];
 }) {
   const roleAssignments = options.roleAssignments ?? [];
@@ -69,12 +69,16 @@ function fakePrisma(options: {
         const m = workspaceMemberships.find(
           (wm) => wm.workspaceId === where.workspaceId_userId.workspaceId,
         );
-        return m === undefined ? null : { state: m.state };
+        return m === undefined ? null : { state: m.state, expiresAt: m.expiresAt ?? null };
       },
       findMany: async ({ where }: { where: { workspaceId: { in: string[] } } }) =>
         workspaceMemberships
           .filter((wm) => where.workspaceId.in.includes(wm.workspaceId))
-          .map((wm) => ({ workspaceId: wm.workspaceId, state: wm.state })),
+          .map((wm) => ({
+            workspaceId: wm.workspaceId,
+            state: wm.state,
+            expiresAt: wm.expiresAt ?? null,
+          })),
     },
     workspace: {
       findUnique: async ({ where }: { where: { id: string } }) => {
@@ -316,6 +320,29 @@ describe('globalGrantTiers', () => {
     const prisma = fakePrisma({ roleAssignments: [], organisationMemberships: [] });
     const service = new RoleResolutionService(prisma);
 
+    expect(await service.globalGrantTiers(USER_1)).toEqual([]);
+  });
+});
+
+describe('RoleResolutionService — time-limited workspace membership', () => {
+  const withEndDate = (expiresAt: Date) =>
+    new RoleResolutionService(
+      fakePrisma({
+        roleAssignments: [{ role: 'reviewer', organisationId: null, workspaceId: WORKSPACE_1 }],
+        workspaceMemberships: [{ workspaceId: WORKSPACE_1, state: 'active', expiresAt }],
+      }),
+    );
+  const scope = { type: 'workspace' as const, workspaceId: WORKSPACE_1 };
+
+  it('grants the role until the end date', async () => {
+    const service = withEndDate(new Date(Date.now() + 60_000));
+    expect(await service.scopedGrantTiers(USER_1, scope)).toEqual(['reviewer']);
+    expect(await service.globalGrantTiers(USER_1)).toEqual(['reviewer']);
+  });
+
+  it('ATTACK — grants nothing once it has passed, though the row still says active', async () => {
+    const service = withEndDate(new Date(Date.now() - 1));
+    expect(await service.scopedGrantTiers(USER_1, scope)).toEqual([]);
     expect(await service.globalGrantTiers(USER_1)).toEqual([]);
   });
 });

@@ -18,15 +18,13 @@ import type { CurrentUserView } from '@witness/contracts';
 
 import { useAuth, type AuthStatus } from '@/lib/auth';
 import { useSession } from '@/lib/session';
+import { canCaptureRecords, useWorkspaceContext } from '@/lib/workspace-context';
 import { ApplicationAccess } from './application-access';
+import { WorkspaceBoundary } from './workspace-boundary';
+import { WorkspaceSwitcher } from './workspace-switcher';
 import { IS_DEVELOPMENT_BUILD, type ActingUser } from '@/lib/api';
 
-const NAV = [
-  { href: '/workspaces', label: 'Programs' },
-  { href: '/records', label: 'Records' },
-  { href: '/records/new', label: 'Capture' },
-  { href: 'mailto:support@buildwithwitness.com', label: 'Help' },
-] as const;
+const HELP = { href: 'mailto:support@buildwithwitness.com', label: 'Help' };
 
 const ROLES: ReadonlyArray<ActingUser['role']> = [
   'reader',
@@ -61,6 +59,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { user, setUser } = useSession();
   const { status, currentUser, errorMessage, signOut } = useAuth();
+  const { active } = useWorkspaceContext();
 
   if (
     BARE_ROUTE_PREFIXES.some((prefix) => pathname.startsWith(prefix)) ||
@@ -75,9 +74,29 @@ export function Shell({ children }: { children: ReactNode }) {
   const isReviewerSomewhere =
     currentUser !== null &&
     currentUser.workspaces.some((w) => w.role !== null && REVIEW_ROLES.has(w.role));
-  const navItems = isReviewerSomewhere
-    ? [...NAV, { href: '/review', label: 'Review' } as const]
-    : NAV;
+
+  // Records and Capture point into the active workspace, so the address bar
+  // always says where something is about to be read from or saved to. With no
+  // active workspace they lead to a page that asks for one.
+  const recordsHref = active === null ? '/records' : `/workspaces/${active.id}/records`;
+  const captureHref = `${recordsHref}/new`;
+  const navItems = [
+    { href: '/workspaces', label: 'Programs' },
+    { href: recordsHref, label: 'Records' },
+    ...(active === null || canCaptureRecords(active)
+      ? [{ href: captureHref, label: 'Capture' }]
+      : []),
+    HELP,
+    ...(isReviewerSomewhere ? [{ href: '/review', label: 'Review' }] : []),
+  ];
+  const isUnder = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+  // Most specific wins: a record page sits under Programs in the URL, but the
+  // person is in Records.
+  const activeHref = isUnder(captureHref)
+    ? captureHref
+    : isUnder(recordsHref)
+      ? recordsHref
+      : navItems.find((item) => isUnder(item.href))?.href;
 
   return (
     <div className="min-h-dvh flex flex-col">
@@ -132,19 +151,16 @@ export function Shell({ children }: { children: ReactNode }) {
 
           <nav aria-label="Primary" className="flex flex-wrap items-center gap-1 lg:ml-auto">
             {navItems.map((item) => {
-              const active =
-                item.href === '/records'
-                  ? pathname.startsWith('/records') && pathname !== '/records/new'
-                  : pathname === item.href || pathname.startsWith(`${item.href}/`);
+              const current = item.href === activeHref;
 
               return (
                 <Link
-                  key={item.href}
+                  key={item.label}
                   href={item.href}
-                  aria-current={active ? 'page' : undefined}
+                  aria-current={current ? 'page' : undefined}
                   className={[
                     'rounded px-3 py-2 text-sm transition-colors',
-                    active
+                    current
                       ? 'border-b border-[var(--color-ink)] bg-[var(--color-paper)] font-medium text-[var(--color-ink)]'
                       : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]',
                   ].join(' ')}
@@ -249,32 +265,12 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      {currentUser !== null && (
-        <div className="border-b border-[var(--color-line)] bg-[var(--color-paper)]">
-          <div className="mx-auto flex max-w-6xl flex-wrap gap-x-6 gap-y-1 px-4 py-2 text-xs text-[var(--color-ink-muted)]">
-            <span>
-              Signed in as{' '}
-              <strong className="text-[var(--color-ink)]">{currentUser.displayName}</strong>
-            </span>
-            {currentUser.organisations.length === 1 && (
-              <span>
-                Organisation{' '}
-                <strong className="text-[var(--color-ink)]">
-                  {currentUser.organisations[0]?.name}
-                </strong>
-              </span>
-            )}
-            {currentUser.organisations.length > 1 && (
-              <Link href="/organisations" className="underline underline-offset-4">
-                {currentUser.organisations.length} organisations
-              </Link>
-            )}
-          </div>
-        </div>
-      )}
+      <WorkspaceSwitcher />
 
       <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:py-12">
-        <ApplicationAccess>{children}</ApplicationAccess>
+        <ApplicationAccess>
+          <WorkspaceBoundary>{children}</WorkspaceBoundary>
+        </ApplicationAccess>
       </main>
 
       <Footer />

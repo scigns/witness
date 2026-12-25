@@ -10,7 +10,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { CurrentUserView } from '@witness/contracts';
+import type { CurrentUserView, CurrentUserWorkspaceView } from '@witness/contracts';
 
 import type * as ApiModule from '@/lib/api';
 
@@ -24,9 +24,14 @@ vi.mock('@/lib/auth', () => ({
     status: mockAuth.status,
     currentUser: mockAuth.currentUser,
     errorMessage: null,
+    refresh: vi.fn(async () => undefined),
     signOut: vi.fn(),
   }),
 }));
+
+// The real provider resolves the active workspace from `useAuth` above; only
+// the router is stubbed.
+vi.mock('next/navigation', () => ({ usePathname: () => '/activity' }));
 
 vi.mock('@/lib/session', () => {
   // A stable reference, not a fresh literal per call: several pages depend
@@ -37,8 +42,8 @@ vi.mock('@/lib/session', () => {
 });
 
 const mockApi = {
-  listRecords: vi.fn(async () => ({ records: [] })),
-  listSessions: vi.fn(async () => ({ sessions: [] })),
+  listRecords: vi.fn(async (..._args: unknown[]) => ({ records: [] })),
+  listSessions: vi.fn(async (..._args: unknown[]) => ({ sessions: [] })),
 };
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -47,6 +52,37 @@ vi.mock('@/lib/api', async (importOriginal) => {
 });
 
 const { default: DashboardPage } = await import('@/app/activity/page');
+const { WorkspaceContextProvider } = await import('@/lib/workspace-context');
+
+function renderDashboard() {
+  return render(
+    <WorkspaceContextProvider>
+      <DashboardPage />
+    </WorkspaceContextProvider>,
+  );
+}
+
+function workspace(
+  id: string,
+  name: string,
+  role: CurrentUserWorkspaceView['role'],
+): CurrentUserWorkspaceView {
+  return {
+    id,
+    name,
+    role,
+    organisationId: 'org-1',
+    organisationName: 'Org One',
+    description: null,
+    status: 'active',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    version: 1,
+    affiliationType: null,
+    affiliationLabel: null,
+    accessExpiresAt: null,
+  };
+}
 
 function baseUser(overrides: Partial<CurrentUserView> = {}): CurrentUserView {
   return {
@@ -65,6 +101,7 @@ afterEach(() => {
   cleanup();
   mockApi.listRecords.mockClear();
   mockApi.listSessions.mockClear();
+  window.localStorage.clear();
 });
 
 describe('DashboardPage — signed out', () => {
@@ -72,7 +109,7 @@ describe('DashboardPage — signed out', () => {
     mockAuth.status = 'unauthenticated';
     mockAuth.currentUser = null;
 
-    render(<DashboardPage />);
+    renderDashboard();
 
     expect(screen.getByRole('link', { name: /sign in to witness/i })).toHaveAttribute(
       'href',
@@ -87,7 +124,7 @@ describe('DashboardPage — signed in, no programmes', () => {
     mockAuth.status = 'authenticated';
     mockAuth.currentUser = baseUser({ workspaces: [] });
 
-    render(<DashboardPage />);
+    renderDashboard();
 
     expect(await screen.findByText(/no programs assigned yet/i)).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /capture evidence/i })).not.toBeInTheDocument();
@@ -98,22 +135,10 @@ describe('DashboardPage — signed in, with a capture-capable programme', () => 
   it('shows the programme and a role-gated capture CTA', async () => {
     mockAuth.status = 'authenticated';
     mockAuth.currentUser = baseUser({
-      workspaces: [
-        {
-          id: 'ws-1',
-          name: 'Coastal Resilience Programme',
-          organisationId: 'org-1',
-          description: null,
-          status: 'active',
-          createdAt: '2026-01-01T00:00:00.000Z',
-          updatedAt: '2026-01-01T00:00:00.000Z',
-          version: 1,
-          role: 'contributor',
-        },
-      ],
+      workspaces: [workspace('ws-1', 'Coastal Resilience Programme', 'contributor')],
     });
 
-    render(<DashboardPage />);
+    renderDashboard();
 
     expect(
       await screen.findByRole('link', { name: /coastal resilience programme/i }),
@@ -121,7 +146,7 @@ describe('DashboardPage — signed in, with a capture-capable programme', () => 
     const captureLinks = screen.getAllByRole('link', { name: /capture evidence/i });
     expect(captureLinks.length).toBeGreaterThan(0);
     for (const link of captureLinks) {
-      expect(link).toHaveAttribute('href', '/records/new');
+      expect(link).toHaveAttribute('href', '/workspaces/ws-1/records/new');
     }
   });
 });
@@ -130,24 +155,41 @@ describe('DashboardPage — signed in, reader-only role', () => {
   it('does not offer a capture CTA the role cannot use', async () => {
     mockAuth.status = 'authenticated';
     mockAuth.currentUser = baseUser({
-      workspaces: [
-        {
-          id: 'ws-2',
-          name: 'Community Listening',
-          organisationId: 'org-1',
-          description: null,
-          status: 'active',
-          createdAt: '2026-01-01T00:00:00.000Z',
-          updatedAt: '2026-01-01T00:00:00.000Z',
-          version: 1,
-          role: 'reader',
-        },
-      ],
+      workspaces: [workspace('ws-2', 'Community Listening', 'reader')],
     });
 
-    render(<DashboardPage />);
+    renderDashboard();
 
     await screen.findByRole('link', { name: /community listening/i });
     expect(screen.queryByRole('link', { name: /capture evidence/i })).not.toBeInTheDocument();
+  });
+});
+
+describe('DashboardPage — several workspaces', () => {
+  it('asks for content from the active workspace only', async () => {
+    mockAuth.status = 'authenticated';
+    mockAuth.currentUser = baseUser({
+      workspaces: [workspace('ws-1', 'First', 'reviewer'), workspace('ws-2', 'Second', 'reader')],
+    });
+    window.localStorage.setItem('witness.activeWorkspace.user-1', 'ws-2');
+
+    renderDashboard();
+
+    await screen.findByText(/next step in second/i);
+    expect(mockApi.listRecords.mock.calls).toEqual([['ws-2', expect.anything()]]);
+    expect(mockApi.listSessions.mock.calls).toEqual([['ws-2', expect.anything()]]);
+  });
+
+  it('asks for nothing until one is chosen', async () => {
+    mockAuth.status = 'authenticated';
+    mockAuth.currentUser = baseUser({
+      workspaces: [workspace('ws-1', 'First', 'reviewer'), workspace('ws-2', 'Second', 'reader')],
+    });
+
+    renderDashboard();
+
+    await screen.findByText(/choose a workspace to see what needs a next step/i);
+    expect(mockApi.listRecords).not.toHaveBeenCalled();
+    expect(mockApi.listSessions).not.toHaveBeenCalled();
   });
 });

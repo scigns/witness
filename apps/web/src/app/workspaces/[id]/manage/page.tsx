@@ -47,6 +47,7 @@ import { AFFILIATION_TYPES } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
+import { AccessEndControl } from '@/components/access-end-control';
 import { ProgramNav } from '@/components/program-nav';
 import {
   AffiliationTag,
@@ -290,6 +291,18 @@ export default function ManageWorkspacePage({ params }: { params: Promise<{ id: 
     setBusy(true);
     try {
       await api.transitionWorkspaceMembership(id, membershipId, { action }, user);
+      await load({ current: false });
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : 'Something went wrong.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changeAccessEnd = async (membershipId: string, expiresAt: string | null) => {
+    setBusy(true);
+    try {
+      await api.setWorkspaceMembershipExpiry(id, membershipId, { expiresAt }, user);
       await load({ current: false });
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Something went wrong.');
@@ -695,6 +708,9 @@ export default function ManageWorkspacePage({ params }: { params: Promise<{ id: 
                   <th scope="col" className="py-2 pr-4 font-medium">
                     Role
                   </th>
+                  <th scope="col" className="py-2 pr-4 font-medium">
+                    Last day of access
+                  </th>
                   <th scope="col" className="py-2 font-medium">
                     Actions
                   </th>
@@ -731,6 +747,14 @@ export default function ManageWorkspacePage({ params }: { params: Promise<{ id: 
                           busy={busy}
                           onAssign={(role) => void assignRole(membership.id, role)}
                           onRemove={() => void removeRole(membership.id)}
+                        />
+                      </td>
+                      <td className="py-3 pr-4">
+                        <AccessEndControl
+                          key={membership.expiresAt ?? 'open-ended'}
+                          membership={membership}
+                          busy={busy}
+                          onChange={(expiresAt) => void changeAccessEnd(membership.id, expiresAt)}
                         />
                       </td>
                       <td className="py-3">

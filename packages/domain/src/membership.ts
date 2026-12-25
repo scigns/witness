@@ -55,3 +55,18 @@ export function permittedMembershipTransitions(from: MembershipState): readonly 
 export function isInGoodStanding(state: MembershipState): boolean {
   return state === 'invited' || state === 'active';
 }
+
+/**
+ * Whether a time-limited membership may be used *right now*: in good standing
+ * and not past its end date. Expiry is evaluated on every read rather than
+ * written back by a scheduled job, so access ends at the stated moment even if
+ * no background process is running. The end date itself is exclusive.
+ */
+export function isMembershipUsable(
+  membership: { readonly state: MembershipState; readonly expiresAt?: Date | null | undefined },
+  now: Date,
+): boolean {
+  if (!isInGoodStanding(membership.state)) return false;
+  const expiresAt = membership.expiresAt ?? null;
+  return expiresAt === null || expiresAt.getTime() > now.getTime();
+}

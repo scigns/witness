@@ -19,6 +19,7 @@ import {
   activateAccount,
   assertAccountAccessible,
   isInGoodStanding,
+  isMembershipUsable,
   linkIdentity,
   normaliseEmail,
   recordSignIn,
@@ -404,7 +405,7 @@ export class AuthenticationService {
       }),
       this.prisma.workspaceMembership.findMany({
         where: { userId },
-        include: { workspace: true },
+        include: { workspace: { include: { organisation: { select: { name: true } } } } },
       }),
       // One role per (user, organisation) and one per (user, workspace) —
       // the `RoleAssignment` domain invariant guarantees at most one row
@@ -446,8 +447,11 @@ export class AuthenticationService {
         ? (roleByOrganisation.get(organisationId) ?? null)
         : null;
 
+    const now = new Date();
     const explicitWorkspaces = workspaceMemberships
-      .filter((m) => isInGoodStanding(m.state as MembershipState))
+      .filter((m) =>
+        isMembershipUsable({ state: m.state as MembershipState, expiresAt: m.expiresAt }, now),
+      )
       .map((m) => ({
         id: m.workspace.id,
         name: m.workspace.name,
@@ -465,6 +469,12 @@ export class AuthenticationService {
         // assignment takes precedence when both exist, matching that same
         // method's union.
         role: roleByWorkspace.get(m.workspace.id) ?? cascadedRoleFor(m.workspace.organisationId),
+        // An external collaborator belongs to no organisation listed above,
+        // so the host's name has to travel with the workspace itself.
+        organisationName: m.workspace.organisation.name,
+        affiliationType: m.affiliationType as CurrentUserWorkspaceView['affiliationType'],
+        affiliationLabel: m.affiliationLabel,
+        accessExpiresAt: m.expiresAt?.toISOString() ?? null,
       }));
     const explicitWorkspaceIds = new Set(explicitWorkspaces.map((w) => w.id));
 
@@ -485,6 +495,7 @@ export class AuthenticationService {
         ? []
         : await this.prisma.workspace.findMany({
             where: { organisationId: { in: cascadeOrganisationIds } },
+            include: { organisation: { select: { name: true } } },
           });
 
     const cascadedWorkspaces = cascadedWorkspaceRows
@@ -499,6 +510,10 @@ export class AuthenticationService {
         updatedAt: w.updatedAt.toISOString(),
         version: w.version,
         role: cascadedRoleFor(w.organisationId),
+        organisationName: w.organisation.name,
+        affiliationType: null,
+        affiliationLabel: null,
+        accessExpiresAt: null,
       }));
 
     return {

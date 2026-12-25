@@ -8,6 +8,11 @@
  * The audit chain is appended inside the same transaction as the state change.
  * A state change whose audit event failed to write is exactly the situation the
  * audit log exists to make impossible, so the two cannot be separated.
+ *
+ * Every method takes the workspace the request was authorised for and filters
+ * on it (ADR-0035). A record in another workspace is reported exactly like one
+ * that does not exist, so an id alone reveals nothing. Records that predate
+ * workspace scoping have no workspace and therefore match no request.
  */
 
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
@@ -67,8 +72,9 @@ export class RecordsService {
 
   // ─── Reads ────────────────────────────────────────────────────────────────
 
-  async list(): Promise<RecordSummary[]> {
+  async list(workspaceId: string): Promise<RecordSummary[]> {
     const rows = await this.prisma.record.findMany({
+      where: { workspaceId },
       orderBy: { updatedAt: 'desc' },
       include: { source: true },
       take: 200,
@@ -76,6 +82,7 @@ export class RecordsService {
 
     return rows.map((row) => ({
       id: row.id,
+      workspaceId,
       title: row.title,
       reviewState: row.reviewState as RecordSummary['reviewState'],
       isInstitutionalRecord: isAccepted(row.reviewState as ReviewState),
@@ -85,9 +92,9 @@ export class RecordsService {
     }));
   }
 
-  async get(id: string): Promise<RecordDetail> {
-    const row = await this.prisma.record.findUnique({
-      where: { id },
+  async get(workspaceId: string, id: string): Promise<RecordDetail> {
+    const row = await this.prisma.record.findFirst({
+      where: { id, workspaceId },
       include: { source: true, capturedBy: true },
     });
 
@@ -133,6 +140,7 @@ export class RecordsService {
 
     return {
       id: row.id,
+      workspaceId,
       title: row.title,
       body: row.body,
       reviewState: state,
@@ -175,7 +183,23 @@ export class RecordsService {
 
   // ─── Writes ───────────────────────────────────────────────────────────────
 
-  async create(request: CreateRecordRequest, principal: Principal): Promise<RecordDetail> {
+  async create(
+    workspaceId: string,
+    request: CreateRecordRequest,
+    principal: Principal,
+  ): Promise<RecordDetail> {
+    // A verified session cannot get here for a workspace that does not exist,
+    // but the unscoped development header can; answer 404, not a foreign-key 500.
+    const workspace = await this.prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { id: true },
+    });
+    if (workspace === null) {
+      throw new NotFoundException({
+        error: { code: 'WORKSPACE_NOT_FOUND', message: `No workspace with id '${workspaceId}'.` },
+      });
+    }
+
     const actor = await this.resolveActor(principal);
     const now = new Date();
 
@@ -216,6 +240,7 @@ export class RecordsService {
       await tx.record.create({
         data: {
           id: outcome.record.id,
+          workspaceId,
           title: outcome.record.title,
           body: outcome.record.body,
           reviewState: outcome.record.reviewState,
@@ -225,22 +250,27 @@ export class RecordsService {
         },
       });
 
-      await this.appendAudit(tx, outcome, now);
+      await this.appendAudit(tx, outcome, now, { workspaceId });
     });
 
-    return this.get(outcome.record.id);
+    return this.get(workspaceId, outcome.record.id);
   }
 
-  async review(id: string, action: ReviewAction, principal: Principal): Promise<RecordDetail> {
+  async review(
+    workspaceId: string,
+    id: string,
+    action: ReviewAction,
+    principal: Principal,
+  ): Promise<RecordDetail> {
     const actor = await this.resolveActor(principal);
-    const current = await this.loadDomainRecord(id);
+    const current = await this.loadDomainRecord(workspaceId, id);
     const now = new Date();
 
     const outcome = this.applyAction(current, action, actor, now);
 
     await this.prisma.$transaction(async (tx) => {
       await tx.record.update({
-        where: { id: outcome.record.id },
+        where: { id: outcome.record.id, workspaceId },
         data: { reviewState: outcome.record.reviewState, body: outcome.record.body },
       });
 
@@ -252,7 +282,7 @@ export class RecordsService {
         `by ${principal.subject} (${ACTION_LABELS[action.action]})`,
     );
 
-    return this.get(id);
+    return this.get(workspaceId, id);
   }
 
   // ─── Internals ────────────────────────────────────────────────────────────
@@ -297,9 +327,9 @@ export class RecordsService {
     });
   }
 
-  private async loadDomainRecord(id: string): Promise<InstitutionalRecord> {
-    const row = await this.prisma.record.findUnique({
-      where: { id },
+  private async loadDomainRecord(workspaceId: string, id: string): Promise<InstitutionalRecord> {
+    const row = await this.prisma.record.findFirst({
+      where: { id, workspaceId },
       include: { source: true, capturedBy: true },
     });
 
@@ -377,6 +407,7 @@ export class RecordsService {
     tx: Parameters<Parameters<PrismaService['$transaction']>[0]>[0],
     outcome: RecordOutcome,
     at: Date,
+    extraMetadata: Record<string, string> = {},
   ): Promise<void> {
     if (typeof tx.$executeRaw === 'function') {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('record'), hashtext(${outcome.record.id}))`;
@@ -397,7 +428,7 @@ export class RecordsService {
         actor: outcome.event.actor,
         occurredAt: at,
         previousHash: tail?.hash ?? null,
-        metadata: { ...outcome.event.metadata },
+        metadata: { ...outcome.event.metadata, ...extraMetadata },
       },
       sha256,
     );

@@ -6,6 +6,7 @@ import { ServiceWorkerRegistration } from '@/components/service-worker';
 import { IS_DEVELOPMENT_BUILD } from '@/lib/api';
 import { AuthProvider } from '@/lib/auth';
 import { SessionProvider } from '@/lib/session';
+import { WorkspaceContextProvider } from '@/lib/workspace-context';
 import { brandFontVariables } from '@/lib/fonts';
 
 import './globals.css';
@@ -47,7 +48,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <ServiceWorkerRegistration />
         <AuthProvider>
           <SessionProvider>
-            <Shell>{children}</Shell>
+            <WorkspaceContextProvider>
+              <Shell>{children}</Shell>
+            </WorkspaceContextProvider>
           </SessionProvider>
         </AuthProvider>
       </body>

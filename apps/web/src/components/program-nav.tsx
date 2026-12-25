@@ -18,6 +18,7 @@ export function ProgramNav({ workspaceId, role }: ProgramNavProps) {
   const items = [
     { href: base, label: 'Overview', exact: true },
     { href: `${base}/sessions`, label: 'Sessions' },
+    { href: `${base}/records`, label: 'Records' },
     { href: `${base}/agenda`, label: 'Agenda' },
     { href: `${base}/resources`, label: 'Resources' },
     { href: `${base}/knowledge`, label: 'Knowledge' },

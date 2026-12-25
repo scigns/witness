@@ -65,12 +65,15 @@ interface FakeUser {
 
 function fakePrisma(options: {
   organisations: { id: string; name: string }[];
-  organisationMemberships?: { organisationId: string; userId: string }[];
+  organisationMemberships?: { organisationId: string; userId: string; state?: string }[];
   users?: FakeUser[];
   /** Simulates a concurrent create winning the race for this email once. */
   raceOnEmail?: string;
 }) {
-  const memberships = options.organisationMemberships ?? [];
+  const memberships = (options.organisationMemberships ?? []).map((m) => ({
+    state: 'active',
+    ...m,
+  }));
   const organisations = options.organisations.map((o) => ({
     ...o,
     storageQuotaBytes: BigInt(DEFAULT_STORAGE_QUOTA_BYTES),
@@ -238,7 +241,7 @@ function fakePrisma(options: {
 }
 
 describe('OrganisationsService.list — visibility scoping', () => {
-  it('a real session only sees organisations it has a membership row in', async () => {
+  it('a real session only sees organisations it is a member of in good standing', async () => {
     const { prisma } = fakePrisma({
       organisations: [
         { id: ORG_1, name: 'Org One' },
@@ -252,6 +255,19 @@ describe('OrganisationsService.list — visibility scoping', () => {
 
     expect(result.map((o) => o.id)).toEqual([ORG_1]);
   });
+
+  it.each(['suspended', 'revoked'])(
+    'ATTACK — a %s membership does not list the organisation',
+    async (state) => {
+      const { prisma } = fakePrisma({
+        organisations: [{ id: ORG_1, name: 'Org One' }],
+        organisationMemberships: [{ organisationId: ORG_1, userId: USER_1, state }],
+      });
+      const service = new OrganisationsService(prisma, fakeStorageQuota(), fakeConsentTemplates());
+
+      expect(await service.list(SESSION_PRINCIPAL)).toEqual([]);
+    },
+  );
 
   it('a real session with no memberships sees no organisations', async () => {
     const { prisma } = fakePrisma({

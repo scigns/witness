@@ -38,11 +38,30 @@ const DEV_PRINCIPAL: Principal = {
 
 function fakePrisma(options: {
   workspaces: { id: string; name: string; organisationId: string }[];
-  workspaceMemberships?: { workspaceId: string; userId: string }[];
-  organisationMemberships?: { organisationId: string; userId: string }[];
+  workspaceMemberships?: {
+    workspaceId: string;
+    userId: string;
+    state?: string;
+    expiresAt?: Date | null;
+  }[];
+  organisationMemberships?: {
+    organisationId: string;
+    userId: string;
+    state?: string;
+    /** `null` for a member who has been given no role. */
+    role?: string | null;
+  }[];
 }) {
-  const workspaceMemberships = options.workspaceMemberships ?? [];
-  const organisationMemberships = options.organisationMemberships ?? [];
+  const workspaceMemberships = (options.workspaceMemberships ?? []).map((m) => ({
+    state: 'active',
+    expiresAt: null,
+    ...m,
+  }));
+  const organisationMemberships = (options.organisationMemberships ?? []).map((m) => ({
+    state: 'active',
+    role: 'reader' as string | null,
+    ...m,
+  }));
 
   const prisma = {
     workspace: {
@@ -78,6 +97,10 @@ function fakePrisma(options: {
       findMany: async ({ where }: { where: { userId: string } }) =>
         organisationMemberships.filter((m) => m.userId === where.userId),
     },
+    roleAssignment: {
+      findMany: async ({ where }: { where: { userId: string } }) =>
+        organisationMemberships.filter((m) => m.userId === where.userId && m.role !== null),
+    },
   };
 
   return prisma as unknown as PrismaService;
@@ -99,7 +122,7 @@ describe('WorkspacesService.list — visibility scoping', () => {
     expect(result.map((w) => w.id)).toEqual([WORKSPACE_1]);
   });
 
-  it('a real session sees every workspace under an organisation it is a member of, without a direct workspace membership', async () => {
+  it('a real session sees every workspace under an organisation it holds a role in, without a direct workspace membership', async () => {
     const prisma = fakePrisma({
       workspaces: [
         { id: WORKSPACE_1, name: 'W1', organisationId: ORG_1 },
@@ -124,6 +147,48 @@ describe('WorkspacesService.list — visibility scoping', () => {
     const result = await service.list(SESSION_PRINCIPAL);
 
     expect(result).toEqual([]);
+  });
+
+  it.each(['suspended', 'revoked'])(
+    'ATTACK — a %s membership does not reveal that a workspace exists',
+    async (state) => {
+      const prisma = fakePrisma({
+        workspaces: [
+          { id: WORKSPACE_1, name: 'Direct', organisationId: ORG_1 },
+          { id: WORKSPACE_3, name: 'Through the organisation', organisationId: ORG_2 },
+        ],
+        workspaceMemberships: [{ workspaceId: WORKSPACE_1, userId: USER_1, state }],
+        organisationMemberships: [{ organisationId: ORG_2, userId: USER_1, state }],
+      });
+
+      expect(await new WorkspacesService(prisma).list(SESSION_PRINCIPAL)).toEqual([]);
+    },
+  );
+
+  it('ATTACK — a workspace membership past its end date reaches nothing', async () => {
+    const prisma = fakePrisma({
+      workspaces: [
+        { id: WORKSPACE_1, name: 'Ended', organisationId: ORG_1 },
+        { id: WORKSPACE_2, name: 'Still open', organisationId: ORG_1 },
+      ],
+      workspaceMemberships: [
+        { workspaceId: WORKSPACE_1, userId: USER_1, expiresAt: new Date(Date.now() - 1_000) },
+        { workspaceId: WORKSPACE_2, userId: USER_1, expiresAt: new Date(Date.now() + 60_000) },
+      ],
+    });
+
+    const result = await new WorkspacesService(prisma).list(SESSION_PRINCIPAL);
+
+    expect(result.map((w) => w.id)).toEqual([WORKSPACE_2]);
+  });
+
+  it('organisation membership with no role does not list its workspaces', async () => {
+    const prisma = fakePrisma({
+      workspaces: [{ id: WORKSPACE_1, name: 'W1', organisationId: ORG_1 }],
+      organisationMemberships: [{ organisationId: ORG_1, userId: USER_1, role: null }],
+    });
+
+    expect(await new WorkspacesService(prisma).list(SESSION_PRINCIPAL)).toEqual([]);
   });
 
   it('the unverified dev-header path is unscoped, as before', async () => {

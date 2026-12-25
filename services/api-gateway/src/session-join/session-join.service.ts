@@ -41,6 +41,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Request } from 'express';
 
 import {
+  isMembershipUsable,
   addParticipant,
   assertSessionJoinLinkUsable,
   createSessionJoinLink,
@@ -480,7 +481,14 @@ export class SessionJoinService {
       const membership = await this.prisma.workspaceMembership.findUnique({
         where: { workspaceId_userId: { workspaceId, userId: user.id } },
       });
-      if (membership === null || membership.state !== 'active') {
+      if (
+        membership === null ||
+        membership.state !== 'active' ||
+        !isMembershipUsable(
+          { state: membership.state, expiresAt: membership.expiresAt },
+          new Date(),
+        )
+      ) {
         throw new ForbiddenException({
           error: {
             code: 'NOT_INVITED',

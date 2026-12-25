@@ -8,6 +8,7 @@ import type { CoDesignSessionSummary, RecordSummary } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
+import { canCaptureRecords, useWorkspaceContext } from '@/lib/workspace-context';
 import {
   Card,
   EmptyState,
@@ -23,7 +24,6 @@ interface DashboardSession {
   workspaceName: string;
 }
 
-const CAPTURE_ROLES = new Set(['admin', 'facilitator', 'contributor']);
 const REVIEW_ROLES = new Set(['admin', 'reviewer']);
 
 function firstName(displayName: string): string {
@@ -39,6 +39,10 @@ function sessionTimestamp(session: CoDesignSessionSummary): number {
 export default function DashboardPage() {
   const { user, ready } = useSession();
   const { status: authStatus, currentUser } = useAuth();
+  // Everything counted or listed below belongs to the active workspace only.
+  const { active } = useWorkspaceContext();
+  const activeId = active?.id ?? null;
+  const activeName = active?.name ?? '';
 
   const [records, setRecords] = useState<RecordSummary[]>([]);
   const [sessions, setSessions] = useState<DashboardSession[]>([]);
@@ -46,7 +50,17 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!ready || authStatus !== 'authenticated' || currentUser === null) return;
+    if (!ready || authStatus !== 'authenticated') return;
+
+    // Drop the previous workspace's content before asking for the next one's.
+    setRecords([]);
+    setSessions([]);
+    setError(null);
+
+    if (activeId === null) {
+      setLoading(false);
+      return;
+    }
 
     let cancelled = false;
 
@@ -54,35 +68,21 @@ export default function DashboardPage() {
       setLoading(true);
 
       try {
-        const recordsPromise = api
-          .listRecords(user)
-          .then((result) => result.records)
-          .catch(() => [] as RecordSummary[]);
-
-        const sessionResults = await Promise.allSettled(
-          currentUser.workspaces.map(async (workspace) => {
-            const result = await api.listSessions(workspace.id, user);
-
-            return result.sessions.map((session): DashboardSession => ({
-              session,
-              workspaceId: workspace.id,
-              workspaceName: workspace.name,
-            }));
-          }),
-        );
+        const [sessionResult, recordResult] = await Promise.all([
+          api.listSessions(activeId, user),
+          api.listRecords(activeId, user),
+        ]);
 
         if (cancelled) return;
 
-        const loadedSessions = sessionResults.flatMap((result) =>
-          result.status === 'fulfilled' ? result.value : [],
+        setSessions(
+          sessionResult.sessions.map((session): DashboardSession => ({
+            session,
+            workspaceId: activeId,
+            workspaceName: activeName,
+          })),
         );
-
-        const loadedRecords = await recordsPromise;
-
-        if (cancelled) return;
-
-        setSessions(loadedSessions);
-        setRecords(loadedRecords);
+        setRecords(recordResult.records);
         setError(null);
       } catch (caught) {
         if (cancelled) return;
@@ -100,7 +100,7 @@ export default function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [ready, authStatus, currentUser, user]);
+  }, [ready, authStatus, activeId, activeName, user]);
 
   const openSessions = useMemo(
     () =>
@@ -140,15 +140,9 @@ export default function DashboardPage() {
     (record) => record.reviewState === 'in_review',
   ).length;
 
-  const canCapture =
-    currentUser?.workspaces.some(
-      (workspace) => workspace.role !== null && CAPTURE_ROLES.has(workspace.role),
-    ) ?? false;
-
-  const canReview =
-    currentUser?.workspaces.some(
-      (workspace) => workspace.role !== null && REVIEW_ROLES.has(workspace.role),
-    ) ?? false;
+  const canCapture = canCaptureRecords(active);
+  const canReview = active !== null && active.role !== null && REVIEW_ROLES.has(active.role);
+  const recordsPath = active === null ? '/records' : `/workspaces/${active.id}/records`;
 
   // Keep the Home CTA aligned with the shell while the real application
   // session is loading or being retried. Rendering “Sign in” during that
@@ -221,7 +215,7 @@ export default function DashboardPage() {
 
           {canCapture && (
             <Link
-              href="/records/new"
+              href={`${recordsPath}/new`}
               className="rounded-lg bg-[var(--color-accent)] px-4 py-2 text-sm font-medium text-[var(--color-accent-contrast)] hover:opacity-90"
             >
               Capture evidence
@@ -290,7 +284,9 @@ export default function DashboardPage() {
                 Needs your attention
               </h2>
               <p className="mt-1 text-sm text-[var(--color-ink-muted)]">
-                The work most likely to need a next step.
+                {active === null
+                  ? 'Choose a workspace to see what needs a next step.'
+                  : `The work most likely to need a next step in ${active.name}.`}
               </p>
             </div>
 
@@ -309,7 +305,7 @@ export default function DashboardPage() {
                 <p className="text-sm text-[var(--color-ink-muted)]">Upcoming sessions</p>
                 <p className="mt-1 text-3xl font-semibold">{upcomingSessions.length}</p>
                 <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
-                  Draft or scheduled sessions across your programs.
+                  Draft or scheduled sessions in this workspace.
                 </p>
               </Card>
 
@@ -318,7 +314,7 @@ export default function DashboardPage() {
                   <p className="text-sm text-[var(--color-ink-muted)]">Records awaiting review</p>
                   <p className="mt-1 text-3xl font-semibold">{recordsAwaitingReview}</p>
                   <Link
-                    href="/records"
+                    href={recordsPath}
                     className="mt-2 inline-block text-sm font-medium text-[var(--color-accent)] hover:underline"
                   >
                     Review records →
@@ -384,7 +380,7 @@ export default function DashboardPage() {
                   </p>
                 </div>
                 <Link
-                  href="/records"
+                  href={recordsPath}
                   className="text-sm font-medium text-[var(--color-accent)] hover:underline"
                 >
                   View all
@@ -403,7 +399,7 @@ export default function DashboardPage() {
                     {recentRecords.map((record) => (
                       <li key={record.id}>
                         <Link
-                          href={`/records/${record.id}`}
+                          href={`${recordsPath}/${record.id}`}
                           className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 hover:bg-[var(--color-accent-soft)]"
                         >
                           <span className="font-medium">{record.title}</span>
@@ -474,7 +470,7 @@ export default function DashboardPage() {
 
               {canCapture && (
                 <Link
-                  href="/records/new"
+                  href={`${recordsPath}/new`}
                   className="rounded-lg bg-[var(--color-accent)] px-4 py-2 text-sm font-medium text-[var(--color-accent-contrast)] hover:opacity-90"
                 >
                   Capture evidence
@@ -482,7 +478,7 @@ export default function DashboardPage() {
               )}
 
               <Link
-                href="/records"
+                href={recordsPath}
                 className="rounded-lg border border-[var(--color-line)] bg-[var(--color-paper-raised)] px-4 py-2 text-sm font-medium hover:bg-[var(--color-accent-soft)]"
               >
                 Browse records

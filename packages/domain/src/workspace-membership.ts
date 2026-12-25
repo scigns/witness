@@ -46,6 +46,8 @@ export interface WorkspaceMembership {
   readonly affiliationType: AffiliationType | null;
   readonly affiliationLabel: string | null;
   readonly viaInvitationId: WorkspaceInvitationId | null;
+  /** When access ends (exclusive). `null` means the membership is open-ended. */
+  readonly expiresAt: Date | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
@@ -92,6 +94,7 @@ export function addWorkspaceMember(input: {
     affiliationType: null,
     affiliationLabel: null,
     viaInvitationId: null,
+    expiresAt: null,
     createdAt: input.at,
     updatedAt: input.at,
   };
@@ -162,6 +165,7 @@ export function addExternalWorkspaceCollaborator(input: {
     affiliationType: input.affiliationType,
     affiliationLabel: assertAffiliationLabel(input.affiliationLabel),
     viaInvitationId: input.viaInvitationId,
+    expiresAt: null,
     createdAt: input.at,
     updatedAt: input.at,
   };
@@ -198,6 +202,47 @@ export function transitionWorkspaceMembership(
       action: 'workspace_membership.state_changed',
       actor,
       metadata: { from: membership.state, to },
+    },
+  };
+}
+
+/**
+ * Set, extend or clear the date a workspace membership ends.
+ *
+ * A date in the past is refused: ending access now is a revocation, which has
+ * its own audited, terminal transition, and should not be disguised as an
+ * expiry. A revoked membership cannot be given a new end date, because that
+ * would read as re-admission.
+ */
+export function setWorkspaceMembershipExpiry(
+  membership: WorkspaceMembership,
+  expiresAt: Date | null,
+  actor: Actor,
+  at: Date,
+): WorkspaceMembershipOutcome {
+  if (membership.state === 'revoked') {
+    throw new InvariantViolation(
+      'A revoked membership cannot be given an end date. Re-admitting someone is a new membership.',
+      'MEMBERSHIP_REVOKED',
+    );
+  }
+
+  if (expiresAt !== null && expiresAt.getTime() <= at.getTime()) {
+    throw new InvariantViolation(
+      'A membership end date must be in the future. To end access now, revoke the membership.',
+      'EXPIRY_NOT_IN_FUTURE',
+    );
+  }
+
+  return {
+    membership: { ...membership, expiresAt, updatedAt: at },
+    event: {
+      action: 'workspace_membership.expiry_changed',
+      actor,
+      metadata: {
+        from: membership.expiresAt?.toISOString() ?? 'none',
+        to: expiresAt?.toISOString() ?? 'none',
+      },
     },
   };
 }

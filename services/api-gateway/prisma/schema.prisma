@@ -94,6 +94,13 @@ model Record {
   body        String @db.Text
   reviewState String @map("review_state") @db.VarChar(24)
 
+  /// The workspace this record belongs to, and therefore who may read it
+  /// (ADR-0035). Null only for records captured before records were
+  /// workspace-scoped: those belong to no known workspace, so no API route
+  /// returns them until an operator assigns one. Never guessed.
+  workspaceId String?    @map("workspace_id") @db.Uuid
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
   sourceId String @map("source_id") @db.Uuid
   source   Source @relation(fields: [sourceId], references: [id], onDelete: Restrict)
 
@@ -112,6 +119,7 @@ model Record {
 
   @@index([reviewState])
   @@index([capturedAt])
+  @@index([workspaceId, updatedAt])
   @@map("record")
 }
 
@@ -658,6 +666,7 @@ model Workspace {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
+  records                      Record[]
   memberships                  WorkspaceMembership[]
   roleAssignments              RoleAssignment[]
   coDesignSessions             CoDesignSession[]
@@ -885,6 +894,11 @@ model WorkspaceMembership {
 
   viaInvitationId String?              @map("via_invitation_id") @db.Uuid
   viaInvitation   WorkspaceInvitation? @relation(fields: [viaInvitationId], references: [id], onDelete: SetNull)
+
+  /// When access ends (exclusive); null is open-ended. Evaluated on every
+  /// read (packages/domain/src/membership.ts's `isMembershipUsable`), never
+  /// written back to `state` by a job.
+  expiresAt DateTime? @map("expires_at") @db.Timestamptz(6)
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)

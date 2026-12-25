@@ -18,6 +18,7 @@ import {
 import {
   addMembershipRequestSchema,
   membershipActionSchema,
+  setMembershipExpiryRequestSchema,
   type WorkspaceMembershipView,
 } from '@witness/contracts';
 import { DomainError } from '@witness/domain';
@@ -89,6 +90,34 @@ export class WorkspaceMembershipsController {
 
     return this.translateDomainErrors(() =>
       this.memberships.transition(workspaceId, membershipId, parsed.data, request.principal!),
+    );
+  }
+
+  /** Same authority as suspending or revoking: both decide how long someone keeps access. */
+  @Post(':membershipId/expiry')
+  @HttpCode(200)
+  @Requires('workspace_membership:update')
+  async setExpiry(
+    @Param('workspaceId') workspaceId: string,
+    @Param('membershipId') membershipId: string,
+    @Body() body: unknown,
+    @Req() request: RequestWithPrincipal,
+  ): Promise<WorkspaceMembershipView> {
+    const parsed = setMembershipExpiryRequestSchema.safeParse(body);
+
+    if (!parsed.success) {
+      throw new BadRequestException({
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: 'The end date is not valid.',
+          fields: parsed.error.flatten().fieldErrors,
+        },
+      });
+    }
+
+    const expiresAt = parsed.data.expiresAt === null ? null : new Date(parsed.data.expiresAt);
+    return this.translateDomainErrors(() =>
+      this.memberships.setExpiry(workspaceId, membershipId, expiresAt, request.principal!),
     );
   }
 

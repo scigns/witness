@@ -13,13 +13,18 @@ import { randomUUID } from 'node:crypto';
 
 import {
   addWorkspaceMember,
+  isMembershipUsable,
+  isInGoodStanding,
+  setWorkspaceMembershipExpiry,
   toUserId,
   toWorkspaceId,
   toWorkspaceInvitationId,
   toWorkspaceMembershipId,
   transitionWorkspaceMembership,
+  type Actor,
   type MembershipState,
   type WorkspaceMembership,
+  type WorkspaceMembershipOutcome,
 } from '@witness/domain';
 import type { MembershipAction, WorkspaceMembershipView } from '@witness/contracts';
 
@@ -37,6 +42,7 @@ type MembershipRowWithUser = {
   workspaceId: string;
   userId: string;
   state: string;
+  expiresAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
   user: { email: string; displayName: string; bio: string | null };
@@ -127,6 +133,34 @@ export class WorkspaceMembershipsService {
     action: MembershipAction,
     principal: Principal,
   ): Promise<WorkspaceMembershipView> {
+    return this.change(workspaceId, membershipId, principal, (current, actor, now) =>
+      transitionWorkspaceMembership(current, MEMBERSHIP_ACTION_TO_STATE[action.action], actor, now),
+    );
+  }
+
+  /** Set, extend or clear when this membership ends. The domain refuses past dates. */
+  async setExpiry(
+    workspaceId: string,
+    membershipId: string,
+    expiresAt: Date | null,
+    principal: Principal,
+  ): Promise<WorkspaceMembershipView> {
+    return this.change(workspaceId, membershipId, principal, (current, actor, now) =>
+      setWorkspaceMembershipExpiry(current, expiresAt, actor, now),
+    );
+  }
+
+  /** Load one membership in this workspace, apply a domain operation, persist it with its audit event. */
+  private async change(
+    workspaceId: string,
+    membershipId: string,
+    principal: Principal,
+    operation: (
+      current: WorkspaceMembership,
+      actor: Actor,
+      now: Date,
+    ) => WorkspaceMembershipOutcome,
+  ): Promise<WorkspaceMembershipView> {
     const row = await this.prisma.workspaceMembership.findUnique({
       where: { id: membershipId },
       include: { user: { select: { email: true, displayName: true, bio: true } } },
@@ -154,23 +188,23 @@ export class WorkspaceMembershipsService {
       affiliationLabel: row.affiliationLabel,
       viaInvitationId:
         row.viaInvitationId === null ? null : toWorkspaceInvitationId(row.viaInvitationId),
+      expiresAt: row.expiresAt,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
 
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
-    const outcome = transitionWorkspaceMembership(
-      current,
-      MEMBERSHIP_ACTION_TO_STATE[action.action],
-      actor,
-      now,
-    );
+    const outcome = operation(current, actor, now);
 
     await this.prisma.$transaction(async (tx) => {
       await tx.workspaceMembership.update({
         where: { id: row.id },
-        data: { state: outcome.membership.state, updatedAt: outcome.membership.updatedAt },
+        data: {
+          state: outcome.membership.state,
+          expiresAt: outcome.membership.expiresAt,
+          updatedAt: outcome.membership.updatedAt,
+        },
       });
 
       await appendAuditEvent(tx, 'workspace_membership', outcome.membership.id, outcome.event, now);
@@ -216,6 +250,7 @@ export class WorkspaceMembershipsService {
 
 function toView(membership: MembershipRowWithUser): WorkspaceMembershipView {
   const state = membership.state as MembershipState;
+  const expiresAt = membership.expiresAt ?? null;
 
   return {
     id: membership.id,
@@ -225,6 +260,8 @@ function toView(membership: MembershipRowWithUser): WorkspaceMembershipView {
     userDisplayName: membership.user.displayName,
     userBio: membership.user.bio,
     state,
+    expiresAt: expiresAt?.toISOString() ?? null,
+    expired: isInGoodStanding(state) && !isMembershipUsable({ state, expiresAt }, new Date()),
     permittedActions: permittedMembershipActionNames(state),
     createdAt: membership.createdAt.toISOString(),
     updatedAt: membership.updatedAt.toISOString(),

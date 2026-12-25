@@ -562,7 +562,7 @@ model once consent and retention services exist.
 **Current implementation mapping.** `packages/domain/src/record.ts`, `review.ts`, `provenance.ts`,
 `actor.ts` (pure domain) · `services/api-gateway/src/records/` (`RecordsController`,
 `RecordsService`) · `services/api-gateway/prisma/schema.prisma`'s `Record` model · `apps/web`'s
-`/records`, `/records/new`, `/records/[id]` pages. This is **the only fully implemented context** in
+`/workspaces/[id]/records` pages (workspace-scoped since ADR-0035). This is **the only fully implemented context** in
 0.1.0.
 
 **Future implementation mapping.** Extends to accept `CandidateSet` input from Extraction (Phase 5)

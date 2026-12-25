@@ -111,7 +111,8 @@ identity_link          (id, user_id, provider, provider_subject, linked_at, last
 
 organisation_membership (id, organisation_id, user_id, state, created_at, updated_at)
 workspace_membership    (id, workspace_id, user_id, state, created_at, updated_at,
-                        affiliation_type?, affiliation_label?, via_invitation_id?)
+                        affiliation_type?, affiliation_label?, via_invitation_id?, expires_at?)
+                       -- expires_at is exclusive and evaluated on read (ADR-0035)
                        -- affiliation_type/label and via_invitation_id are set only for an
                        -- external collaborator (ADR-0028); null for an internal member added
                        -- through an organisation-membership-gated path
