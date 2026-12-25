@@ -37,7 +37,7 @@ function fakePrisma(rows: Record<string, unknown>[]) {
     delete: vi.fn(async () => undefined),
   };
   const actor = {
-    findFirst: vi.fn(async () => ({
+    findUnique: vi.fn(async () => ({
       id: '99999999-9999-4999-8999-999999999999',
       kind: 'human',
       displayName: 'A Facilitator',

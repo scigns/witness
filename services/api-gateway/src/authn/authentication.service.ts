@@ -312,8 +312,10 @@ export class AuthenticationService {
 
     const now = new Date();
     const actor = await resolveActor(this.prisma, {
-      subject: `${this.identityProvider.provider}:${verified.subject}`,
-      displayName: verified.name ?? verified.email,
+      // The account being linked, not the provider's subject: otherwise a
+      // person's first sign-in and everything after it are two actors.
+      subject: `user:${candidateRow.id}`,
+      displayName: candidateRow.displayName,
       kind: 'human',
       roles: [],
     });

@@ -17,6 +17,7 @@ import { CommercialEntitlementService } from '../commercial/commercial-entitleme
 
 import { randomUUID } from 'node:crypto';
 
+import { actorAttribution } from '@witness/domain';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FREE_PLAN_ID } from '@witness/domain';
 
@@ -144,6 +145,7 @@ describe.skipIf(prisma === null)(
             { category: 'evidence_submission', required: true },
             { category: 'audio_recording', required: true },
             { category: 'anonymous_quotation', required: false },
+            { category: 'attributed_quotation', required: false },
           ],
         },
         FACILITATOR,
@@ -161,7 +163,7 @@ describe.skipIf(prisma === null)(
         {
           consentTemplateId: template.id,
           requiredCategories: ['participation', 'evidence_submission', 'audio_recording'],
-          optionalCategories: ['anonymous_quotation'],
+          optionalCategories: ['anonymous_quotation', 'attributed_quotation'],
         },
         FACILITATOR,
       );
@@ -246,6 +248,7 @@ describe.skipIf(prisma === null)(
       // Scoped to this file's own facilitator, never a shared `.example`
       // filter — that broad filter races other live-test files' fixtures
       // under concurrent `test:live` execution.
+      await db.authSession.deleteMany({ where: { userId: facilitatorUserId } });
       await db.user.deleteMany({ where: { id: facilitatorUserId } });
       await db.$disconnect();
     });
@@ -360,6 +363,58 @@ describe.skipIf(prisma === null)(
       expect(rowA.sourceParticipantId).toBe(a.participantId);
       expect(rowB.sourceParticipantId).toBe(b.participantId);
       expect(rowA.sourceParticipantId).not.toBe(rowB.sourceParticipantId);
+    });
+
+    it('THREAT: acting through a capture link is never recorded as the account behind it', async () => {
+      const sessionId = await createOpenSessionWithConsent();
+      const link = await joinService.create(
+        workspaceId,
+        sessionId,
+        { governanceMode: 'verified_guest', expiresInMinutes: 60 },
+        FACILITATOR,
+      );
+      const { token } = await new SessionService(db).issue(facilitatorUserId, 60);
+      const request = { ...fakeHttpRequest(), headers: { authorization: `Bearer ${token}` } };
+      const { participantId, captureToken } = await joinService.join(
+        link.token,
+        { clientRequestId: randomUUID() },
+        request as never,
+      );
+      await capture.captureConsent(captureToken, {
+        categoryDecisions: [
+          { category: 'participation', granted: true },
+          { category: 'evidence_submission', granted: true },
+          { category: 'audio_recording', granted: true },
+          { category: 'attributed_quotation', granted: true },
+        ],
+      });
+      const { evidenceId } = await capture.captureEvidence(captureToken, {
+        evidenceType: 'observation',
+        title: 'Through the link',
+        content: 'Synthetic.',
+        clientRequestId: randomUUID(),
+      });
+
+      const actorsOf = async (subjectId: string) =>
+        (
+          await db.auditEvent.findMany({
+            where: { subjectId },
+            include: { actor: true },
+            orderBy: { sequence: 'asc' },
+          })
+        ).map((e) => [e.actor.subject, actorAttribution(e.actor)]);
+
+      // Joining was done signed in, so it is the account's own action.
+      expect((await actorsOf(participantId))[0]).toEqual([
+        `user:${facilitatorUserId}`,
+        'verified_account',
+      ]);
+      // Whoever holds the link afterwards has proved only that they hold it.
+      const captured = await actorsOf(evidenceId);
+      expect(captured.length).toBeGreaterThan(0);
+      for (const actor of captured) {
+        expect(actor).toEqual([`participant_capture:${participantId}`, 'access_link']);
+      }
     });
 
     it('THREAT: an invalid capture token is rejected', async () => {

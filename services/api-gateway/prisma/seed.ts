@@ -295,7 +295,12 @@ async function main(): Promise<void> {
     await prisma.actor.upsert({
       where: { id: actor.id },
       update: {},
-      create: { id: actor.id, kind: actor.kind, displayName: actor.displayName },
+      create: {
+        id: actor.id,
+        subject: `seed:${actor.id}`,
+        kind: actor.kind,
+        displayName: actor.displayName,
+      },
     });
   }
 

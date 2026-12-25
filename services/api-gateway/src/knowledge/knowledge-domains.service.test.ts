@@ -32,13 +32,12 @@ function fakePrisma() {
 
   const txApi = {
     actor: {
-      findFirst: async ({ where }: { where: { displayName: string; kind: string } }) => {
-        const found = actors.find(
-          (a) => a['displayName'] === where.displayName && a['kind'] === where.kind,
-        );
-        return found === undefined ? null : { ...found };
-      },
-      create: async ({ data }: { data: { id: string; kind: string; displayName: string } }) => {
+      findUnique: async () => null,
+      upsert: async ({
+        create: data,
+      }: {
+        create: { id: string; kind: string; displayName: string };
+      }) => {
         const created = actorFor(data.kind, data.displayName);
         return { ...created };
       },

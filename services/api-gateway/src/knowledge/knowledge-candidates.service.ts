@@ -23,6 +23,7 @@ import {
 import { randomUUID } from 'node:crypto';
 
 import {
+  actorAttribution,
   addPerspectiveTag,
   confirmCandidateAssertionAfterReview,
   setKnowledgeEntityAttribute,
@@ -67,7 +68,7 @@ import type { Principal } from '../authz/authorization.port.js';
 type CandidateRow = Awaited<
   ReturnType<PrismaService['knowledgeCandidateAssertion']['findFirstOrThrow']>
 > & {
-  proposedBy: { displayName: string };
+  proposedBy: { displayName: string; kind: string; subject: string | null };
 };
 
 function toView(row: CandidateRow): CandidateAssertionView {
@@ -81,6 +82,8 @@ function toView(row: CandidateRow): CandidateAssertionView {
     confidence: row.confidence,
     extractionMethod: row.extractionMethod as CandidateAssertionView['extractionMethod'],
     proposedByName: row.proposedBy.displayName,
+    proposedByKind: row.proposedBy.kind as CandidateAssertionView['proposedByKind'],
+    proposedByAttribution: actorAttribution(row.proposedBy),
     status: row.status as CandidateAssertionView['status'],
     createdAt: row.createdAt.toISOString(),
   };
@@ -721,7 +724,7 @@ function candidateRowToDomain(row: {
   extractionModelVersion: string | null;
   promptVersion: string | null;
   proposedById: string;
-  proposedBy: { displayName: string };
+  proposedBy: { displayName: string; kind: string; subject: string | null };
   status: string;
   supersededByCandidateId: string | null;
   createdAt: Date;

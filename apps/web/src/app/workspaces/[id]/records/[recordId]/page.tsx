@@ -20,6 +20,7 @@ import { use, useCallback, useEffect, useState } from 'react';
 
 import type { RecordDetail, ReviewAction } from '@witness/contracts';
 
+import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { Button, Card, ErrorNotice, NotImplemented, StateBadge } from '@/components/ui';
@@ -252,7 +253,10 @@ export default function RecordPage({
             />
             <Field
               label="Captured by"
-              value={`${record.provenance.capturedBy.displayName} (${record.provenance.capturedBy.kind})`}
+              value={
+                record.provenance.capturedBy.displayName +
+                attributionNote(record.provenance.capturedBy)
+              }
             />
             <Field
               label="Consent grant"
@@ -296,7 +300,8 @@ export default function RecordPage({
                   </time>
                 </div>
                 <p className="text-sm text-[var(--color-ink-muted)]">
-                  {event.actor.displayName} ({event.actor.kind})
+                  {event.actor.displayName}
+                  {attributionNote(event.actor)}
                 </p>
                 {Object.keys(event.metadata).length > 0 && (
                   <ul className="mt-1 text-xs text-[var(--color-ink-muted)]">

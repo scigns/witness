@@ -95,7 +95,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
       create: vi.fn().mockImplementation(({ data }) => Promise.resolve({ ...receipt, ...data })),
     },
     actor: {
-      findFirst: vi
+      findUnique: vi
         .fn()
         .mockResolvedValue({ id: ids.actor, kind: 'human', displayName: 'Operator' }),
     },

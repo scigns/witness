@@ -26,6 +26,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { randomUUID } from 'node:crypto';
 
 import {
+  actorAttribution,
   approveReport,
   canEditReport,
   canExportReport,
@@ -77,13 +78,13 @@ import type {
 } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
-import { resolveActor } from '../infrastructure/actor.helper.js';
+import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 
 type PrismaTransaction = Parameters<Parameters<PrismaService['$transaction']>[0]>[0];
-type ActorRow = { id: string; kind: string; displayName: string };
+type ActorRow = { id: string; kind: string; displayName: string; subject: string | null };
 
 type ReportRow = Awaited<ReturnType<PrismaService['report']['findUniqueOrThrow']>> & {
   createdBy?: ActorRow | null;
@@ -135,13 +136,15 @@ export class ReportsService {
     const events = await this.prisma.auditEvent.findMany({
       where: { subjectType: 'report', subjectId: reportId },
       orderBy: { occurredAt: 'asc' },
-      include: { actor: { select: { displayName: true } } },
+      include: { actor: { select: { displayName: true, kind: true, subject: true } } },
     });
     return events.map((event) => ({
       id: event.id,
       action: event.action,
       occurredAt: event.occurredAt.toISOString(),
       actorDisplayName: event.actor.displayName,
+      actorKind: event.actor.kind,
+      actorAttribution: actorAttribution(event.actor),
       metadata: (event.metadata ?? {}) as Record<string, string>,
     }));
   }
@@ -1088,11 +1091,7 @@ export class ReportsService {
 }
 
 function actorView(actorId: string, row: ActorRow | null | undefined): ActorView {
-  return {
-    id: actorId,
-    kind: (row?.kind ?? 'human') as ActorView['kind'],
-    displayName: row?.displayName ?? '',
-  };
+  return toActorView(row ?? { id: actorId, kind: 'human', displayName: '', subject: null });
 }
 
 function bareActor(id: string): Actor {

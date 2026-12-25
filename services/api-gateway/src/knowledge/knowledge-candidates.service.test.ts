@@ -49,7 +49,12 @@ function fakePrisma() {
     let actor = actors.find((a) => a['kind'] === kind && a['displayName'] === displayName);
     if (actor === undefined) {
       const n = String(actors.length + 1).padStart(12, '0');
-      actor = { id: `aaaaaaaa-aaaa-4aaa-8aaa-${n}`, kind, displayName };
+      actor = {
+        id: `aaaaaaaa-aaaa-4aaa-8aaa-${n}`,
+        kind,
+        displayName,
+        subject: `dev:${displayName}`,
+      };
       actors.push(actor);
     }
     return actor;
@@ -57,13 +62,12 @@ function fakePrisma() {
 
   const txApi = {
     actor: {
-      findFirst: async ({ where }: { where: { displayName: string; kind: string } }) => {
-        const found = actors.find(
-          (a) => a['displayName'] === where.displayName && a['kind'] === where.kind,
-        );
-        return found === undefined ? null : { ...found };
-      },
-      create: async ({ data }: { data: { id: string; kind: string; displayName: string } }) => {
+      findUnique: async () => null,
+      upsert: async ({
+        create: data,
+      }: {
+        create: { id: string; kind: string; displayName: string };
+      }) => {
         const created = actorFor(data.kind, data.displayName);
         return { ...created };
       },

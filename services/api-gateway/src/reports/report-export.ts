@@ -21,11 +21,13 @@
  */
 
 import type {
+  ActorView,
   RenderedEvidence,
   RenderedOutcome,
   RenderedReport,
   ReportExportFormat,
 } from '@witness/contracts';
+import { attributionNote } from '@witness/contracts';
 
 const ATTRIBUTION_LABELS: Record<RenderedEvidence['attribution'], string> = {
   named_participant: 'Named participant',
@@ -43,6 +45,11 @@ export interface ExportResult {
   readonly body: string;
   readonly contentType: string;
   readonly filename: string;
+}
+
+/** An export outlives the screen, so it carries the same caution about names. */
+function approverText(approver: ActorView | null): string {
+  return approver === null ? 'not yet approved' : approver.displayName + attributionNote(approver);
 }
 
 /** Escape for HTML text and attribute contexts. */
@@ -187,7 +194,7 @@ ${narrative("Facilitator's synthesis", meta.facilitatorSynthesis)}
 ${narrative('Unresolved questions', meta.unresolvedQuestions)}
 ${narrative('Recommendations', meta.recommendations)}
   <p class="provenance">
-    Generated ${escapeHtml(report.generatedAt)}. Approved by ${escapeHtml(meta.approvedBy?.displayName ?? 'not yet approved')}${meta.approvedAt !== null ? ` on ${escapeHtml(meta.approvedAt.slice(0, 10))}` : ''}.
+    Generated ${escapeHtml(report.generatedAt)}. Approved by ${escapeHtml(approverText(meta.approvedBy))}${meta.approvedAt !== null ? ` on ${escapeHtml(meta.approvedAt.slice(0, 10))}` : ''}.
     ${meta.sources.length} source records cited.${report.redactedCount > 0 ? ` ${report.redactedCount} record(s) were withheld from this copy under participant consent.` : ''}
   </p>
 </body>
@@ -267,7 +274,7 @@ export function renderMarkdown(report: RenderedReport): string {
 
   lines.push('---', '');
   lines.push(
-    `Generated ${report.generatedAt}. Approved by ${meta.approvedBy?.displayName ?? 'not yet approved'}${meta.approvedAt !== null ? ` on ${meta.approvedAt.slice(0, 10)}` : ''}. ${meta.sources.length} source records cited.${report.redactedCount > 0 ? ` ${report.redactedCount} record(s) withheld under participant consent.` : ''}`,
+    `Generated ${report.generatedAt}. Approved by ${approverText(meta.approvedBy)}${meta.approvedAt !== null ? ` on ${meta.approvedAt.slice(0, 10)}` : ''}. ${meta.sources.length} source records cited.${report.redactedCount > 0 ? ` ${report.redactedCount} record(s) withheld under participant consent.` : ''}`,
   );
 
   return lines.join('\n');

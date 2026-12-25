@@ -25,6 +25,7 @@ import type {
   SessionStatus,
 } from '@witness/contracts';
 
+import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
@@ -1274,7 +1275,7 @@ function buildTimeline(
   const events: TimelineEvent[] = history.map((event) => ({
     id: `lifecycle-${event.id}`,
     label: LIFECYCLE_ACTION_LABELS[event.action] ?? event.action,
-    actor: event.actor.displayName,
+    actor: event.actor.displayName + attributionNote(event.actor),
     at: event.occurredAt,
   }));
 

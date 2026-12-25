@@ -92,7 +92,7 @@ import type {
 } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
-import { resolveActor } from '../infrastructure/actor.helper.js';
+import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
 import type { Action, Principal } from '../authz/authorization.port.js';
@@ -945,12 +945,12 @@ function reviewActionPermission(action: EvidenceReviewActionRequest['action']): 
 
 type AssignmentRow = Awaited<ReturnType<PrismaService['reviewAssignment']['findFirstOrThrow']>>;
 type AssignmentRowWithActor = AssignmentRow & {
-  assignedBy: { id: string; kind: string; displayName: string };
+  assignedBy: { id: string; kind: string; displayName: string; subject: string | null };
 };
 type ClarificationRow = Awaited<ReturnType<PrismaService['clarification']['findFirstOrThrow']>>;
 type ClarificationRowWithActors = ClarificationRow & {
-  requestedBy: { id: string; kind: string; displayName: string };
-  respondedBy: { id: string; kind: string; displayName: string } | null;
+  requestedBy: { id: string; kind: string; displayName: string; subject: string | null };
+  respondedBy: { id: string; kind: string; displayName: string; subject: string | null } | null;
 };
 
 function toDomainAssignment(row: AssignmentRow): ReviewAssignment {
@@ -1014,11 +1014,7 @@ function toAssignmentView(row: AssignmentRowWithActor): ReviewAssignmentView {
     id: row.id,
     evidenceId: row.evidenceId,
     reviewerUserId: row.reviewerUserId,
-    assignedBy: {
-      id: row.assignedBy.id,
-      kind: row.assignedBy.kind as ReviewAssignmentView['assignedBy']['kind'],
-      displayName: row.assignedBy.displayName,
-    },
+    assignedBy: toActorView(row.assignedBy),
     assignedAt: row.assignedAt.toISOString(),
     startedAt: row.startedAt?.toISOString() ?? null,
     completedAt: row.completedAt?.toISOString() ?? null,
@@ -1093,21 +1089,10 @@ function toClarificationView(row: ClarificationRowWithActors): ClarificationView
     evidenceId: row.evidenceId,
     reviewAssignmentId: row.reviewAssignmentId,
     question: row.question,
-    requestedBy: {
-      id: row.requestedBy.id,
-      kind: row.requestedBy.kind as ClarificationView['requestedBy']['kind'],
-      displayName: row.requestedBy.displayName,
-    },
+    requestedBy: toActorView(row.requestedBy),
     requestedAt: row.requestedAt.toISOString(),
     response: row.response,
-    respondedBy:
-      row.respondedBy !== null
-        ? {
-            id: row.respondedBy.id,
-            kind: row.respondedBy.kind as ClarificationView['requestedBy']['kind'],
-            displayName: row.respondedBy.displayName,
-          }
-        : null,
+    respondedBy: row.respondedBy !== null ? toActorView(row.respondedBy) : null,
     respondedAt: row.respondedAt?.toISOString() ?? null,
     status: row.status as ClarificationView['status'],
     closeReason: row.closeReason,

@@ -24,6 +24,7 @@ import { use, useCallback, useEffect, useState, type FormEvent } from 'react';
 
 import type {
   ActionItemDetail,
+  ActorView,
   ActionItemTransitionRequest,
   CommitmentDetail,
   CommitmentTransitionRequest,
@@ -33,6 +34,7 @@ import type {
   OutcomeSupportView,
 } from '@witness/contracts';
 
+import { attributionNote } from '@witness/contracts';
 import { api, ApiError, type OutcomeRegister } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import {
@@ -413,11 +415,18 @@ export default function OutcomeDetailPage({
             <>
               <div>
                 <dt className="text-[var(--color-ink-muted)]">Proposed by</dt>
-                <dd>{(detail as DecisionDetail).proposedBy.displayName || '—'}</dd>
+                <dd>
+                  {(detail as DecisionDetail).proposedBy.displayName || '—'}
+                  {attributionNote((detail as DecisionDetail).proposedBy)}
+                </dd>
               </div>
               <div>
                 <dt className="text-[var(--color-ink-muted)]">Confirmed</dt>
-                <dd>{formatDate((detail as DecisionDetail).confirmedAt)}</dd>
+                <dd>
+                  {formatDate((detail as DecisionDetail).confirmedAt)}
+                  {(detail as DecisionDetail).confirmedBy !== null &&
+                    ` by ${(detail as DecisionDetail).confirmedBy?.displayName}${attributionNote((detail as DecisionDetail).confirmedBy as ActorView)}`}
+                </dd>
               </div>
               {(detail as DecisionDetail).closeReason !== null && (
                 <div className="sm:col-span-2">
@@ -746,7 +755,8 @@ function SupportEntry({ support }: { support: OutcomeSupportView }) {
         <p className="text-sm font-medium">Institutional synthesis</p>
         <p className="mt-1 text-sm">{support.rationale}</p>
         <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
-          Recorded by {support.recordedBy.displayName || 'an unnamed actor'} on{' '}
+          Recorded by {support.recordedBy.displayName || 'an unnamed actor'}
+          {attributionNote(support.recordedBy)} on{' '}
           {new Date(support.recordedAt).toLocaleDateString()}
         </p>
       </div>
@@ -764,8 +774,8 @@ function SupportEntry({ support }: { support: OutcomeSupportView }) {
       </p>
       {support.note !== null && <p className="mt-1 text-sm">{support.note}</p>}
       <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
-        Recorded by {support.recordedBy.displayName || 'an unnamed actor'} on{' '}
-        {new Date(support.recordedAt).toLocaleDateString()}
+        Recorded by {support.recordedBy.displayName || 'an unnamed actor'}
+        {attributionNote(support.recordedBy)} on {new Date(support.recordedAt).toLocaleDateString()}
       </p>
     </div>
   );

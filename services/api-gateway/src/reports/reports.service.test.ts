@@ -263,13 +263,11 @@ function fakePrisma(sessionStatus = 'closed') {
     ),
     reportSource: table(reportSources, { includedBy: 'includedById' }),
     actor: {
-      findFirst: async ({ where }: { where: { displayName: string; kind: string } }) => {
-        const row = actors.find(
-          (a) => a['displayName'] === where.displayName && a['kind'] === where.kind,
-        );
+      findUnique: async ({ where }: { where: { subject: string } }) => {
+        const row = actors.find((a) => a['subject'] === where.subject);
         return row === undefined ? null : { ...row };
       },
-      create: async ({ data }: { data: Record<string, unknown> }) => {
+      upsert: async ({ create: data }: { create: Record<string, unknown> }) => {
         const row = { ...data } as Row;
         actors.push(row);
         return row;
@@ -976,6 +974,26 @@ describe('Report exports', () => {
     }
     expect(renderHtml(rendered)).toContain('Test Institution');
     expect(renderMarkdown(rendered)).toContain('Test Institution');
+  });
+
+  it('an export says so when its approver is not a verified identity', async () => {
+    const fixture = services();
+    const report = await published(fixture);
+    const rendered = await fixture.reportsService.render(WORKSPACE, SESSION, report.id);
+    const approvedBy = (attribution: 'verified_account' | 'unverified_history') => ({
+      ...rendered,
+      report: {
+        ...rendered.report,
+        approvedBy: { id: report.id, kind: 'human' as const, displayName: 'Ana', attribution },
+      },
+    });
+
+    for (const render of [renderHtml, renderMarkdown]) {
+      expect(render(approvedBy('unverified_history'))).toContain(
+        'Approved by Ana (matched by name only, identity not verified)',
+      );
+      expect(render(approvedBy('verified_account'))).not.toContain('not verified');
+    }
   });
 
   it('escapes HTML rather than emitting caller-supplied markup', async () => {

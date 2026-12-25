@@ -41,10 +41,10 @@ function fixture(overrides: { existingActive?: unknown } = {}) {
   const tx = {
     $executeRaw: vi.fn().mockResolvedValue(undefined),
     actor: {
-      findFirst: vi
+      findUnique: vi
         .fn()
         .mockResolvedValue({ id: ids.actor, kind: 'human', displayName: 'Operator' }),
-      create: vi.fn(),
+      upsert: vi.fn(),
     },
     billingAccount: {
       findFirst: vi

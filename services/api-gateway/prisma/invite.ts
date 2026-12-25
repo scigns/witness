@@ -85,11 +85,18 @@ async function main(): Promise<void> {
 
   const now = new Date();
   const userId = randomUUID();
-  const actorId = randomUUID();
 
   await prisma.$transaction(async (tx) => {
-    await tx.actor.create({
-      data: { id: actorId, kind: 'system', displayName: 'Operator invitation' },
+    const { id: actorId } = await tx.actor.upsert({
+      where: { subject: 'system:operator-invitation' },
+      create: {
+        id: randomUUID(),
+        subject: 'system:operator-invitation',
+        kind: 'system',
+        displayName: 'Operator invitation',
+      },
+      // Not `{}`: Prisma only upserts atomically with a non-empty update.
+      update: { subject: 'system:operator-invitation' },
     });
 
     await tx.user.create({

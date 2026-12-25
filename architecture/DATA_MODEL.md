@@ -15,7 +15,7 @@
 > (`tenant`, `subject`, `group`, `media_object`, bitemporal `valid_from`/`valid_to` on every table,
 > PostgreSQL row-level security). That draft was Phase 1 planning, written before implementation
 > began, and was never updated to match what was actually built. Where this document and that
-> planning differed, treat every difference below as the real, current, *only* system of record —
+> planning differed, treat every difference below as the real, current, _only_ system of record —
 > not a second model to reconcile against.
 
 ## 1. Modelling principles, as actually implemented
@@ -83,19 +83,19 @@ erDiagram
   USER ||--o{ ROLE_ASSIGNMENT : holds
 ```
 
-| Aggregate | Root | Boundary rationale |
-|---|---|---|
-| **Organisation** | `Organisation` | The tenant boundary (ADR-0028). Everything else hangs off it, directly or via `Workspace`. |
-| **Workspace** | `Workspace` | A scoped working area inside one organisation — what the product UI calls a "programme" or "co-design" (ADR-0028). Sessions, evidence, knowledge and reports are all scoped to a workspace, not directly to an organisation, so one organisation running several unrelated programmes keeps them separated. |
-| **Membership & Authority** | `OrganisationMembership` / `WorkspaceMembership` / `RoleAssignment` | Three deliberately separate concepts — belonging (Membership) and permission (RoleAssignment) are never conflated (ADR-0028). A `RoleAssignment` requires a `Membership` in good standing at the *same* scope. |
-| **WorkspaceInvitation** | `WorkspaceInvitation` | New in ADR-0028 — the lifecycle by which an *external* collaborator (no organisation membership required) is granted workspace-scoped `WorkspaceMembership` + `RoleAssignment`. |
-| **CoDesignSession** | `CoDesignSession` | One workshop, meeting, or structured conversation. `draft → scheduled → open → closed → archived`. |
-| **SessionParticipant** | `SessionParticipant` | Who is on one session's roster, and how identifying their record is (`named`/`pseudonymous`/`anonymous`) — orthogonal to `RoleAssignment` authority; a participant need not hold a Witness account at all. |
-| **Evidence** | `Evidence` | A captured contribution (audio, document, or image), each with its own consent-gated attachment kind. Reviewed, corrected, and provenance-linked into the knowledge graph once confirmed. |
-| **Knowledge** | `KnowledgeEntity` / `KnowledgeAssertion` / `KnowledgeRelationship` | The Evidence Knowledge Graph's write model — see `KNOWLEDGE_GRAPH.md` for the full shape; summarised in §3 below only far enough to place it in the wider schema. |
-| **Decisions, Commitments, Reports** | `Decision` / `Commitment` / `Report` | The outcomes a workspace produces — each independently reviewable/approvable, each workspace-scoped. |
-| **Commercial** | `BillingAccount` / `Subscription` / `Invoice` | Organisation-scoped commercial state — catalogue-driven entitlements, provider-independent settlement (ADR-0022, ADR-0023). |
-| **AuditEvent** | `AuditEvent` | Append-only, hash-chained, never part of another aggregate's transaction. |
+| Aggregate                           | Root                                                                | Boundary rationale                                                                                                                                                                                                                                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Organisation**                    | `Organisation`                                                      | The tenant boundary (ADR-0028). Everything else hangs off it, directly or via `Workspace`.                                                                                                                                                                                                                  |
+| **Workspace**                       | `Workspace`                                                         | A scoped working area inside one organisation — what the product UI calls a "programme" or "co-design" (ADR-0028). Sessions, evidence, knowledge and reports are all scoped to a workspace, not directly to an organisation, so one organisation running several unrelated programmes keeps them separated. |
+| **Membership & Authority**          | `OrganisationMembership` / `WorkspaceMembership` / `RoleAssignment` | Three deliberately separate concepts — belonging (Membership) and permission (RoleAssignment) are never conflated (ADR-0028). A `RoleAssignment` requires a `Membership` in good standing at the _same_ scope.                                                                                              |
+| **WorkspaceInvitation**             | `WorkspaceInvitation`                                               | New in ADR-0028 — the lifecycle by which an _external_ collaborator (no organisation membership required) is granted workspace-scoped `WorkspaceMembership` + `RoleAssignment`.                                                                                                                             |
+| **CoDesignSession**                 | `CoDesignSession`                                                   | One workshop, meeting, or structured conversation. `draft → scheduled → open → closed → archived`.                                                                                                                                                                                                          |
+| **SessionParticipant**              | `SessionParticipant`                                                | Who is on one session's roster, and how identifying their record is (`named`/`pseudonymous`/`anonymous`) — orthogonal to `RoleAssignment` authority; a participant need not hold a Witness account at all.                                                                                                  |
+| **Evidence**                        | `Evidence`                                                          | A captured contribution (audio, document, or image), each with its own consent-gated attachment kind. Reviewed, corrected, and provenance-linked into the knowledge graph once confirmed.                                                                                                                   |
+| **Knowledge**                       | `KnowledgeEntity` / `KnowledgeAssertion` / `KnowledgeRelationship`  | The Evidence Knowledge Graph's write model — see `KNOWLEDGE_GRAPH.md` for the full shape; summarised in §3 below only far enough to place it in the wider schema.                                                                                                                                           |
+| **Decisions, Commitments, Reports** | `Decision` / `Commitment` / `Report`                                | The outcomes a workspace produces — each independently reviewable/approvable, each workspace-scoped.                                                                                                                                                                                                        |
+| **Commercial**                      | `BillingAccount` / `Subscription` / `Invoice`                       | Organisation-scoped commercial state — catalogue-driven entitlements, provider-independent settlement (ADR-0022, ADR-0023).                                                                                                                                                                                 |
+| **AuditEvent**                      | `AuditEvent`                                                        | Append-only, hash-chained, never part of another aggregate's transaction.                                                                                                                                                                                                                                   |
 
 ## 3. Core entities
 
@@ -219,16 +219,31 @@ aggregate — see ADR-0023's documented divergence note.
 ### Audit
 
 ```text
+actor                   (id, subject?, kind, display_name, created_at)
+                       -- subject: immutable internal identity (user:<uuid>, system:<job>), unique.
+                       -- Actors are resolved by it, never by display_name. NULL only on rows
+                       -- that predate it, which are kept for history and never matched.
+                       -- id, kind and subject cannot be updated (trigger).
 audit_event             (id, subject_type, subject_id, action, actor_id, occurred_at,
                          previous_hash, hash, metadata_json)
 ```
 
 Hash-chained: `hash = SHA256(previous_hash || canonicalise(event))`. Append-only at the application
 layer (`packages/domain/src/audit.ts`'s `createAuditEvent`/`verifyChain`) — this gives tamper
-*evidence*, not tamper *proofing*: a sufficiently privileged attacker with direct database access
+_evidence_, not tamper _proofing_: a sufficiently privileged attacker with direct database access
 could rewrite the chain from a point forward without detection by `verifyChain` alone. External,
 periodically-anchored checkpoints (making even that undetectable-rewrite impossible) remain future
 work, matching the original draft's own honesty about this same limitation.
+
+Three different protections apply to _who_ an event names, and they are not interchangeable:
+
+- **Application:** `resolveActor` is the only code that creates actors, matches by `subject` alone
+  and refuses a change of kind. It prevents mistakes in code that uses it.
+- **Database:** the `actor_identity_is_immutable` trigger refuses any `UPDATE` of an actor's `id`,
+  `kind` or `subject`, whatever issued it, including filling in a historical `NULL`. The role that
+  owns the table can still disable a trigger, so this stops defects, not an administrator.
+- **Cryptographic anchoring (not built):** the hash covers `actor_id` but not the actor row's name
+  or subject. Detecting a privileged rewrite of either needs the external checkpoints above.
 
 ### Event log (the projection mechanism)
 
@@ -280,10 +295,10 @@ explicitly documented to.
 
 ## 7. Open questions
 
-| # | Question | Owner | Needed by |
-|---|---|---|---|
-| DM-1 | Should organisation/workspace tenant isolation move from application-enforced to PostgreSQL row-level security? | Principal Architect | Gate H (production resilience) |
-| DM-2 | What is the minimum viable `CommercialAgreement`/contract-lifecycle model (ADR-0023's documented divergence)? | Product Director | Gate F (commercial completion) |
-| DM-3 | Does a real sensitivity-class access-control model (beyond the one `community_restricted` case) belong in the application layer or the projection layer? | Security Lead | Before AI-assisted extraction increases graph volume |
-| DM-4 | Embedding storage, once semantic search is built: alongside evidence content, or a separate lifecycle for re-embedding on model change? | AI Lead | Deferred — not scheduled |
-| DM-5 | Cross-organisation entity references for genuinely shared knowledge-graph entities (e.g. a national ministry referenced by several organisations' programmes) — allowed at all? | Principal Architect | Deferred — not scheduled |
+| #    | Question                                                                                                                                                                        | Owner               | Needed by                                            |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ---------------------------------------------------- |
+| DM-1 | Should organisation/workspace tenant isolation move from application-enforced to PostgreSQL row-level security?                                                                 | Principal Architect | Gate H (production resilience)                       |
+| DM-2 | What is the minimum viable `CommercialAgreement`/contract-lifecycle model (ADR-0023's documented divergence)?                                                                   | Product Director    | Gate F (commercial completion)                       |
+| DM-3 | Does a real sensitivity-class access-control model (beyond the one `community_restricted` case) belong in the application layer or the projection layer?                        | Security Lead       | Before AI-assisted extraction increases graph volume |
+| DM-4 | Embedding storage, once semantic search is built: alongside evidence content, or a separate lifecycle for re-embedding on model change?                                         | AI Lead             | Deferred — not scheduled                             |
+| DM-5 | Cross-organisation entity references for genuinely shared knowledge-graph entities (e.g. a national ministry referenced by several organisations' programmes) — allowed at all? | Principal Architect | Deferred — not scheduled                             |

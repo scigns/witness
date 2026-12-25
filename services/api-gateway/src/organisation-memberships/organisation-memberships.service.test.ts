@@ -79,13 +79,11 @@ function fakePrisma() {
       },
     },
     actor: {
-      findFirst: async ({ where }: { where: { displayName: string; kind: string } }) => {
-        const row = actors.find(
-          (a) => a['displayName'] === where.displayName && a['kind'] === where.kind,
-        );
+      findUnique: async ({ where }: { where: { subject: string } }) => {
+        const row = actors.find((a) => a['subject'] === where.subject);
         return row === undefined ? null : { ...row };
       },
-      create: async ({ data }: { data: Record<string, unknown> }) => {
+      upsert: async ({ create: data }: { create: Record<string, unknown> }) => {
         actors.push({ ...data });
         return { ...data };
       },

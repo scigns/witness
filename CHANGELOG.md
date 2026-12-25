@@ -32,6 +32,15 @@ own subsection, regardless of size — those changes carry obligations for opera
 - A suspended, revoked or expired workspace membership now closes that workspace even to someone
   with an organisation role. Only an organisation administrator can restrict another one (ADR-0035).
 - Concurrent membership changes can no longer undo a revocation.
+- **Audit actors are identified by an immutable internal reference, not by display name.** Two people
+  with the same name shared one audit identity, and a session participant could choose a pseudonym
+  that matched a real member. Migration `20261225060000_actor_identity` is additive. Actors recorded
+  earlier are left as they are, because whom each one meant cannot be proved; existing audit chains
+  are untouched, and a person's next action starts a new actor. The database refuses
+  any change to an actor's identity or kind. History, decision, approval and report screens
+  now say when a name was matched by name only, typed by the person, used through a participant link,
+  or belongs to an AI model or automated job. Completed transcripts and summaries are attributed to
+  the model name the adapter reported, which is not proof of the exact model artifact.
 - Workspace and organisation lists no longer include places where the caller's membership is
   suspended, revoked or expired.
 - Migration `20261225050000_workspace_scoped_records_and_membership_expiry` is additive.

@@ -19,6 +19,7 @@ import {
   type GraphNode,
   type ProvenanceRecord,
 } from '@witness/knowledge-graph';
+import { actorAttribution, type ActorAttribution } from '@witness/domain';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 
@@ -29,6 +30,10 @@ function requiredEnv(name: string): string {
   }
   return value;
 }
+
+type AttributedProvenanceRecord = ProvenanceRecord & {
+  readonly confirmedByAttribution: ActorAttribution;
+};
 
 @Injectable()
 export class KnowledgeGraphQueryService implements OnModuleDestroy {
@@ -112,18 +117,41 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
     organisationId: string,
     workspaceId: string,
     entityId: string,
-  ): Promise<readonly ProvenanceRecord[]> {
+  ): Promise<AttributedProvenanceRecord[]> {
     await this.requireInWorkspace('entity', workspaceId, entityId);
-    return this.getRepository().provenanceForNode({ organisationId }, entityId);
+    return this.attribute(
+      await this.getRepository().provenanceForNode({ organisationId }, entityId),
+    );
   }
 
   async provenanceForEdge(
     organisationId: string,
     workspaceId: string,
     relationshipId: string,
-  ): Promise<readonly ProvenanceRecord[]> {
+  ): Promise<AttributedProvenanceRecord[]> {
     await this.requireInWorkspace('relationship', workspaceId, relationshipId);
-    return this.getRepository().provenanceForEdge({ organisationId }, relationshipId);
+    return this.attribute(
+      await this.getRepository().provenanceForEdge({ organisationId }, relationshipId),
+    );
+  }
+
+  /**
+   * The graph holds only a name for whoever confirmed something. How far that
+   * name can be trusted comes from PostgreSQL; a chain it does not know is
+   * reported as unverified rather than assumed sound.
+   */
+  private async attribute(
+    records: readonly ProvenanceRecord[],
+  ): Promise<AttributedProvenanceRecord[]> {
+    const chains = await this.prisma.knowledgeProvenanceChain.findMany({
+      where: { id: { in: records.map((r) => r.provenanceChainId) } },
+      select: { id: true, confirmedBy: { select: { kind: true, subject: true } } },
+    });
+    const byChain = new Map(chains.map((c) => [c.id, actorAttribution(c.confirmedBy)]));
+    return records.map((record) => ({
+      ...record,
+      confirmedByAttribution: byChain.get(record.provenanceChainId) ?? 'unverified_history',
+    }));
   }
 
   async search(

@@ -328,6 +328,40 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     },
   );
 
+  it('an account keeps one audit identity across a rename, organisations and workspaces', async () => {
+    const person = await user('renamed');
+    await organisationRole(person, orgA, 'contributor');
+    await organisationRole(person, orgB, 'contributor');
+    const capture = async (workspaceId: string) =>
+      (
+        (
+          await call(person, 'POST', `/workspaces/${workspaceId}/records`, {
+            title: 'Identity',
+            body: 'Synthetic.',
+            source: { kind: 'meeting', label: run, occurredAt: '2026-03-14T09:00:00Z' },
+          })
+        ).body as { id: string }
+      ).id;
+
+    const before = await capture(workspaceA1);
+    const otherWorkspace = await capture(workspaceA2);
+    await db.user.update({ where: { id: person }, data: { displayName: `Married name ${run}` } });
+    const otherOrganisation = await capture(workspaceB);
+
+    const ids = [before, otherWorkspace, otherOrganisation];
+    const events = await db.auditEvent.findMany({
+      where: { subjectId: { in: ids } },
+      include: { actor: true },
+    });
+    expect(events).toHaveLength(3);
+    expect(new Set(events.map((e) => e.actorId)).size).toBe(1);
+    expect(events[0]?.actor.subject).toBe(`user:${person}`);
+
+    await db.auditEvent.deleteMany({ where: { subjectId: { in: ids } } });
+    await db.record.deleteMany({ where: { id: { in: ids } } });
+    await db.source.deleteMany({ where: { label: run } });
+  });
+
   it('an organisation administrator still administers workspaces they were never added to', async () => {
     expect((await visibleWorkspaces(orgAdmin)).me.sort()).toEqual(
       [workspaceA1, workspaceA2].sort(),

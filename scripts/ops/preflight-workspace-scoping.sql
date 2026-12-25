@@ -16,6 +16,10 @@
 --   4. "Access that will end" lists people who keep access today only through
 --      an organisation role. Confirm that ending it is what was intended.
 --
+--   5. "Ambiguous historical attribution" lists audit actors that were matched
+--      by name. They stay as written and are shown as unverified. Nobody
+--      should rewrite them to a guessed person.
+--
 -- Rollback: the migration only adds two nullable columns, one index and one
 -- foreign key, so the previous release runs on the new schema.
 
@@ -74,5 +78,16 @@ JOIN role_assignment ra
 WHERE m.state IN ('suspended', 'revoked')
    OR (to_jsonb(m) ->> 'expires_at')::timestamptz <= now()
 ORDER BY m.workspace_id, m.user_id;
+
+\echo '== Ambiguous historical attribution: human actors with no internal identity'
+-- accounts_with_name: 0 is a guest or former name, 1 is likely but unproven,
+-- 2 or more cannot be told apart.
+SELECT a.id AS actor_id,
+       (SELECT count(*) FROM witness_user u WHERE u.display_name = a.display_name)
+         AS accounts_with_name,
+       (SELECT count(*) FROM audit_event e WHERE e.actor_id = a.id) AS audit_events
+FROM actor a
+WHERE a.kind = 'human' AND to_jsonb(a) ->> 'subject' IS NULL
+ORDER BY accounts_with_name DESC, a.id;
 
 ROLLBACK;

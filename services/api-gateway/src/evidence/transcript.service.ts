@@ -44,7 +44,7 @@ import {
 import type { EditTranscriptRequest, TranscriptView } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
-import { resolveActor } from '../infrastructure/actor.helper.js';
+import { modelPrincipal, resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { ConcurrencyLimiter } from '../infrastructure/concurrency-limiter.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
@@ -260,6 +260,7 @@ export class TranscriptService {
       const result = await this.localInference.run(() =>
         this.transcription.transcribe(content, attachment.contentType),
       );
+      const modelActor = await resolveActor(this.prisma, modelPrincipal(result.model));
       const now = new Date();
       const outcome = completeTranscription(
         processing.transcript,
@@ -269,7 +270,7 @@ export class TranscriptService {
           model: result.model,
           language: result.language,
         },
-        systemActor,
+        modelActor,
         now,
       );
       await this.persist(transcriptId, outcome.transcript, outcome.event, now);

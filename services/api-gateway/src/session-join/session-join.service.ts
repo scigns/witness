@@ -428,7 +428,8 @@ export class SessionJoinService {
   }> {
     if (governanceMode === 'anonymous') {
       const actor = await resolveActor(this.prisma, {
-        subject: `session_join:anonymous:${randomUUID()}`,
+        // One shared actor on purpose: anonymous joins must not be told apart.
+        subject: 'session_join:anonymous',
         displayName: 'Anonymous participant',
         kind: 'human',
         roles: [],

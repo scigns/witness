@@ -25,6 +25,7 @@ import type {
   WorkspaceSummary,
 } from '@witness/contracts';
 
+import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
@@ -392,8 +393,11 @@ export default function ConceptDetailPage({
                           {inspectionResult.map((rec) => (
                             <li key={rec.provenanceChainId}>
                               <p>
-                                Confirmed by <strong>{rec.confirmedByDisplayName}</strong> on{' '}
-                                {new Date(rec.confirmedAt).toLocaleDateString()} from{' '}
+                                Confirmed by <strong>{rec.confirmedByDisplayName}</strong>
+                                {attributionNote({
+                                  attribution: rec.confirmedByAttribution,
+                                })}{' '}
+                                on {new Date(rec.confirmedAt).toLocaleDateString()} from{' '}
                                 {rec.sourceEvidenceIds.length} evidence item
                                 {rec.sourceEvidenceIds.length === 1 ? '' : 's'}.
                               </p>
@@ -439,7 +443,8 @@ export default function ConceptDetailPage({
               <li key={rec.provenanceChainId}>
                 <Card className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm">
-                    Confirmed by <strong>{rec.confirmedByDisplayName}</strong> on{' '}
+                    Confirmed by <strong>{rec.confirmedByDisplayName}</strong>
+                    {attributionNote({ attribution: rec.confirmedByAttribution })} on{' '}
                     {new Date(rec.confirmedAt).toLocaleDateString()}
                   </p>
                   {rec.perspectiveTags.length > 0 && (

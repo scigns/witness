@@ -11,17 +11,14 @@ import { ConflictException, Injectable, Logger, NotFoundException } from '@nestj
 import { randomUUID } from 'node:crypto';
 
 import {
-  createActor,
   createAuditEvent,
   createOrganisation,
   crossedThreshold,
   FREE_PLAN_ID,
   isInGoodStanding,
   updateStorageQuota,
-  toActorId,
   toAuditEventId,
   toOrganisationId,
-  type Actor,
   type InstitutionalProfile,
   type MembershipState,
   type TenantId,
@@ -29,6 +26,7 @@ import {
 import type { OrganisationStorageUsage, OrganisationSummary } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { resolveActor } from '../infrastructure/actor.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { StorageQuotaService } from './storage-quota.service.js';
@@ -117,7 +115,7 @@ export class OrganisationsService {
     profile?: InstitutionalProfile,
     storageQuotaBytes?: number,
   ): Promise<OrganisationSummary> {
-    const actor = await this.resolveActor(principal);
+    const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
 
     const outcome = createOrganisation({
@@ -393,7 +391,7 @@ export class OrganisationsService {
       });
     }
 
-    const actor = await this.resolveActor(principal);
+    const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
     const outcome = updateStorageQuota(
       {
@@ -429,34 +427,5 @@ export class OrganisationsService {
     });
 
     return this.storage(organisationId);
-  }
-
-  /** Find or create the Actor row for a principal. */
-  private async resolveActor(principal: Principal): Promise<Actor> {
-    const existing = await this.prisma.actor.findFirst({
-      where: { displayName: principal.displayName, kind: principal.kind },
-    });
-
-    if (existing !== null) {
-      return createActor({
-        id: toActorId(existing.id),
-        kind: existing.kind as Actor['kind'],
-        displayName: existing.displayName,
-      });
-    }
-
-    const created = await this.prisma.actor.create({
-      data: {
-        id: randomUUID(),
-        kind: principal.kind,
-        displayName: principal.displayName,
-      },
-    });
-
-    return createActor({
-      id: toActorId(created.id),
-      kind: created.kind as Actor['kind'],
-      displayName: created.displayName,
-    });
   }
 }

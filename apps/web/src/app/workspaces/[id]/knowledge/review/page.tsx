@@ -13,6 +13,7 @@ import { use, useCallback, useEffect, useState } from 'react';
 
 import type { CandidateAssertionView, WorkspaceSummary } from '@witness/contracts';
 
+import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
@@ -207,8 +208,12 @@ export default function ReviewQueuePage({ params }: { params: Promise<{ id: stri
                       {candidate.assertionType === 'entity_attribute'
                         ? 'Attribute'
                         : 'Relationship'}{' '}
-                      · proposed by {candidate.proposedByName} ·{' '}
-                      {candidate.sourceEvidenceIds.length} evidence item
+                      · proposed by {candidate.proposedByName}
+                      {attributionNote({
+                        kind: candidate.proposedByKind,
+                        attribution: candidate.proposedByAttribution,
+                      })}{' '}
+                      · {candidate.sourceEvidenceIds.length} evidence item
                       {candidate.sourceEvidenceIds.length === 1 ? '' : 's'} ·{' '}
                       {new Date(candidate.createdAt).toLocaleDateString()}
                     </p>
