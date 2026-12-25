@@ -19,6 +19,7 @@
  */
 
 import { Injectable, Logger } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 
 // `AuthorizationPort` is imported as a *value*, not a type. It is the Nest
 // injection token for this service's first constructor parameter, and an
@@ -28,6 +29,7 @@ import { Injectable, Logger } from '@nestjs/common';
 // construct the service directly rather than through the container.
 import { AuthorizationPort } from './authorization.port.js';
 import type { Action, AuthorizationDecision, Principal } from './authorization.port.js';
+import type { PrismaService } from '../infrastructure/prisma.service.js';
 import { PolicyEngineService } from './policy-engine.service.js';
 import { RoleResolutionService, type ResourceScope } from './role-resolution.service.js';
 import { describeFailure } from '../observability/safe-error.js';
@@ -69,6 +71,15 @@ export class PolicyEnforcementService {
     private readonly roleResolution: RoleResolutionService,
     private readonly policyEngine: PolicyEngineService,
   ) {}
+
+  /** The same decision, read inside a transaction that is about to act on it. */
+  within(tx: Prisma.TransactionClient): PolicyEnforcementService {
+    return new PolicyEnforcementService(
+      this.legacyAuthorization,
+      new RoleResolutionService(tx as PrismaService),
+      this.policyEngine,
+    );
+  }
 
   async decide(
     principal: Principal,

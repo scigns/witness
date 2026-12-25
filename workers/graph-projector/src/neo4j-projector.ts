@@ -103,6 +103,7 @@ const PROJECTABLE_LIFECYCLE_STATES = new Set([
 export function isProjectable(projection: AssertionProjection): boolean {
   return (
     projection.assertion.retractedAt === null &&
+    projection.assertion.quarantinedAt === null &&
     PROJECTABLE_LIFECYCLE_STATES.has(projection.assertion.lifecycleState)
   );
 }
@@ -126,6 +127,39 @@ export async function removeMergedEntityNode(
   await session.executeWrite((tx) =>
     tx.run(`MATCH (n:KnowledgeEntity {id: $id}) DETACH DELETE n`, { id: mergedEntityId }),
   );
+}
+
+/** Called before what remains about these entities is copied back (`main.ts`). */
+export async function removeErased(
+  session: Session,
+  assertionIds: readonly string[],
+  entityIds: readonly string[],
+): Promise<void> {
+  await session.executeWrite(async (tx) => {
+    await tx.run(`MATCH ()-[r]->() WHERE r.assertionId IN $ids DELETE r`, { ids: assertionIds });
+    await tx.run(`MATCH (a:Assertion) WHERE a.id IN $ids DETACH DELETE a`, { ids: assertionIds });
+    await tx.run(`MATCH (n:KnowledgeEntity) WHERE n.id IN $ids DETACH DELETE n`, {
+      ids: entityIds,
+    });
+  });
+}
+
+/** Asked of the graph once everything is written, before the event is marked as done. */
+export async function countErased(
+  session: Session,
+  assertionIds: readonly string[],
+): Promise<number> {
+  return session.executeRead(async (tx) => {
+    const { records } = await tx.run(
+      `OPTIONAL MATCH (a:Assertion) WHERE a.id IN $ids
+       WITH count(a) AS nodes
+       OPTIONAL MATCH ()-[r]->() WHERE r.assertionId IN $ids
+       WITH nodes, count(r) AS edges
+       RETURN nodes + edges AS remaining`,
+      { ids: assertionIds },
+    );
+    return Number(records[0]?.get('remaining') ?? 0);
+  });
 }
 
 /** Remove everything this assertion is solely responsible for — the retraction/rejection path. */

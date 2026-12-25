@@ -228,7 +228,19 @@ actor                   (id, subject?, kind, display_name, created_at)
                        -- that predate it, which are kept for history and never matched.
                        -- id, kind and subject cannot be updated (trigger).
 audit_event             (id, subject_type, subject_id, action, actor_id, occurred_at,
-                         previous_hash, hash, metadata_json)
+                         previous_hash, hash, metadata_json, erasure_id?)
+                       -- erasure_id: the erasure that emptied metadata_json. The rest of the row,
+                       -- and the link to the event before, are unchanged; its own hash cannot be
+                       -- recomputed. A trigger refuses every other update.
+erasure                 (id, organisation_id, workspace_id, item_type, item_id, plan_digest,
+                         confirmed_by_id, confirmed_at, graph_event_id?, attempts,
+                         next_attempt_at, completed_at?)
+                       -- A confirmed deletion, written in the transaction that carries it out.
+                       -- plan_digest: of exactly what the administrator reviewed. Its audit event
+                       -- erasure.confirmed attests to the hashes of the events it emptied.
+                       -- completed_at: every file and the graph's copy are checked to be gone.
+erasure_file            (id, erasure_id, storage_key, removed_at?)
+                       -- A file it leaves in storage, until removed_at.
 ```
 
 Hash-chained: `hash = SHA256(previous_hash || canonicalise(event))`. Append-only at the application

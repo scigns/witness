@@ -38,6 +38,7 @@ import type {
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
+import { lockKnowledge } from '../infrastructure/knowledge-lock.helper.js';
 import { appendOutboxEvent } from '../infrastructure/outbox.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 
@@ -184,6 +185,21 @@ export class KnowledgeEntitiesService {
     });
 
     const row = await this.prisma.$transaction(async (tx) => {
+      await lockKnowledge(tx, workspaceId, 'shared');
+      if (alias.sourceEvidenceId !== null) {
+        const evidence = await tx.evidence.findFirst({
+          where: { id: alias.sourceEvidenceId, workspaceId },
+          select: { id: true },
+        });
+        if (evidence === null) {
+          throw new BadRequestException({
+            error: {
+              code: 'EVIDENCE_NOT_FOUND',
+              message: 'The source evidence was not found in this workspace.',
+            },
+          });
+        }
+      }
       const created = await tx.entityAlias.create({
         data: {
           id: alias.id,
@@ -370,6 +386,7 @@ export class KnowledgeEntitiesService {
     });
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      await lockKnowledge(tx, workspaceId, 'shared');
       const survived = await tx.knowledgeEntity.update({
         where: { id: outcome.survivingEntity.id },
         data: {

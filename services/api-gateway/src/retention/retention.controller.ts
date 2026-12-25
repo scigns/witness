@@ -5,9 +5,11 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   Param,
   ParseEnumPipe,
   ParseUUIDPipe,
+  Post,
   Put,
   Req,
   UseGuards,
@@ -15,8 +17,10 @@ import {
 
 import {
   RETAINED_TYPES,
+  confirmErasureRequestSchema,
   setRetentionHoldRequestSchema,
   setRetentionPeriodRequestSchema,
+  type ErasurePreviewView,
   type RetainedType,
   type RetentionView,
 } from '@witness/contracts';
@@ -26,6 +30,7 @@ import {
   Requires,
   type RequestWithPrincipal,
 } from '../authz/authorization.guard.js';
+import { ErasureService } from './erasure.service.js';
 import { RetentionService } from './retention.service.js';
 
 const TYPES = Object.fromEntries(RETAINED_TYPES.map((type) => [type, type]));
@@ -33,7 +38,10 @@ const TYPES = Object.fromEntries(RETAINED_TYPES.map((type) => [type, type]));
 @Controller('api/v1/workspaces/:workspaceId/retention')
 @UseGuards(AuthorizationGuard)
 export class RetentionController {
-  constructor(private readonly retention: RetentionService) {}
+  constructor(
+    private readonly retention: RetentionService,
+    private readonly erasure: ErasureService,
+  ) {}
 
   @Get()
   @Requires('workspace:manage_retention')
@@ -73,6 +81,35 @@ export class RetentionController {
       parsed.data.reason,
       request.principal!,
     );
+  }
+
+  /** What would go, for the person about to confirm it. Refused if it may not. */
+  @Get(':type/:itemId/erasure')
+  @Requires('workspace:erase')
+  async previewErasure(
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('type', new ParseEnumPipe(TYPES)) type: RetainedType,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Req() request: RequestWithPrincipal,
+  ): Promise<ErasurePreviewView> {
+    return this.erasure.preview(workspaceId, type, itemId, request.principal!);
+  }
+
+  /** Confirms the plan that was previewed, and no other. It cannot be undone. */
+  @Post(':type/:itemId/erasure')
+  @HttpCode(200)
+  @Requires('workspace:erase')
+  async erase(
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('type', new ParseEnumPipe(TYPES)) type: RetainedType,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Body() body: unknown,
+    @Req() request: RequestWithPrincipal,
+  ): Promise<RetentionView> {
+    const parsed = confirmErasureRequestSchema.safeParse(body);
+    if (!parsed.success) throw invalid('Look at what will be deleted before you confirm it.');
+    await this.erasure.erase(workspaceId, type, itemId, parsed.data.plan, request.principal!);
+    return this.retention.view(workspaceId);
   }
 }
 

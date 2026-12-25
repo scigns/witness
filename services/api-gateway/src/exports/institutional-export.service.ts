@@ -57,6 +57,8 @@ Personal workspaces, which belong to their owners. Profiles, which belong to the
 people who wrote them. Invitations, join links and other credentials. Billing.
 
 Items since deleted. Only their history is here.
+What was erased at the end of its retention period keeps who did what and when,
+without what it said.
 `;
 
 const WORKSPACE_README = `A Witness workspace
@@ -350,8 +352,9 @@ async function nameColleagues(tx: ExportTransaction, workspaceId: string): Promi
     select: { id: true, linkedUserId: true },
   });
   const subjects = await accountsEverLinked(tx, tookPart);
-  return (actor, subjectType) =>
-    ABOUT_PARTICIPANTS.has(subjectType) && subjects.has(actor.subject ?? '')
+  // Once a session is erased, nothing says whose accounts its participants had.
+  return (actor, subjectType, erased = false) =>
+    ABOUT_PARTICIPANTS.has(subjectType) && (erased || subjects.has(actor.subject ?? ''))
       ? { displayName: 'A participant or colleague', known: false }
       : nameStaff(actor);
 }

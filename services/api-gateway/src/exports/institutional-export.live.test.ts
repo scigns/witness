@@ -27,6 +27,8 @@ import type { Principal } from '../authz/authorization.port.js';
 import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
 import { PolicyEngineService } from '../authz/policy-engine.service.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
+import { ConsentPolicyService } from '../consent/consent-policy.service.js';
+import { KnowledgeCandidatesService } from '../knowledge/knowledge-candidates.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
@@ -297,10 +299,12 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     const inside = { workspace: { organisationId } };
     const actors = { OR: [{ subject }, { id: historicalActor }] };
     await db.auditEvent.deleteMany({ where: { actor: actors } });
+    await db.erasure.deleteMany({ where: { organisationId } });
     await db.knowledgeRelationship.deleteMany({ where: inside });
     await db.knowledgeEntityAttribute.deleteMany({ where: { entity: inside } });
     await db.knowledgeAssertion.deleteMany({ where: inside });
     await db.knowledgeProvenanceChain.deleteMany({ where: { confirmedBy: { subject } } });
+    await db.knowledgeReviewDecision.deleteMany({ where: { candidate: inside } });
     await db.knowledgeCandidateAssertion.deleteMany({ where: inside });
     await db.entityAlias.deleteMany({ where: { entity: inside } });
     await db.knowledgeEntity.deleteMany({ where: inside });
@@ -472,6 +476,31 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       where: { id: curated },
       data: { perspectiveTags: ['community_restricted'] },
     });
+    // The same, and only ever proposed.
+    const proposed = async (text: string, evidenceErasedAt: Date | null) => {
+      const id = randomUUID();
+      await db.knowledgeCandidateAssertion.create({
+        data: {
+          ...scope,
+          id,
+          assertionType: 'attribute',
+          payload: { text, entityId: water },
+          sourceEvidenceIds: [agreed],
+          extractionMethod: 'human',
+          proposedById: actor.id,
+          evidenceErasedAt,
+        },
+      });
+      return id;
+    };
+    const waiting = await proposed(secret, now);
+    const decided = await proposed('Still only proposed', null);
+    // Lost some of its evidence to a deletion. What is left is not withheld with it.
+    const quarantined = await assertion(agreed, water, secret);
+    await db.knowledgeAssertion.update({
+      where: { id: quarantined },
+      data: { quarantinedAt: now },
+    });
     // The institution's own administrator marked this one, and may not lift it here either.
     for (const sensitivityClass of ['confidential', 'restricted']) {
       const id = await entity(secret);
@@ -514,11 +543,23 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     const { read, raw } = await exportWorkspace();
 
     expect(raw).not.toContain(secret);
-    for (const id of [refused, gone, sacred, tagged, restricted, curated, retracted, ...aliased])
+    for (const id of [
+      refused,
+      gone,
+      sacred,
+      tagged,
+      restricted,
+      curated,
+      quarantined,
+      retracted,
+      waiting,
+      ...aliased,
+    ])
       expect(raw).not.toContain(id);
     const ids = (path: string) => read(path).map((row) => row['id']);
     expect(ids('workspace/evidence.json').sort()).toEqual([agreed, observed].sort());
     expect(ids('workspace/knowledge-assertion.json')).toContain(kept);
+    expect(ids('workspace/knowledge-candidate-assertion.json')).toContain(decided);
     expect(read('workspace/knowledge-entity.json')).toMatchObject([
       {
         id: water,
@@ -535,8 +576,45 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       SessionSummary: 1,
       Report: 5,
       KnowledgeEntity: 7,
-      KnowledgeAssertion: 7,
+      KnowledgeAssertion: 8,
     });
+  });
+
+  it('leaves out what a proposal said if it was rejected after losing evidence to a deletion', async () => {
+    const said = `rejected-${randomUUID()}`;
+    const [erasedSince, intact] = [randomUUID(), randomUUID()];
+    const sourceEvidenceIds = [await evidence(null, 'Evidence that is left')];
+    for (const id of [erasedSince, intact]) {
+      await db.knowledgeCandidateAssertion.create({
+        data: {
+          ...scope,
+          id,
+          assertionType: 'entity_attribute',
+          payload: { text: id === intact ? 'Rejected in the ordinary way' : said },
+          sourceEvidenceIds,
+          extractionMethod: 'human_manual',
+          proposedById: (await actorOf(colleague)).id,
+          evidenceErasedAt: id === intact ? null : now,
+        },
+      });
+      await new KnowledgeCandidatesService(db, new ConsentPolicyService(db)).review(
+        orgA,
+        workspace,
+        id,
+        {
+          decision: 'rejected',
+          rationale: id === intact ? 'Not so' : said,
+          reviewStartedAt: now.toISOString(),
+        },
+        principal,
+      );
+    }
+
+    for (const { raw } of [await exportWorkspace(), await exportOrganisation()]) {
+      expect(raw).not.toContain(said);
+      expect(raw).not.toContain(erasedSince);
+      expect(raw).toContain(intact);
+    }
   });
 
   it('does not name a colleague who took part under a pseudonym', async () => {
@@ -794,8 +872,55 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       await deleted('role_assignment', role({ type: 'organisation', organisationId: orgB })),
     ];
 
+    // In a session that was erased, so no event of its own says where it was.
+    const erasureId = randomUUID();
+    const erased = await deleted('agenda_item', removeResource({} as never, actor));
+    await db.erasure.create({
+      data: {
+        ...scope,
+        id: erasureId,
+        itemType: 'co_design_session',
+        itemId: randomUUID(),
+        planDigest: 'x',
+        confirmedById: actor.id,
+        confirmedAt: now,
+        nextAttemptAt: now,
+        completedAt: now,
+      },
+    });
+    // Its participants are gone too, and with them whose accounts were theirs.
+    const aboutParticipants = [
+      await deleted('session_participant', removeResource({} as never, actor)),
+      await deleted('evidence', removeResource({} as never, actor)),
+      await deleted('clarification', removeResource({} as never, actor)),
+    ];
+    await db.auditEvent.updateMany({
+      where: { subjectId: { in: [erased, ...aboutParticipants] } },
+      data: { metadata: {}, erasureId },
+    });
+
     const one = await exportWorkspace();
     const history = one.read('workspace/history.json');
+    // Gone from Witness, which is not the same as left out of this copy.
+    const emptied = history.filter((event) => event['subjectId'] === erased);
+    expect(emptied).toHaveLength(2);
+    for (const event of emptied) {
+      expect(event).toMatchObject({ erased: true, erasureId, redacted: false, metadata: {} });
+      expect(event).not.toHaveProperty('id');
+    }
+    const unnamed = history.filter((event) =>
+      aboutParticipants.includes(event['subjectId'] as string),
+    );
+    expect(unnamed).toHaveLength(6);
+    for (const event of unnamed) {
+      expect(event).toMatchObject({ erased: true, redacted: true });
+      expect(event['actor']).toEqual({
+        kind: 'human',
+        displayName: 'A participant or colleague',
+      });
+    }
+    // A colleague's work on the session itself is still theirs.
+    expect(emptied[0]).toMatchObject({ actor: { id: actor.id } });
     for (const id of here) {
       const events = history.filter((event) => event['subjectId'] === id);
       expect(events).toHaveLength(2);
@@ -805,6 +930,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     // That a link was removed is said. What it linked is not.
     expect(history.filter((event) => event['subjectId'] === linkedToWithheld)[1]).toMatchObject({
       redacted: true,
+      erased: false,
       metadata: {},
     });
 

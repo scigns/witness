@@ -111,5 +111,7 @@ describe('removeResource', () => {
 
     expect(event.action).toBe('resource.removed');
     expect(event.metadata['title']).toBe('Session slides');
+    // Attached to neither, which is recorded too.
+    expect(event.metadata).toMatchObject({ sessionId: '', agendaItemId: '' });
   });
 });

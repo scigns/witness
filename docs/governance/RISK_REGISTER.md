@@ -43,7 +43,7 @@ tells us the risk is materialising, so we act on evidence rather than on anxiety
 | **R-19** | Platform administrators see institutional session and evidence titles, failure reasons and invitation addresses on the operator health page, and recipient addresses in mail logs. Resolve in delegated governance, before commercial release | 4 | 3 | 🟠 12 | Security Lead |
 | **R-20** | Someone with database, storage, server or backup access reads personal or institutional content without a trace. Before commercial release: backup encryption, access auditing, key management, backup retention and controlled restoration (ADR-0036) | 3 | 5 | 🟠 15 | Security Lead |
 | **R-21** | Start-up and sign-in failures still log an error's own message, which could carry configuration or identity details. Review what each can contain before commercial release | 2 | 3 | 🟡 6 | Security Lead |
-| **R-22** | Audit actors from before accounts were identified carry only a name, so Witness cannot tell which was a participant, and showing one could identify who gave anonymous evidence. The same holds for an account that was unlinked from a participant or replaced: only the audit history still says it was theirs. Before processing real participant data: regression tests that no history or export names either or gives its id, and an independent review of them | 2 | 4 | 🟡 8 | Security Lead |
+| **R-22** | Audit actors from before accounts were identified carry only a name, so Witness cannot tell which was a participant, and showing one could identify who gave anonymous evidence. The same holds for an account that was unlinked from a participant or replaced: only the audit history still says it was theirs. **Mitigated**, reviewed 2026-12-25 (details below) | 2 | 4 | 🟡 8 | Security Lead |
 
 ---
 
@@ -68,6 +68,29 @@ performance metric used against people · train reviewers that rejecting is as v
 **Signal.** Median review duration falling · correction rate falling toward zero (which would mean
 either perfect extraction or no real review, and it will not be the first) · sample audits finding
 confirmed assertions that are wrong.
+
+### R-22 — Naming a participant through the audit history 🟡
+
+**Status.** Mitigated. The founder's independent review was completed on 2026-12-25 (pull requests 302
+and 307).
+
+**Mitigation.** Participant history, answers to clarifications and institutional exports recognise
+every account an audit event links to a participant, not only the current one · actors from before
+accounts were identified are shown as not verified, without their id · once a session is erased, its
+events about participants name no person.
+
+**What remains.** An account linked when a participant was added, never changed since, and then removed
+directly in the database leaves no event that says it was theirs. Witness has no feature that removes
+an account. Whoever adds one must first record its links to participants. Someone with access to the
+database itself is R-20.
+
+**Must keep passing.** The tests of actors from before accounts were identified, and of unlinked and
+reassigned accounts, in `participants.service.test.ts`, `evidence-review.service.test.ts` and
+`institutional-export.live.test.ts`. A new view or export that names an actor beside a participant or
+their evidence needs the same tests.
+
+**Signal.** One of these tests removed or weakened · a new history or export that shows actors without
+them · a feature that unlinks or removes accounts without an audit event.
 
 ### R-01 — Ontology as unbounded research 🟠
 

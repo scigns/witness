@@ -94,6 +94,8 @@ export interface AssertionCore {
   readonly lifecycleState: string;
   readonly perspectiveTags: string[];
   readonly retractedAt: string | null;
+  /** Some of its evidence was erased, and no reviewer has confirmed it since. */
+  readonly quarantinedAt: string | null;
   readonly provenanceChainId: string;
   readonly sourceEvidenceIds: string[];
   readonly extractionMethod: string;
@@ -199,6 +201,7 @@ function toAssertionCore(row: Record<string, unknown>): AssertionCore {
       ? (row['perspective_tags'] as string[])
       : [],
     retractedAt: row['retracted_at'] === null ? null : String(row['retracted_at']),
+    quarantinedAt: row['quarantined_at'] === null ? null : String(row['quarantined_at']),
     provenanceChainId: String(row['provenance_chain_id']),
     sourceEvidenceIds: Array.isArray(row['source_evidence_ids'])
       ? (row['source_evidence_ids'] as string[])
@@ -215,6 +218,7 @@ function toAssertionCore(row: Record<string, unknown>): AssertionCore {
 const ASSERTION_CORE_SELECT = `
   a.id AS assertion_id, a.organisation_id, a.workspace_id, a.assertion_type,
   a.confidence, a.sensitivity_class, a.lifecycle_state, a.perspective_tags, a.retracted_at,
+  a.quarantined_at,
   pc.id AS provenance_chain_id, pc.source_evidence_ids, pc.extraction_method,
   pc.extraction_model, pc.extraction_model_version,
   confirmer.display_name AS confirmed_by_display_name, pc.confirmed_at
@@ -333,6 +337,23 @@ export async function fetchMergeSubtreeIds(pool: Pool, mergedEntityId: string): 
   return rows.map((r) => r.id);
 }
 
+/** The entities these were merged into, where the graph now shows them. */
+export async function fetchCanonicalEntityIds(
+  pool: Pool,
+  entityIds: readonly string[],
+): Promise<string[]> {
+  const { rows } = await pool.query<{ id: string }>(
+    `WITH RECURSIVE chain AS (
+       SELECT id, merged_into_id FROM knowledge_entity WHERE id = ANY($1)
+       UNION
+       SELECT e.id, e.merged_into_id FROM knowledge_entity e JOIN chain c ON e.id = c.merged_into_id
+     )
+     SELECT id FROM chain WHERE merged_into_id IS NULL`,
+    [entityIds],
+  );
+  return rows.map((r) => r.id);
+}
+
 /**
  * Every confirmed, non-retracted assertion that cites any of `entityIds`
  * directly — as an attribute's own entity, or as either end of a
@@ -348,17 +369,18 @@ export async function fetchAssertionIdsReferencingEntity(
      FROM knowledge_assertion a
      LEFT JOIN knowledge_entity_attribute ea ON ea.assertion_id = a.id
      LEFT JOIN knowledge_relationship r ON r.assertion_id = a.id
-     WHERE a.retracted_at IS NULL
+     WHERE a.retracted_at IS NULL AND a.quarantined_at IS NULL
        AND (ea.entity_id = ANY($1) OR r.from_entity_id = ANY($1) OR r.to_entity_id = ANY($1))`,
     [entityIds],
   );
   return rows.map((r) => r.id);
 }
 
-/** Every confirmed, non-retracted assertion, oldest first — the rebuild replay order. */
+/** Every confirmed assertion, neither retracted nor quarantined, oldest first — the rebuild replay order. */
 export async function fetchAllConfirmedAssertionIds(pool: Pool): Promise<string[]> {
   const { rows } = await pool.query<{ id: string }>(
-    `SELECT id FROM knowledge_assertion WHERE retracted_at IS NULL ORDER BY recorded_at ASC`,
+    `SELECT id FROM knowledge_assertion
+     WHERE retracted_at IS NULL AND quarantined_at IS NULL ORDER BY recorded_at ASC`,
   );
   return rows.map((r) => r.id);
 }

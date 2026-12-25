@@ -16,10 +16,12 @@
 
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -33,6 +35,7 @@ import {
   recordKnowledgeReviewDecision,
   rejectCandidateAssertion,
   requestCandidateClarification,
+  revalidateKnowledgeAssertion,
   respondToCandidateClarification,
   returnCandidateForCommunityValidation,
   toCandidateAssertionId,
@@ -48,6 +51,7 @@ import {
   toWorkspaceId,
   InvariantViolation,
   DEFAULT_VALIDATION_POLICY,
+  type Actor,
   type AssertionValidationPolicy,
   type PerspectiveTag,
 } from '@witness/domain';
@@ -61,6 +65,7 @@ import type {
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
+import { lockKnowledge } from '../infrastructure/knowledge-lock.helper.js';
 import { appendOutboxEvent } from '../infrastructure/outbox.helper.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import type { Principal } from '../authz/authorization.port.js';
@@ -85,6 +90,7 @@ function toView(row: CandidateRow): CandidateAssertionView {
     proposedByKind: row.proposedBy.kind as CandidateAssertionView['proposedByKind'],
     proposedByAttribution: actorAttribution(row.proposedBy),
     status: row.status as CandidateAssertionView['status'],
+    evidenceErased: (row.evidenceErasedAt ?? null) !== null,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -210,6 +216,12 @@ export class KnowledgeCandidatesService {
     }
 
     const row = await this.prisma.$transaction(async (tx) => {
+      await lockKnowledge(tx, workspaceId, 'shared');
+      const still = await tx.evidence.findMany({
+        where: { id: { in: request.sourceEvidenceIds }, workspaceId },
+        select: { id: true },
+      });
+      if (still.length !== request.sourceEvidenceIds.length) throw changedMeanwhile();
       const created = await tx.knowledgeCandidateAssertion.create({
         data: {
           id: outcome.candidate.id,
@@ -343,6 +355,34 @@ export class KnowledgeCandidatesService {
     >;
 
     return this.prisma.$transaction(async (tx) => {
+      await lockKnowledge(tx, workspaceId, 'shared');
+      const still = await tx.knowledgeCandidateAssertion.findFirst({
+        where: { id: candidateId, workspaceId, version: candidateRow.version },
+        select: { id: true },
+      });
+      if (still === null) throw changedMeanwhile();
+      const quarantined = await tx.knowledgeAssertion.findFirst({
+        where: { candidateId, quarantinedAt: { not: null }, retractedAt: null },
+        select: { id: true, provenanceChainId: true, assertionType: true },
+      });
+      const alters =
+        request.correctedPayload ??
+        request.sensitivityClass ??
+        request.perspectiveTags ??
+        request.groupAttributionId;
+      // Confirming a correction would also clear the original for export, and
+      // nobody would have found that in the evidence that is left.
+      const correctsErased =
+        (candidateRow.evidenceErasedAt ?? null) !== null && request.correctedPayload !== undefined;
+      if (correctsErased || (quarantined !== null && alters !== undefined)) {
+        throw new BadRequestException({
+          error: {
+            code: 'CONFIRM_AS_IT_IS',
+            message:
+              'Some of the evidence for this was deleted. Confirm it as it is, or reject it and propose the corrected version.',
+          },
+        });
+      }
       await tx.knowledgeReviewDecision.create({
         data: {
           id: reviewOutcome.reviewDecision.id,
@@ -382,11 +422,34 @@ export class KnowledgeCandidatesService {
               : returnCandidateForCommunityValidation(domainCandidate, reviewer, request.rationale);
         const updated = await tx.knowledgeCandidateAssertion.update({
           where: { id: candidateId },
+          // `evidenceErasedAt` stays, rejected or not: what it says may have
+          // come from what was erased, and nobody has found it in what is left.
           data: { status: transitioned.status, version: transitioned.version },
           include: { proposedBy: true },
         });
         await appendAuditEvent(tx, 'candidate_assertion', candidateId, event, now);
+        if (quarantined !== null && request.decision === 'rejected') {
+          await tx.knowledgeAssertion.update({
+            where: { id: quarantined.id },
+            data: { retractedAt: now, retractedReason: NOT_SUPPORTED, version: { increment: 1 } },
+          });
+          await appendAuditEvent(
+            tx,
+            'knowledge_assertion',
+            quarantined.id,
+            {
+              action: 'knowledge_assertion.retracted',
+              actor: reviewer,
+              metadata: { assertionId: quarantined.id, reason: NOT_SUPPORTED },
+            },
+            now,
+          );
+        }
         return toView(updated);
+      }
+
+      if (quarantined !== null) {
+        return this.revalidate(tx, candidateRow, quarantined, reviewer, now);
       }
 
       // Approved or qualified — confirm into a KnowledgeAssertion, one
@@ -559,7 +622,11 @@ export class KnowledgeCandidatesService {
 
       const finalCandidate = await tx.knowledgeCandidateAssertion.update({
         where: { id: candidateId },
-        data: { status: 'confirmed', version: candidateRow.version + 1 },
+        data: {
+          status: 'confirmed',
+          version: candidateRow.version + 1,
+          evidenceErasedAt: null,
+        },
         include: { proposedBy: true },
       });
 
@@ -576,6 +643,51 @@ export class KnowledgeCandidatesService {
 
       return toView(finalCandidate);
     });
+  }
+
+  /**
+   * Some of its evidence was erased after it was confirmed. The reviewer now
+   * confirms the same assertion on what is left, with every restriction and
+   * tag it already had, and it can be shown again.
+   */
+  private async revalidate(
+    tx: Prisma.TransactionClient,
+    candidate: CandidateRow,
+    assertion: { id: string; provenanceChainId: string; assertionType: string },
+    reviewer: Actor,
+    now: Date,
+  ): Promise<CandidateAssertionView> {
+    await tx.knowledgeProvenanceChain.update({
+      where: { id: assertion.provenanceChainId },
+      data: { confirmedByActorId: reviewer.id, confirmedAt: now },
+    });
+    await tx.knowledgeAssertion.update({
+      where: { id: assertion.id },
+      data: { quarantinedAt: null, version: { increment: 1 } },
+    });
+    await appendAuditEvent(
+      tx,
+      'knowledge_assertion',
+      assertion.id,
+      revalidateKnowledgeAssertion(assertion.id, candidate.sourceEvidenceIds, reviewer),
+      now,
+    );
+    const confirmed = await tx.knowledgeCandidateAssertion.update({
+      where: { id: candidate.id },
+      data: { status: 'confirmed', evidenceErasedAt: null, version: candidate.version + 1 },
+      include: { proposedBy: true },
+    });
+    await appendOutboxEvent(tx, {
+      id: randomUUID(),
+      organisationId: candidate.organisationId,
+      workspaceId: candidate.workspaceId,
+      aggregateType: 'knowledge_assertion',
+      aggregateId: assertion.id,
+      eventType: 'org.witness.knowledge.assertion.confirmed.v1',
+      payload: { assertionId: assertion.id, assertionType: assertion.assertionType },
+      occurredAt: now,
+    });
+    return toView(confirmed);
   }
 
   /**
@@ -616,6 +728,7 @@ export class KnowledgeCandidatesService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      await lockKnowledge(tx, workspaceId, 'shared');
       const updated = await tx.knowledgeCandidateAssertion.update({
         where: { id: candidateId },
         data: { status: outcome.candidate.status, version: outcome.candidate.version },
@@ -681,6 +794,7 @@ export class KnowledgeCandidatesService {
     );
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      await lockKnowledge(tx, workspaceId, 'shared');
       const result = await tx.knowledgeAssertion.update({
         where: { id: assertionId },
         data: {
@@ -707,6 +821,17 @@ export class KnowledgeCandidatesService {
       createdAt: updated.recordedAt.toISOString(),
     };
   }
+}
+
+const NOT_SUPPORTED = 'Not supported by the evidence left after a deletion.';
+
+function changedMeanwhile(): ConflictException {
+  return new ConflictException({
+    error: {
+      code: 'KNOWLEDGE_CHANGED',
+      message: 'This or its evidence has just changed. Reload the page and look at it again.',
+    },
+  });
 }
 
 function candidateRowToDomain(row: {

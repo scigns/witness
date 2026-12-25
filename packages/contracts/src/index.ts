@@ -195,6 +195,34 @@ export interface RetentionItemView {
   holdReason: string | null;
 }
 
+/** What erasing an item takes with it, before anyone confirms. */
+export interface ErasurePreviewView {
+  /** Identifies exactly what is described here. Confirming sends it back. */
+  plan: string;
+  /** How many of each kind, by the name of the kind. */
+  erased: Record<string, number>;
+  /**
+   * Knowledge also drawn from other sessions. It loses this source, and is
+   * shown nowhere until a reviewer confirms it again.
+   */
+  quarantinedKnowledge: number;
+  /** Uploads removed before Witness recorded their session: their titles stay. */
+  untraceableUploads: number;
+}
+
+export const confirmErasureRequestSchema = z
+  .object({ plan: z.string().regex(/^[\da-f]{64}$/u) })
+  .strict();
+export type ConfirmErasureRequest = z.infer<typeof confirmErasureRequestSchema>;
+
+/** Erased from Witness, with copies elsewhere that it is still removing. */
+export interface UnfinishedErasureView {
+  id: string;
+  type: RetainedType;
+  confirmedAt: string;
+  filesLeft: number;
+}
+
 export interface RetentionView {
   /** `null` where nobody has set a period, and so nothing is due. */
   months: number | null;
@@ -202,6 +230,7 @@ export interface RetentionView {
   items: RetentionItemView[];
   /** Whether there are more than are listed. */
   more: boolean;
+  unfinished: UnfinishedErasureView[];
 }
 
 const profileField = (max: number) => z.string().trim().max(max).nullable().optional();
@@ -3472,6 +3501,8 @@ export interface CandidateAssertionView {
   proposedByKind: ActorKind;
   proposedByAttribution: ActorAttribution;
   status: CandidateAssertionStatus;
+  /** Some of its evidence was deleted since it was proposed. */
+  evidenceErased: boolean;
   createdAt: string;
 }
 

@@ -145,6 +145,7 @@ wrong, labelled by an expert, for free.
 |---|---|---|
 | `knowledge.assertion.confirmed.v1` | assertion, provenance_chain, sensitivity | projector, indexing, notification |
 | `knowledge.assertion.retracted.v1` | assertion, reason, actor | projector, indexing, audit |
+| `knowledge.assertions.erased.v1` | assertion ids, entity ids | projector |
 | `knowledge.entity.created.v1` | entity, type, label, sensitivity | projector, indexing |
 | `knowledge.relationship.asserted.v1` | from, to, type, validity, assertion | projector |
 | `knowledge.commitment.created.v1` | commitment, promisor, promisee, deadline | notification, tracking |

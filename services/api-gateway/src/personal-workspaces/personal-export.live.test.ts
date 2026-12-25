@@ -19,11 +19,13 @@ import {
 import { unzipSync } from 'fflate';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import { ExportsService } from '../exports/exports.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { KnowledgeCandidatesService } from '../knowledge/knowledge-candidates.service.js';
 import type { StoragePort } from '../storage/storage.port.js';
 import { PersonalExportService } from './personal-export.service.js';
 import { PersonalWorkspacesService } from './personal-workspaces.service.js';
@@ -436,6 +438,7 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
     });
     await db.knowledgeAssertion.deleteMany(inside);
     await db.knowledgeProvenanceChain.deleteMany({ where: { confirmedBy: { subject } } });
+    await db.knowledgeReviewDecision.deleteMany({ where: { candidate: inside.where } });
     await db.knowledgeCandidateAssertion.deleteMany(inside);
     await db.entityAlias.deleteMany({ where: { entity: { organisationId: organisations } } });
     await db.knowledgeEntity.deleteMany(inside);
@@ -961,6 +964,45 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
       );
     },
   );
+
+  it('leaves out a proposal that lost evidence to a deletion, even once it is rejected', async () => {
+    const [waiting, rejected, intact] = ['waiting', 'rejected', 'intact'].map(
+      (what) => `${what}-${randomUUID()}`,
+    ) as [string, string, string];
+    const mine = await personal(owner.id);
+    const sessionId = await session();
+    const from = await evidence(sessionId, await participant(sessionId, everyUse));
+    for (const text of [waiting, rejected, intact]) {
+      const id = randomUUID();
+      await db.knowledgeCandidateAssertion.create({
+        data: {
+          ...mine,
+          id,
+          assertionType: 'claim',
+          payload: { text },
+          sourceEvidenceIds: [from],
+          extractionMethod: 'human',
+          proposedById: (await actorOf(owner)).id,
+          evidenceErasedAt: text === intact ? null : new Date(),
+        },
+      });
+      if (text !== rejected) continue;
+      await new KnowledgeCandidatesService(db, new ConsentPolicyService(db)).review(
+        mine.organisationId,
+        mine.workspaceId,
+        id,
+        { decision: 'rejected', rationale: rejected, reviewStartedAt: new Date().toISOString() },
+        { subject: `user:${owner.id}`, displayName: owner.displayName, kind: 'human', roles: [] },
+      );
+    }
+
+    const { read, raw } = await download(owner);
+
+    expect(raw).not.toContain(waiting);
+    expect(raw).not.toContain(rejected);
+    expect(JSON.stringify(read('workspace/knowledge-candidate-assertion.json'))).toContain(intact);
+    expect(raw).toContain(from);
+  });
 
   it('exports history only for items of the workspace, and says which hashes can be checked', async () => {
     const mine = await personal(owner.id);

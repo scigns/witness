@@ -3,8 +3,12 @@
  *
  * Deleting an item keeps its audit events, but takes away the row that said
  * where it was. The event recording the deletion still names what it was
- * deleted from, and nothing it names can itself be deleted, so the item is
- * placed by what was recorded and never by a guess. Its hash covers that too.
+ * deleted from, so the item is placed by what was recorded and never by a
+ * guess. Its hash covers that too.
+ *
+ * A session can itself be erased when its retention period has ended. What was
+ * in it left no such event, but its history names the erasure, which is the
+ * program's.
  */
 
 import { Prisma } from '@prisma/client';
@@ -17,7 +21,9 @@ import type { AuditSubjects, ExportTransaction, WorkspaceContent } from './works
  * the item was deleted from.
  */
 export const DELETIONS = {
-  'resource.removed': ['workspaceId'],
+  'resource.removed': ['workspaceId', 'sessionId', 'agendaItemId'],
+  'co_design_session.erased': ['workspaceId'],
+  'record.erased': ['workspaceId'],
   'evidence_link.removed': ['sessionId'],
   'outcome_support.removed': ['outcomeId'],
   'report_source.excluded': ['reportId'],
@@ -49,6 +55,14 @@ export async function deletedFrom(tx: ExportTransaction, places: Places): Promis
         : [Prisma.sql`(action = ${action} AND metadata->>${name} = ANY(${[...ids]}::text[]))`];
     }),
   );
+  const workspaceIds = places.workspaceId ?? [];
+  if (workspaceIds.length > 0) {
+    const erasures = Prisma.sql`SELECT id FROM erasure WHERE workspace_id = ANY(${[...workspaceIds]}::uuid[])`;
+    conditions.push(
+      Prisma.sql`erasure_id IN (${erasures})`,
+      Prisma.sql`(subject_type = 'erasure' AND subject_id IN (${erasures}))`,
+    );
+  }
   if (conditions.length === 0) return [];
   return tx.$queryRaw<{ type: AuditSubjectType; ids: string[] }[]>`
     SELECT subject_type AS type, array_agg(DISTINCT subject_id::text) AS ids

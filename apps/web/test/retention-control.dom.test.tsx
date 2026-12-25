@@ -6,10 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RetentionView } from '@witness/contracts';
 
 import { RetentionControl } from '@/components/retention-control';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 
 const user = { name: 'Ana', role: 'admin' } as never;
-const none: RetentionView = { months: null, items: [], more: false };
+const none: RetentionView = { months: null, items: [], more: false, unfinished: [] };
 const item = {
   type: 'record' as const,
   id: 'r1',
@@ -17,7 +17,7 @@ const item = {
   since: '2020-03-04T00:00:00.000Z',
   holdReason: null,
 };
-const due: RetentionView = { months: 24, items: [item], more: false };
+const due: RetentionView = { months: 24, items: [item], more: false, unfinished: [] };
 
 describe('retention control', () => {
   afterEach(() => {
@@ -31,7 +31,7 @@ describe('retention control', () => {
     render(<RetentionControl workspaceId="w" user={user} />);
 
     const input = await screen.findByLabelText('Months to keep');
-    expect(screen.getByText(/Nothing is\s+deleted when the period ends/u)).toBeTruthy();
+    expect(screen.getByText(/Nothing is\s+deleted until you confirm it/u)).toBeTruthy();
     expect(screen.getByText('No period is set.')).toBeTruthy();
     fireEvent.change(input, { target: { value: '24' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -69,5 +69,41 @@ describe('retention control', () => {
     fireEvent.change(await screen.findByLabelText('Months to keep'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect((await screen.findByRole('alert')).textContent).toContain('Nothing was changed');
+  });
+
+  it('says what will go, and deletes only once that is confirmed', async () => {
+    const session = { ...item, type: 'co_design_session' as const };
+    vi.spyOn(api, 'getRetention').mockResolvedValue({ ...due, items: [session] });
+    vi.spyOn(api, 'previewErasure').mockResolvedValue({
+      plan: 'p1',
+      erased: { Evidence: 2, Report: 1 },
+      quarantinedKnowledge: 1,
+      untraceableUploads: 0,
+    });
+    const left = { id: 'e', type: session.type, confirmedAt: item.since, filesLeft: 2 };
+    const erase = vi
+      .spyOn(api, 'eraseItem')
+      .mockRejectedValueOnce(new ApiError('It has changed since you looked.', 409, 'PLAN_CHANGED'))
+      .mockResolvedValue({ ...due, items: [], unfinished: [left] });
+    render(<RetentionControl workspaceId="w" user={user} />);
+
+    const start = async () =>
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete Old minutes' }));
+    await start();
+    await screen.findByText(/2 pieces of evidence and 1 report\. Knowledge that other sessions/u);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(erase).not.toHaveBeenCalled();
+
+    // Refused, so it must be looked at again before it can be confirmed.
+    await start();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete for good' }));
+    await screen.findByText('It has changed since you looked.');
+    expect(screen.queryByRole('button', { name: 'Delete for good' })).toBeNull();
+
+    await start();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete for good' }));
+    await screen.findByText('Nothing is past the period.');
+    expect(erase).toHaveBeenLastCalledWith('w', session, { plan: 'p1' }, user);
+    expect(screen.getByRole('status').textContent).toMatch(/still removing 2 files/u);
   });
 });

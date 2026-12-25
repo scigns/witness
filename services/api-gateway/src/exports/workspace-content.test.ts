@@ -17,6 +17,8 @@ const LEFT_OUT: Record<string, string> = {
   AuthSession: 'credential',
   AuthLoginAttempt: 'credential',
   StorageReservation: 'internal accounting',
+  Erasure: 'exported as its history, which says who confirmed it',
+  ErasureFile: 'internal delivery state',
   // Who may enter, not what is inside.
   User: 'an account',
   IdentityLink: 'an account',

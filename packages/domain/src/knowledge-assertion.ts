@@ -17,7 +17,7 @@
 
 import { isHuman } from './actor.js';
 import type { Actor } from './actor.js';
-import { InvariantViolation } from './errors.js';
+import { HumanConfirmationRequired, InvariantViolation } from './errors.js';
 import type { PendingAuditEvent } from './audit.js';
 import type {
   CandidateAssertionId,
@@ -224,6 +224,37 @@ export function publishKnowledgeAssertion(
       actor: by,
       metadata: { assertionId: assertion.id, accessScope },
     },
+  };
+}
+
+/**
+ * Some of the evidence this was drawn from has been erased. What is left may
+ * not say the same, so nobody sees it until a reviewer confirms it again.
+ */
+export function quarantineKnowledgeAssertion(
+  assertionId: string,
+  erasureId: string,
+  remainingEvidence: number,
+  by: Actor,
+): PendingAuditEvent {
+  return {
+    action: 'knowledge_assertion.quarantined',
+    actor: by,
+    metadata: { assertionId, erasureId, remainingEvidence: String(remainingEvidence) },
+  };
+}
+
+/** The reviewer now vouches for it, on the evidence that is left. */
+export function revalidateKnowledgeAssertion(
+  assertionId: string,
+  sourceEvidenceIds: readonly string[],
+  by: Actor,
+): PendingAuditEvent {
+  if (!isHuman(by)) throw new HumanConfirmationRequired(by.kind);
+  return {
+    action: 'knowledge_assertion.revalidated',
+    actor: by,
+    metadata: { assertionId, sourceEvidenceIds: sourceEvidenceIds.join(',') },
   };
 }
 

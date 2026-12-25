@@ -103,7 +103,7 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
     relationshipTypes?: string[],
   ): Promise<{ nodes: readonly GraphNode[]; edges: readonly GraphEdge[] }> {
     await this.requireInWorkspace('entity', workspaceId, entityId);
-    return this.getRepository().neighbourhood({
+    const found = await this.getRepository().neighbourhood({
       organisationId,
       workspaceId,
       entityId,
@@ -111,6 +111,19 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
       ...(depth !== undefined ? { depth } : {}),
       ...(relationshipTypes !== undefined ? { relationshipTypes } : {}),
     });
+    const nodes = await this.stillKnown(workspaceId, found.nodes);
+    const known = new Set(nodes.map(({ id }) => id));
+    const current = await this.currentAssertions(found.edges.map((edge) => edge.assertionId));
+    const edges = found.edges.filter(
+      (edge) =>
+        current.has(edge.assertionId) && known.has(edge.fromEntityId) && known.has(edge.toEntityId),
+    );
+    // Nor what could be reached only through something that is gone.
+    const reached = reachableFrom(entityId, edges);
+    return {
+      nodes: nodes.filter(({ id }) => reached.has(id)),
+      edges: edges.filter((edge) => reached.has(edge.fromEntityId)),
+    };
   }
 
   async provenanceForNode(
@@ -136,6 +149,33 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
   }
 
   /**
+   * The graph is a copy that catches up a little later. What has been erased,
+   * or is waiting to be confirmed again, stops being shown at once, whatever
+   * the copy still holds.
+   */
+  private async currentAssertions(
+    ids: readonly string[],
+  ): Promise<ReadonlyMap<string, readonly string[]>> {
+    const rows = await this.prisma.knowledgeAssertion.findMany({
+      where: { id: { in: [...ids] }, quarantinedAt: null, retractedAt: null },
+      select: { id: true, provenanceChain: { select: { sourceEvidenceIds: true } } },
+    });
+    return new Map(rows.map((row) => [row.id, row.provenanceChain.sourceEvidenceIds]));
+  }
+
+  private async stillKnown(
+    workspaceId: string,
+    nodes: readonly GraphNode[],
+  ): Promise<readonly GraphNode[]> {
+    const rows = await this.prisma.knowledgeEntity.findMany({
+      where: { workspaceId, id: { in: nodes.map(({ id }) => id) } },
+      select: { id: true },
+    });
+    const known = new Set(rows.map(({ id }) => id));
+    return nodes.filter(({ id }) => known.has(id));
+  }
+
+  /**
    * The graph holds only a name for whoever confirmed something. How far that
    * name can be trusted comes from PostgreSQL; a chain it does not know is
    * reported as unverified rather than assumed sound.
@@ -148,10 +188,16 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
       select: { id: true, confirmedBy: { select: { kind: true, subject: true } } },
     });
     const byChain = new Map(chains.map((c) => [c.id, actorAttribution(c.confirmedBy)]));
-    return records.map((record) => ({
-      ...record,
-      confirmedByAttribution: byChain.get(record.provenanceChainId) ?? 'unverified_history',
-    }));
+    const current = await this.currentAssertions(records.map((r) => r.assertionId));
+    return records.flatMap((record) => {
+      const sourceEvidenceIds = current.get(record.assertionId);
+      if (sourceEvidenceIds === undefined) return [];
+      return {
+        ...record,
+        sourceEvidenceIds,
+        confirmedByAttribution: byChain.get(record.provenanceChainId) ?? 'unverified_history',
+      };
+    });
   }
 
   async search(
@@ -159,10 +205,23 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
     workspaceId: string,
     query: string,
   ): Promise<readonly GraphNode[]> {
-    return this.getRepository().search({ organisationId, workspaceId }, query);
+    const found = await this.getRepository().search({ organisationId, workspaceId }, query);
+    return this.stillKnown(workspaceId, found);
   }
 
   async onModuleDestroy(): Promise<void> {
     if (this.repository !== null) await this.repository.close();
   }
+}
+
+function reachableFrom(entityId: string, edges: readonly GraphEdge[]): ReadonlySet<string> {
+  const reached = new Set([entityId]);
+  // A set visits what is added while it is being walked.
+  for (const id of reached) {
+    for (const { fromEntityId, toEntityId } of edges) {
+      if (fromEntityId === id) reached.add(toEntityId);
+      if (toEntityId === id) reached.add(fromEntityId);
+    }
+  }
+  return reached;
 }

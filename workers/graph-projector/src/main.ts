@@ -18,10 +18,17 @@ import neo4j from 'neo4j-driver';
 import pg from 'pg';
 
 import { loadConfig } from './config.js';
-import { isProjectable, projectAssertion, removeMergedEntityNode } from './neo4j-projector.js';
+import {
+  countErased,
+  isProjectable,
+  projectAssertion,
+  removeErased,
+  removeMergedEntityNode,
+} from './neo4j-projector.js';
 import {
   advanceCheckpoint,
   fetchAssertionIdsReferencingEntity,
+  fetchCanonicalEntityIds,
   fetchMergeSubtreeIds,
   fetchPendingOutbox,
   loadAssertionProjection,
@@ -34,6 +41,7 @@ const DESTINATION = 'graph-projector';
 const PROJECTION_NAME = 'neo4j-graph';
 const CONFIRMED_EVENT_TYPE_SUFFIX = 'knowledge.assertion.confirmed.v1';
 const ENTITY_MERGED_EVENT_TYPE_SUFFIX = 'knowledge.entity.merged.v1';
+const ASSERTIONS_ERASED_EVENT_TYPE_SUFFIX = 'knowledge.assertions.erased.v1';
 
 let shuttingDown = false;
 
@@ -80,6 +88,43 @@ export async function projectEntityMerge(
   return affectedAssertionIds.length;
 }
 
+/**
+ * Removes erased assertions and everything said about the entities they
+ * described, then copies back what PostgreSQL still holds about those
+ * entities. An entity's node carries values from every assertion about it, so
+ * removing one assertion's values alone could leave them behind.
+ */
+export async function projectErasure(
+  pool: pg.Pool,
+  driver: neo4j.Driver,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const list = (key: string) => (payload[key] ?? []) as string[];
+  const entityIds = [
+    ...new Set([...list('entityIds'), ...(await fetchCanonicalEntityIds(pool, list('entityIds')))]),
+  ];
+  const remaining = new Set<string>();
+  for (const entityId of entityIds) {
+    const subtreeIds = await fetchMergeSubtreeIds(pool, entityId);
+    for (const id of await fetchAssertionIdsReferencingEntity(pool, subtreeIds)) remaining.add(id);
+  }
+  const session = driver.session({ defaultAccessMode: neo4j.session.WRITE });
+  try {
+    await removeErased(session, list('assertionIds'), entityIds);
+    for (const assertionId of remaining) {
+      const projection = await loadAssertionProjection(pool, assertionId);
+      if (projection !== null) await projectAssertion(session, projection);
+    }
+    // One of these may have been confirmed again since, and so belongs there.
+    const gone = list('assertionIds').filter((id) => !remaining.has(id));
+    if ((await countErased(session, gone)) > 0) {
+      throw new Error('The graph still holds what was erased.');
+    }
+  } finally {
+    await session.close();
+  }
+}
+
 async function tick(
   pool: pg.Pool,
   driver: neo4j.Driver,
@@ -89,9 +134,10 @@ async function tick(
   for (const item of items) {
     const isConfirmedAssertion = item.eventType.endsWith(CONFIRMED_EVENT_TYPE_SUFFIX);
     const isEntityMerged = item.eventType.endsWith(ENTITY_MERGED_EVENT_TYPE_SUFFIX);
+    const isErasure = item.eventType.endsWith(ASSERTIONS_ERASED_EVENT_TYPE_SUFFIX);
 
-    if (!isConfirmedAssertion && !isEntityMerged) {
-      // Only two event types are handled today (ADR-0026 point 10 scopes
+    if (!isConfirmedAssertion && !isEntityMerged && !isErasure) {
+      // Only these event types are handled today (ADR-0026 point 10 scopes
       // this pass to the projector's own unblocking need); an unrecognised
       // type is a loud, visible skip, never a silent drop, per
       // `EVENT_CATALOGUE.md` §2 ("an unhandled version is a loud failure").
@@ -104,6 +150,13 @@ async function tick(
         const survivingEntityId = String(item.payload['survivingEntityId']);
         const mergedEntityId = String(item.payload['mergedEntityId']);
         await projectEntityMerge(pool, driver, survivingEntityId, mergedEntityId);
+        await advanceCheckpoint(pool, PROJECTION_NAME, item.eventId);
+        await markOutboxDispatched(pool, item.outboxId);
+        continue;
+      }
+
+      if (isErasure) {
+        await projectErasure(pool, driver, item.payload);
         await advanceCheckpoint(pool, PROJECTION_NAME, item.eventId);
         await markOutboxDispatched(pool, item.outboxId);
         continue;
@@ -129,7 +182,9 @@ async function tick(
       console.error(
         `[graph-projector] failed to project event '${item.eventId}': ${describeFailure(error)}`,
       );
-      await markOutboxAttemptFailed(pool, item.outboxId, item.attempts, config.maxAttempts);
+      // Never given up on: until it succeeds, the graph shows what was erased.
+      const maxAttempts = isErasure ? Infinity : config.maxAttempts;
+      await markOutboxAttemptFailed(pool, item.outboxId, item.attempts, maxAttempts);
     }
   }
 }

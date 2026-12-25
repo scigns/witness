@@ -26,7 +26,7 @@ import neo4j, { type Driver } from 'neo4j-driver';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { projectEntityMerge } from './main.js';
+import { projectEntityMerge, projectErasure } from './main.js';
 import { isProjectable, projectAssertion, removeMergedEntityNode } from './neo4j-projector.js';
 import { fetchMergeSubtreeIds, loadAssertionProjection } from './postgres-source.js';
 
@@ -383,6 +383,78 @@ describe.skipIf(live === null)('graph integrity (live PostgreSQL + Neo4j)', () =
       expect(await edgesBetween(survivor, target)).toEqual([
         { type: 'SUPPORTED_BY', id: relationshipId },
       ]);
+    });
+  });
+
+  describe('erasure', () => {
+    it('removes what was erased, and keeps what other assertions say about the same things', async () => {
+      const [survivor, merged, onlyThere] = [randomUUID(), randomUUID(), randomUUID()];
+      const [target, goes, stays, mixed] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+      const [goesRelationship, staysRelationship] = [randomUUID(), randomUUID()];
+      await insertEntity({ id: survivor, label: 'Erasure Survivor' });
+      await insertEntity({ id: merged, label: 'Erasure Merged' });
+      await insertEntity({ id: onlyThere, label: 'Erasure Only There' });
+      await insertEntity({ id: target, label: 'Erasure Target' });
+      await insertRelationshipAssertion({
+        assertionId: goes,
+        relationshipId: goesRelationship,
+        fromEntityId: merged,
+        toEntityId: onlyThere,
+        relationshipType: 'SUPPORTED_BY',
+      });
+      await insertRelationshipAssertion({
+        assertionId: stays,
+        relationshipId: staysRelationship,
+        fromEntityId: merged,
+        toEntityId: target,
+        relationshipType: 'SUPPORTED_BY',
+      });
+      await insertRelationshipAssertion({
+        assertionId: mixed,
+        relationshipId: randomUUID(),
+        fromEntityId: merged,
+        toEntityId: target,
+        relationshipType: 'CONTRADICTED_BY',
+      });
+      await projectByAssertionId(goes);
+      await projectByAssertionId(stays);
+      await projectByAssertionId(mixed);
+      await mergeEntity(merged, survivor);
+      await projectEntityMerge(pool, driver, survivor, merged);
+      expect(await edgesBetween(survivor, onlyThere)).toHaveLength(1);
+
+      // As the API leaves PostgreSQL, before the worker hears of it.
+      await pool.query(`DELETE FROM knowledge_relationship WHERE assertion_id = $1`, [goes]);
+      await pool.query(`DELETE FROM knowledge_assertion WHERE id = $1`, [goes]);
+      await pool.query(`DELETE FROM knowledge_entity WHERE id = $1`, [onlyThere]);
+      await pool.query(`UPDATE knowledge_assertion SET quarantined_at = now() WHERE id = $1`, [
+        mixed,
+      ]);
+      const payload = { assertionIds: [goes, mixed], entityIds: [merged, onlyThere, target] };
+      await projectErasure(pool, driver, payload);
+      await projectErasure(pool, driver, payload);
+
+      expect(await nodeExists(onlyThere)).toBe(false);
+      expect(await edgesBetween(survivor, target)).toEqual([
+        { type: 'SUPPORTED_BY', id: staysRelationship },
+      ]);
+      const session = driver.session({ defaultAccessMode: neo4j.session.READ });
+      try {
+        const { records } = await session.run(
+          `MATCH (a:Assertion) WHERE a.id IN $ids RETURN a.id AS id`,
+          { ids: [goes, stays, mixed] },
+        );
+        expect(records.map((row) => row.get('id') as string)).toEqual([stays]);
+      } finally {
+        await session.close();
+      }
+
+      // A reviewer confirmed it again before the worker came to the erasure.
+      await pool.query(`UPDATE knowledge_assertion SET quarantined_at = NULL WHERE id = $1`, [
+        mixed,
+      ]);
+      await projectErasure(pool, driver, payload);
+      expect(await edgesBetween(survivor, target)).toHaveLength(2);
     });
   });
 

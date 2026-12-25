@@ -150,7 +150,12 @@ describe.skipIf(prisma === null)('retention (live PostgreSQL)', () => {
       ]);
     const before = await count();
 
-    expect(await service.view(workspace)).toEqual({ months: null, items: [], more: false });
+    expect(await service.view(workspace)).toEqual({
+      months: null,
+      items: [],
+      more: false,
+      unfinished: [],
+    });
     const { months, items } = await service.setPeriod(workspace, 24, principal);
 
     expect(months).toBe(24);

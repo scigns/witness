@@ -367,6 +367,7 @@ p, admin, workspace:transition
 # page does not imply taking it away (Constitution, Article VIII, Sections 2, 4).
 p, admin, workspace:export
 p, admin, workspace:manage_retention
+p, admin, workspace:erase
 p, admin, organisation:export
 p, admin, user:read
 p, admin, user:create
