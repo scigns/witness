@@ -228,7 +228,10 @@ actor                   (id, subject?, kind, display_name, created_at)
                        -- that predate it, which are kept for history and never matched.
                        -- id, kind and subject cannot be updated (trigger).
 audit_event             (id, subject_type, subject_id, action, actor_id, occurred_at,
-                         previous_hash, hash, metadata_json)
+                         previous_hash, hash, metadata_json, detail_erased_at?)
+                       -- detail_erased_at: when the item was erased at the end of its retention
+                       -- period, and metadata_json emptied with it. The rest of the row, and the
+                       -- link to the event before, are unchanged; its own hash cannot be recomputed.
 ```
 
 Hash-chained: `hash = SHA256(previous_hash || canonicalise(event))`. Append-only at the application

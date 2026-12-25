@@ -57,6 +57,8 @@ export const AUDIT_ACTIONS = [
   'co_design_session.retention_hold_released',
   'record.retention_hold_placed',
   'record.retention_hold_released',
+  'co_design_session.erased',
+  'record.erased',
   'organisation.data_exported',
   'user.created',
   'user.invited',

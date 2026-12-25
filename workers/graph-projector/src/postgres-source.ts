@@ -333,6 +333,23 @@ export async function fetchMergeSubtreeIds(pool: Pool, mergedEntityId: string): 
   return rows.map((r) => r.id);
 }
 
+/** The entities these were merged into, where the graph now shows them. */
+export async function fetchCanonicalEntityIds(
+  pool: Pool,
+  entityIds: readonly string[],
+): Promise<string[]> {
+  const { rows } = await pool.query<{ id: string }>(
+    `WITH RECURSIVE chain AS (
+       SELECT id, merged_into_id FROM knowledge_entity WHERE id = ANY($1)
+       UNION
+       SELECT e.id, e.merged_into_id FROM knowledge_entity e JOIN chain c ON e.id = c.merged_into_id
+     )
+     SELECT id FROM chain WHERE merged_into_id IS NULL`,
+    [entityIds],
+  );
+  return rows.map((r) => r.id);
+}
+
 /**
  * Every confirmed, non-retracted assertion that cites any of `entityIds`
  * directly — as an attribute's own entity, or as either end of a

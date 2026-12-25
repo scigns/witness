@@ -4,6 +4,7 @@ import type { Actor } from './actor.js';
 import { toActorId } from './ids.js';
 import {
   changeRetentionPeriod,
+  eraseRetainedItem,
   placeRetentionHold,
   releaseRetentionHold,
   retentionCutoff,
@@ -55,5 +56,15 @@ describe('retention hold', () => {
     expect(() => changeRetentionPeriod(null, 24, machine)).toThrow();
     expect(() => placeRetentionHold('record', 'Why', machine)).toThrow();
     expect(() => releaseRetentionHold('record', machine)).toThrow();
+    expect(() => eraseRetainedItem('record', 'w', {}, machine)).toThrow();
+  });
+});
+
+describe('erasing an item', () => {
+  it('leaves where it was and how much went with it', () => {
+    expect(eraseRetainedItem('co_design_session', 'w', { Evidence: 3 }, person)).toMatchObject({
+      action: 'co_design_session.erased',
+      metadata: { workspaceId: 'w', Evidence: '3' },
+    });
   });
 });

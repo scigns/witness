@@ -3,8 +3,12 @@
  *
  * Deleting an item keeps its audit events, but takes away the row that said
  * where it was. The event recording the deletion still names what it was
- * deleted from, and nothing it names can itself be deleted, so the item is
- * placed by what was recorded and never by a guess. Its hash covers that too.
+ * deleted from, so the item is placed by what was recorded and never by a
+ * guess. Its hash covers that too.
+ *
+ * A session can itself be erased when its retention period has ended. The
+ * session's own history is still found, by its program. The history of what
+ * was in it is not, and says no more than that something of a kind existed.
  */
 
 import { Prisma } from '@prisma/client';
@@ -18,6 +22,8 @@ import type { AuditSubjects, ExportTransaction, WorkspaceContent } from './works
  */
 export const DELETIONS = {
   'resource.removed': ['workspaceId'],
+  'co_design_session.erased': ['workspaceId'],
+  'record.erased': ['workspaceId'],
   'evidence_link.removed': ['sessionId'],
   'outcome_support.removed': ['outcomeId'],
   'report_source.excluded': ['reportId'],

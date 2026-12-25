@@ -128,6 +128,21 @@ export async function removeMergedEntityNode(
   );
 }
 
+/** Called before what remains about these entities is copied back (`main.ts`). */
+export async function removeErased(
+  session: Session,
+  assertionIds: readonly string[],
+  entityIds: readonly string[],
+): Promise<void> {
+  await session.executeWrite(async (tx) => {
+    await tx.run(`MATCH ()-[r]->() WHERE r.assertionId IN $ids DELETE r`, { ids: assertionIds });
+    await tx.run(`MATCH (a:Assertion) WHERE a.id IN $ids DETACH DELETE a`, { ids: assertionIds });
+    await tx.run(`MATCH (n:KnowledgeEntity) WHERE n.id IN $ids DETACH DELETE n`, {
+      ids: entityIds,
+    });
+  });
+}
+
 /** Remove everything this assertion is solely responsible for — the retraction/rejection path. */
 async function retractAssertion(session: Session, projection: AssertionProjection): Promise<void> {
   await session.executeWrite(async (tx) => {

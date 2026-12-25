@@ -32,7 +32,14 @@ own subsection, regardless of size — those changes carry obligations for opera
   deleted, when and by whom. The items themselves are not kept.
 - Retention periods: an administrator can set how long a program keeps closed sessions and records, see
   what is past that, and put items on hold. New action `workspace:manage_retention`, administrators
-  only. Nothing is deleted. Migration `20261225100000_workspace_retention` is additive.
+  only. Migration `20261225100000_workspace_retention` is additive.
+- Deletion at the end of a retention period, which an administrator confirms for each item. A session
+  goes with everything in it, its files and the knowledge drawn only from it, also in the graph. It is
+  refused for anything on hold, not yet due, or behind knowledge a community has restricted. **What the
+  item's audit events said is erased too**: who did what and when is kept, but those events no longer
+  match their hashes, and are marked with `detail_erased_at`. New action `workspace:erase`. Migration
+  `20261225110000_audit_detail_erased` is additive. Update the graph worker with the API: an older one
+  leaves erased knowledge in the graph.
 - Optional last day of access on a workspace membership, set from the program's Manage page.
 - Ending an organisation membership first shows what the person answers for. Their sessions can be
   given to a colleague, and an administrator can take over their pending invitations.

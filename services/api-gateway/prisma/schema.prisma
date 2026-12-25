@@ -2000,6 +2000,10 @@ model AuditEvent {
   /// when", and is retained under a different policy from the content itself.
   metadata Json @default("{}")
 
+  /// When the item was erased, and `metadata` with it. `hash` still covers what
+  /// was there, so it can no longer be worked out again from this row.
+  detailErasedAt DateTime? @map("detail_erased_at") @db.Timestamptz(6)
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@index([subjectType, subjectId, occurredAt])

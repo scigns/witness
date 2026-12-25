@@ -51,6 +51,8 @@ export type Action =
   // A copy of a whole workspace or organisation, to take away: administrators only.
   | 'workspace:export'
   | 'workspace:manage_retention'
+  // Separate, because deciding how long to keep things is not deleting them.
+  | 'workspace:erase'
   | 'organisation:export'
   | 'user:read'
   | 'user:create'

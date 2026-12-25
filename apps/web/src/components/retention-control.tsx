@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 
-import type { RetentionItemView, RetentionView } from '@witness/contracts';
+import type { ErasurePreviewView, RetentionItemView, RetentionView } from '@witness/contracts';
 
 import { api, ApiError, type ActingUser } from '@/lib/api';
 import { Button, Card, ErrorNotice } from './ui';
@@ -53,6 +53,19 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
     }
   };
 
+  const preview = async (item: RetentionItemView): Promise<ErasurePreviewView | null> => {
+    setBusy(true);
+    setError(null);
+    try {
+      return await api.previewErasure(workspaceId, item, user);
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : MESSAGE);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const save = (event: FormEvent) => {
     event.preventDefault();
     void change(() =>
@@ -72,7 +85,7 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
       <Card className="space-y-4">
         <p className="text-sm text-[var(--color-ink-muted)]">
           Set a period to list closed sessions and records that are older than it. Nothing is
-          deleted when the period ends.
+          deleted until you confirm it.
         </p>
         {error !== null && <ErrorNotice message={error} />}
         {retention !== null && (
@@ -109,6 +122,8 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
                     onHold={(reason) =>
                       change(() => api.setRetentionHold(workspaceId, item, { reason }, user))
                     }
+                    onPreview={() => preview(item)}
+                    onErase={() => change(() => api.eraseItem(workspaceId, item, user))}
                   />
                 ))}
               </ul>
@@ -129,12 +144,17 @@ function RetentionItem({
   item,
   busy,
   onHold,
+  onPreview,
+  onErase,
 }: {
   item: RetentionItemView;
   busy: boolean;
   onHold: (reason: string | null) => Promise<boolean>;
+  onPreview: () => Promise<ErasurePreviewView | null>;
+  onErase: () => Promise<boolean>;
 }) {
   const [reason, setReason] = useState<string | null>(null);
+  const [erasing, setErasing] = useState<ErasurePreviewView | null>(null);
   const day = new Date(item.since).toLocaleDateString(undefined, { dateStyle: 'medium' });
 
   const submit = async (event: FormEvent) => {
@@ -160,14 +180,39 @@ function RetentionItem({
             Release hold
           </Button>
         ) : (
-          reason === null && (
-            <Button onClick={() => setReason('')} aria-label={`Put ${item.title} on hold`}>
-              Put on hold
-            </Button>
+          reason === null &&
+          erasing === null && (
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={() => setReason('')} aria-label={`Put ${item.title} on hold`}>
+                Put on hold
+              </Button>
+              <Button
+                disabled={busy}
+                onClick={() => void onPreview().then(setErasing)}
+                aria-label={`Delete ${item.title}`}
+              >
+                Delete…
+              </Button>
+            </div>
           )
         )}
       </div>
       {item.holdReason !== null && <p className="break-words">On hold: {item.holdReason}</p>}
+      {erasing !== null && (
+        <div role="group" aria-label={`Confirm deleting ${item.title}`} className="space-y-2">
+          <p>{whatGoes(item, erasing)}</p>
+          <p>
+            This cannot be undone. The audit history keeps who did what and when, without what it
+            said. Copies already downloaded, and backups, are not changed.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="danger" disabled={busy} onClick={() => void onErase()}>
+              Delete for good
+            </Button>
+            <Button onClick={() => setErasing(null)}>Cancel</Button>
+          </div>
+        </div>
+      )}
       {item.holdReason === null && reason !== null && (
         <form onSubmit={(event) => void submit(event)} className="flex flex-wrap items-end gap-2">
           <label className="w-full space-y-1 sm:w-auto sm:flex-1">
@@ -187,4 +232,36 @@ function RetentionItem({
       )}
     </li>
   );
+}
+
+const KINDS: readonly (readonly [string, string, string])[] = [
+  ['SessionParticipant', 'participant', 'participants'],
+  ['Evidence', 'piece of evidence', 'pieces of evidence'],
+  ['EvidenceAttachment', 'recording or upload', 'recordings and uploads'],
+  ['Transcript', 'transcript', 'transcripts'],
+  ['Decision', 'decision', 'decisions'],
+  ['Commitment', 'commitment', 'commitments'],
+  ['ActionItem', 'action', 'actions'],
+  ['Report', 'report', 'reports'],
+  ['Resource', 'resource', 'resources'],
+  ['KnowledgeAssertion', 'piece of knowledge', 'pieces of knowledge'],
+];
+
+function whatGoes(item: RetentionItemView, { erased, keptKnowledge }: ErasurePreviewView): string {
+  if (item.type === 'record') return 'This deletes the record.';
+  const parts = KINDS.flatMap(([kind, one, many]) => {
+    const count = erased[kind] ?? 0;
+    return count === 0 ? [] : [`${count} ${count === 1 ? one : many}`];
+  });
+  const list = new Intl.ListFormat('en', { type: 'conjunction' }).format(parts);
+  return [
+    parts.length === 0
+      ? 'This deletes the session and everything in it.'
+      : `This deletes the session and everything in it: ${list}.`,
+    keptKnowledge > 0
+      ? 'Knowledge that other sessions also support is kept, without this session as a source.'
+      : '',
+  ]
+    .join(' ')
+    .trim();
 }

@@ -195,6 +195,14 @@ export interface RetentionItemView {
   holdReason: string | null;
 }
 
+/** What erasing an item takes with it, before anyone confirms. */
+export interface ErasurePreviewView {
+  /** How many of each kind, by the name of the kind. */
+  erased: Record<string, number>;
+  /** Knowledge also drawn from other sessions, which stays without this source. */
+  keptKnowledge: number;
+}
+
 export interface RetentionView {
   /** `null` where nobody has set a period, and so nothing is due. */
   months: number | null;

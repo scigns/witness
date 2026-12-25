@@ -194,7 +194,10 @@ export class ExportsService {
           const original = event.metadata as Record<string, string>;
           const metadata = mentions(original, withheldIds) ? {} : visibleDetail(event);
           const { shown, known } = exportedActor(event.actor, name, type);
-          const redacted = !known || Object.keys(metadata).length !== Object.keys(original).length;
+          const redacted =
+            !known ||
+            event.detailErasedAt !== null ||
+            Object.keys(metadata).length !== Object.keys(original).length;
           found.push({
             ...(redacted ? {} : { id: event.id }),
             subjectType: event.subjectType,

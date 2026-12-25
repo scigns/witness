@@ -31,7 +31,7 @@ describe('retention control', () => {
     render(<RetentionControl workspaceId="w" user={user} />);
 
     const input = await screen.findByLabelText('Months to keep');
-    expect(screen.getByText(/Nothing is\s+deleted when the period ends/u)).toBeTruthy();
+    expect(screen.getByText(/Nothing is\s+deleted until you confirm it/u)).toBeTruthy();
     expect(screen.getByText('No period is set.')).toBeTruthy();
     fireEvent.change(input, { target: { value: '24' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -69,5 +69,28 @@ describe('retention control', () => {
     fireEvent.change(await screen.findByLabelText('Months to keep'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect((await screen.findByRole('alert')).textContent).toContain('Nothing was changed');
+  });
+
+  it('says what will go, and deletes only once that is confirmed', async () => {
+    const session = { ...item, type: 'co_design_session' as const };
+    vi.spyOn(api, 'getRetention').mockResolvedValue({ ...due, items: [session] });
+    vi.spyOn(api, 'previewErasure').mockResolvedValue({
+      erased: { Evidence: 2, Report: 1 },
+      keptKnowledge: 1,
+    });
+    const erase = vi.spyOn(api, 'eraseItem').mockResolvedValue({ ...due, items: [] });
+    render(<RetentionControl workspaceId="w" user={user} />);
+
+    const start = async () =>
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete Old minutes' }));
+    await start();
+    await screen.findByText(/2 pieces of evidence and 1 report\. Knowledge that other sessions/u);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(erase).not.toHaveBeenCalled();
+
+    await start();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete for good' }));
+    await screen.findByText('Nothing is past the period.');
+    expect(erase).toHaveBeenCalledWith('w', session, user);
   });
 });

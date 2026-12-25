@@ -281,10 +281,20 @@ into a scratch database quarterly.
 ## Retention
 
 An administrator sets how many months a program keeps closed sessions and records, on its Manage
-page. What is older is listed there. **Nothing is deleted when the period ends.** An administrator
-can put an item on hold, with a reason, for example while it is under appeal. A program with no
-period lists nothing, so set one that meets your statutory obligations. Backups are not covered by
-the period.
+page. What is older is listed there. Nothing is deleted when the period ends: an administrator deletes
+each item, or puts it on hold with a reason, for example while it is under appeal. A program with no
+period lists nothing, so set one that meets your statutory obligations.
+
+Deleting a session cannot be undone. It removes everything in it, its files, and knowledge drawn only
+from it. The graph follows when its worker next runs, and shows the old knowledge until then. Who did
+what and when stays in the audit history, without what it said. These are not reached:
+
+- **Backups.** A backup made earlier still holds the item, and restoring it brings the item back. After
+  a restore, find what had been deleted since in the later audit history (`co_design_session.erased`,
+  `record.erased`) and delete it again. Witness does not do this for you.
+- Copies people have already downloaded.
+- The titles of uploads that someone had removed from the session earlier, in the audit history.
+- What people wrote elsewhere in their own words, even if it repeats something from the session.
 
 ## Data portability (tenant export)
 

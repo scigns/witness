@@ -76,3 +76,22 @@ export function releaseRetentionHold(type: RetainedType, actor: Actor): PendingA
   if (!isHuman(actor)) throw new HumanConfirmationRequired(actor.kind);
   return { action: `${type}.retention_hold_released`, actor, metadata: {} };
 }
+
+/**
+ * What is left of an erased item: that it existed, which program it was in,
+ * how much went with it, and who confirmed it. Never what it said.
+ */
+export function eraseRetainedItem(
+  type: RetainedType,
+  workspaceId: string,
+  erased: Readonly<Record<string, number>>,
+  actor: Actor,
+): PendingAuditEvent {
+  if (!isHuman(actor)) throw new HumanConfirmationRequired(actor.kind);
+  const counts = Object.entries(erased).map(([kind, count]) => [kind, String(count)]);
+  return {
+    action: `${type}.erased`,
+    actor,
+    metadata: { ...Object.fromEntries(counts), workspaceId },
+  };
+}

@@ -19,6 +19,7 @@ import type {
   CreateFileResourceMetadata,
   CreateLinkResourceRequest,
   ReorderAgendaItemRequest,
+  ErasurePreviewView,
   ResourceView,
   RetentionItemView,
   RetentionView,
@@ -605,6 +606,29 @@ export const api = {
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/retention/${item.type}/${encodeURIComponent(item.id)}/hold`,
       user,
       { method: 'PUT', body: JSON.stringify(body) },
+    ),
+
+  /** What deleting an item takes with it. Refused if it may not be deleted. */
+  previewErasure: (
+    workspaceId: string,
+    item: Pick<RetentionItemView, 'type' | 'id'>,
+    user: ActingUser,
+  ): Promise<ErasurePreviewView> =>
+    request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/retention/${item.type}/${encodeURIComponent(item.id)}/erasure`,
+      user,
+    ),
+
+  /** Cannot be undone. */
+  eraseItem: (
+    workspaceId: string,
+    item: Pick<RetentionItemView, 'type' | 'id'>,
+    user: ActingUser,
+  ): Promise<RetentionView> =>
+    request(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/retention/${item.type}/${encodeURIComponent(item.id)}/erasure`,
+      user,
+      { method: 'POST' },
     ),
 
   /** An administrator's copy of an organisation and its workspaces, as a ZIP archive. */

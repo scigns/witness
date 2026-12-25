@@ -115,6 +115,7 @@ import { InstitutionalExportService } from './exports/institutional-export.servi
 import { PersonalExportService } from './personal-workspaces/personal-export.service.js';
 import { PersonalWorkspacesService } from './personal-workspaces/personal-workspaces.service.js';
 import { RetentionController } from './retention/retention.controller.js';
+import { ErasureService } from './retention/erasure.service.js';
 import { RetentionService } from './retention/retention.service.js';
 import { WorkspaceProfilesController } from './workspace-profiles/workspace-profiles.controller.js';
 import { WorkspaceProfilesService } from './workspace-profiles/workspace-profiles.service.js';
@@ -239,6 +240,7 @@ import { MailerService } from './infrastructure/mailer.js';
     WorkspaceMembershipsService,
     WorkspaceProfilesService,
     RetentionService,
+    ErasureService,
     PersonalWorkspacesService,
     ExportsService,
     InstitutionalExportService,
