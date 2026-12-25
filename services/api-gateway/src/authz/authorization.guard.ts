@@ -54,17 +54,24 @@ function isLoopback(address: string | undefined): boolean {
 /**
  * Which organisation or workspace does this request concern? Route params
  * win when present (reading/acting on an existing organisation or
- * workspace); otherwise a workspace-creation body carries the parent
+ * workspace). A route naming both is about the workspace, and the
+ * organisation is a claim about it to be checked, not a wider scope to
+ * decide in. Otherwise a workspace-creation body carries the parent
  * `organisationId` that the new workspace will belong to. Anything else
  * (record:*, user:*, role:read, organisation:create) has no scope to
  * resolve and falls through to the global tier set.
  */
 function resolveScope(request: RequestWithPrincipal): ResourceScope {
-  if (typeof request.params['organisationId'] === 'string') {
-    return { type: 'organisation', organisationId: request.params['organisationId'] };
+  const { organisationId, workspaceId } = request.params;
+  if (typeof workspaceId === 'string') {
+    return {
+      type: 'workspace',
+      workspaceId,
+      ...(typeof organisationId === 'string' ? { withinOrganisationId: organisationId } : {}),
+    };
   }
-  if (typeof request.params['workspaceId'] === 'string') {
-    return { type: 'workspace', workspaceId: request.params['workspaceId'] };
+  if (typeof organisationId === 'string') {
+    return { type: 'organisation', organisationId };
   }
   const bodyOrganisationId = request.body?.['organisationId'];
   if (typeof bodyOrganisationId === 'string') {

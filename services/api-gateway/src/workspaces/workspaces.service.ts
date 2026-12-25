@@ -16,6 +16,7 @@ import {
   createWorkspace,
   isInGoodStanding,
   isMembershipUsable,
+  isWorkspaceAccessRestricted,
   reopenWorkspace,
   toActorId,
   toAuditEventId,
@@ -45,7 +46,7 @@ export class WorkspacesService {
    * direct workspace membership, or a *role* in the workspace's parent
    * organisation backed by a membership in good standing (exactly the cascade
    * `RoleResolutionService.tiersForWorkspace` applies). Suspended, revoked and
-   * expired memberships reach nothing, and organisation membership with no
+   * expired memberships reach nothing, even through an organisation role, and organisation membership with no
    * role grants nothing (ADR-0028), so neither may surface a workspace's name
    * or description here. The unverified `X-Witness-Dev-User` path is
    * untouched — see `OrganisationsService.list` for why.
@@ -60,7 +61,10 @@ export class WorkspacesService {
           : {
               OR: [
                 { id: { in: reach.workspaceIds } },
-                { organisationId: { in: reach.organisationIds } },
+                {
+                  organisationId: { in: reach.organisationIds },
+                  id: { notIn: reach.restrictedWorkspaceIds },
+                },
               ],
             },
       orderBy: { createdAt: 'desc' },
@@ -71,9 +75,11 @@ export class WorkspacesService {
   }
 
   /** `null` means "unscoped — return everything" (the dev-header path). */
-  private async memberReach(
-    principal: Principal,
-  ): Promise<{ workspaceIds: string[]; organisationIds: string[] } | null> {
+  private async memberReach(principal: Principal): Promise<{
+    workspaceIds: string[];
+    restrictedWorkspaceIds: string[];
+    organisationIds: string[];
+  } | null> {
     if (!principal.subject.startsWith('user:')) return null;
 
     const userId = principal.subject.slice('user:'.length);
@@ -95,11 +101,16 @@ export class WorkspacesService {
     const now = new Date();
     const organisationsWithRole = new Set(organisationRoles.map((r) => r.organisationId));
 
+    const direct = workspaceMemberships.map((m) => ({
+      workspaceId: m.workspaceId,
+      state: m.state as MembershipState,
+      expiresAt: m.expiresAt,
+    }));
+
     return {
-      workspaceIds: workspaceMemberships
-        .filter((m) =>
-          isMembershipUsable({ state: m.state as MembershipState, expiresAt: m.expiresAt }, now),
-        )
+      workspaceIds: direct.filter((m) => isMembershipUsable(m, now)).map((m) => m.workspaceId),
+      restrictedWorkspaceIds: direct
+        .filter((m) => isWorkspaceAccessRestricted(m, now))
         .map((m) => m.workspaceId),
       organisationIds: organisationMemberships
         .filter(

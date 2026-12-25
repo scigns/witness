@@ -20,6 +20,7 @@ import {
   assertAccountAccessible,
   isInGoodStanding,
   isMembershipUsable,
+  isWorkspaceAccessRestricted,
   linkIdentity,
   normaliseEmail,
   recordSignIn,
@@ -477,6 +478,17 @@ export class AuthenticationService {
         accessExpiresAt: m.expiresAt?.toISOString() ?? null,
       }));
     const explicitWorkspaceIds = new Set(explicitWorkspaces.map((w) => w.id));
+    // Must not reappear below through an organisation role (ADR-0035).
+    const restrictedWorkspaceIds = new Set(
+      workspaceMemberships
+        .filter((m) =>
+          isWorkspaceAccessRestricted(
+            { state: m.state as MembershipState, expiresAt: m.expiresAt },
+            now,
+          ),
+        )
+        .map((m) => m.workspace.id),
+    );
 
     // Every organisation this user holds a role in AND is a member of in
     // good standing. Without this, a user whose only foothold is an
@@ -499,7 +511,7 @@ export class AuthenticationService {
           });
 
     const cascadedWorkspaces = cascadedWorkspaceRows
-      .filter((w) => !explicitWorkspaceIds.has(w.id))
+      .filter((w) => !explicitWorkspaceIds.has(w.id) && !restrictedWorkspaceIds.has(w.id))
       .map((w) => ({
         id: w.id,
         name: w.name,

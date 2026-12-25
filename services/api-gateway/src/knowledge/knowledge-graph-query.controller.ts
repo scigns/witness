@@ -66,18 +66,24 @@ export class KnowledgeGraphQueryController {
   @Requires('knowledge_provenance:inspect')
   async provenanceForNode(
     @Param('organisationId') organisationId: string,
+    @Param('workspaceId') workspaceId: string,
     @Param('entityId') entityId: string,
   ): Promise<{ provenance: readonly ProvenanceRecord[] }> {
-    return { provenance: await this.graph.provenanceForNode(organisationId, entityId) };
+    return {
+      provenance: await this.graph.provenanceForNode(organisationId, workspaceId, entityId),
+    };
   }
 
   @Get('relationships/:relationshipId/provenance')
   @Requires('knowledge_provenance:inspect')
   async provenanceForEdge(
     @Param('organisationId') organisationId: string,
+    @Param('workspaceId') workspaceId: string,
     @Param('relationshipId') relationshipId: string,
   ): Promise<{ provenance: readonly ProvenanceRecord[] }> {
-    return { provenance: await this.graph.provenanceForEdge(organisationId, relationshipId) };
+    return {
+      provenance: await this.graph.provenanceForEdge(organisationId, workspaceId, relationshipId),
+    };
   }
 
   @Get('search')

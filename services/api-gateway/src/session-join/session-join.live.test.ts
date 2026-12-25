@@ -389,6 +389,37 @@ describe.skipIf(prisma === null)(
       expect(participant.linkedUserId).toBe(guestUserId);
     });
 
+    it.each([
+      ['suspended', { state: 'suspended' }],
+      ['revoked', { state: 'revoked' }],
+      ['expired', { state: 'active', expiresAt: new Date(Date.now() - 1_000) }],
+    ])(
+      'THREAT: a member whose access is %s cannot return as a verified guest or an invitee',
+      async (_name, membership) => {
+        const userId = await createUser(`ended-${randomUUID()}@join-org.example`);
+        await db.workspaceMembership.create({
+          data: { id: randomUUID(), workspaceId, userId, ...membership },
+        });
+        const { token: bearer } = await new SessionService(db).issue(userId, 60);
+
+        for (const governanceMode of ['verified_guest', 'invited_only'] as const) {
+          const created = await svc.create(
+            workspaceId,
+            await createOpenSession(),
+            { governanceMode, expiresInMinutes: 60 },
+            FACILITATOR,
+          );
+          await expect(
+            svc.join(
+              created.token,
+              { clientRequestId: randomUUID() },
+              fakeHttpRequest({ bearer }) as never,
+            ),
+          ).rejects.toMatchObject({ response: { error: { code: 'WORKSPACE_ACCESS_ENDED' } } });
+        }
+      },
+    );
+
     it('THREAT: invited_only mode refuses a signed-in account with no active workspace membership', async () => {
       const sessionId = await createOpenSession();
       const created = await svc.create(

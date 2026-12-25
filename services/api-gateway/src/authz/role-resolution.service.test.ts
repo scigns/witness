@@ -346,3 +346,51 @@ describe('RoleResolutionService — time-limited workspace membership', () => {
     expect(await service.globalGrantTiers(USER_1)).toEqual([]);
   });
 });
+
+describe('RoleResolutionService — a direct restriction overrides an inherited role (ADR-0035)', () => {
+  const scope = { type: 'workspace' as const, workspaceId: WORKSPACE_1 };
+  const PAST = new Date(Date.now() - 1);
+  const withDirect = (workspaceMemberships: { state: string; expiresAt?: Date }[]) =>
+    new RoleResolutionService(
+      fakePrisma({
+        roleAssignments: [
+          { role: 'admin', organisationId: ORG_1, workspaceId: null },
+          { role: 'reviewer', organisationId: null, workspaceId: WORKSPACE_1 },
+        ],
+        organisationMemberships: [{ organisationId: ORG_1, state: 'active' }],
+        workspaceMemberships: workspaceMemberships.map((m) => ({ workspaceId: WORKSPACE_1, ...m })),
+      }),
+    );
+
+  it.each([
+    ['suspended', { state: 'suspended' }],
+    ['revoked', { state: 'revoked' }],
+    ['expired', { state: 'active', expiresAt: PAST }],
+  ])('ATTACK — %s closes the workspace even to an organisation administrator', async (_n, m) => {
+    expect(await withDirect([m]).scopedGrantTiers(USER_1, scope)).toEqual([]);
+  });
+
+  it('leaves the organisation scope itself untouched', async () => {
+    const service = withDirect([{ state: 'revoked' }]);
+    expect(
+      await service.scopedGrantTiers(USER_1, { type: 'organisation', organisationId: ORG_1 }),
+    ).toEqual(['admin']);
+  });
+
+  it('no direct membership is not a restriction, and a usable one combines both roles', async () => {
+    expect(await withDirect([]).scopedGrantTiers(USER_1, scope)).toEqual(['admin']);
+    expect(
+      (await withDirect([{ state: 'active' }]).scopedGrantTiers(USER_1, scope)).sort(),
+    ).toEqual(['admin', 'reviewer']);
+  });
+
+  it('ATTACK — a workspace named beside an organisation it does not belong to grants nothing', async () => {
+    const service = withDirect([]);
+    expect(
+      await service.scopedGrantTiers(USER_1, { ...scope, withinOrganisationId: ORG_2 }),
+    ).toEqual([]);
+    expect(
+      await service.scopedGrantTiers(USER_1, { ...scope, withinOrganisationId: ORG_1 }),
+    ).toEqual(['admin']);
+  });
+});

@@ -70,3 +70,25 @@ export function isMembershipUsable(
   const expiresAt = membership.expiresAt ?? null;
   return expiresAt === null || expiresAt.getTime() > now.getTime();
 }
+
+/**
+ * Whether a direct workspace membership *closes* the workspace to its holder.
+ *
+ * The one rule for combining direct and inherited authority (ADR-0035): a
+ * workspace membership that is suspended, revoked or past its end date
+ * overrides every role inherited from the parent organisation. Having no
+ * direct membership (`null`) is not a restriction, which is how an
+ * organisation administrator reaches a workspace they were never added to.
+ *
+ * There is no override. Another administrator can reinstate a suspended or
+ * expired membership; `revoked` stays terminal.
+ */
+export function isWorkspaceAccessRestricted(
+  membership: {
+    readonly state: MembershipState;
+    readonly expiresAt?: Date | null | undefined;
+  } | null,
+  now: Date,
+): boolean {
+  return membership !== null && !isMembershipUsable(membership, now);
+}

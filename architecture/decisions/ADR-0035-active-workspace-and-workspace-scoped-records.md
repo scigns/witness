@@ -21,6 +21,12 @@ product had no notion of which one a person is working in. Two consequences foll
   otherwise.
 - Workspace and organisation lists ignored membership state, so a suspended or revoked member could
   still see names and descriptions.
+- Roles held in a workspace and roles inherited from its organisation were combined without a rule
+  for when they disagree. Revoking someone's workspace membership did nothing if they also held an
+  organisation role.
+- Knowledge routes name both an organisation and a workspace, but only the organisation was
+  authorised. Pairing your own organisation with another organisation's workspace reached its
+  knowledge.
 
 External collaborators also had no end date: access lasted until somebody remembered to revoke it.
 
@@ -34,12 +40,28 @@ External collaborators also had no end date: access lasted until somebody rememb
    route is removed, not deprecated, because keeping it would keep the leak.
 2. **Records that predate this decision keep `workspace_id = NULL` and are returned by no route.**
    Nothing stored says where they came from. They are not guessed at and not deleted; an operator
-   must assign each one.
+   must assign each one. `scripts/ops/preflight-workspace-scoping.sql` lists them.
 3. **A workspace membership may carry `expires_at`** (exclusive). It is evaluated on every read, so
    access ends on time without a scheduled job. Revocation stays terminal.
-4. **Clients may remember the last workspace as a convenience only.** With several workspaces and
+4. **A direct restriction overrides inherited authority.** If a person's own membership of a
+   workspace is suspended, revoked or expired, they have no role there, whatever role they hold in
+   the parent organisation. Having no direct membership is not a restriction, so organisation
+   administrators keep reaching workspaces they were never added to. The rule is one domain
+   function, `isWorkspaceAccessRestricted`, applied in role resolution (and so in every guarded
+   route), workspace lists, `/api/v1/me`, facilitator eligibility and signed-in session joining.
+5. **There is no institutional override.** Another administrator can lift a suspension or an end
+   date. Because the rule would otherwise let a workspace administrator shut the institution out,
+   only an organisation administrator may restrict another organisation administrator.
+6. **A route naming an organisation and a workspace is authorised for the workspace**, and denied if
+   the workspace is not in that organisation.
+7. **Membership changes are serialised.** The row is locked, read, decided and written in one
+   transaction, so nothing can write over a revocation.
+8. **Clients may remember the last workspace as a convenience only.** With several workspaces and
    none remembered, the person chooses. The browser and the mobile app read the same `/api/v1/me`
    contract.
+
+This amends ADR-0028 in one respect: role resolution now considers a restricting workspace
+membership before inherited roles. How memberships and roles come to exist is unchanged.
 
 ## Options considered
 
@@ -47,6 +69,10 @@ External collaborators also had no end date: access lasted until somebody rememb
   would silently change each other's context, and a capture could land in the wrong institution.
 - **Assign old records to the only or oldest workspace.** Rejected: it would fabricate provenance
   (P3) and could disclose one organisation's records to another.
+- **Combine direct and inherited roles regardless of restriction (the previous behaviour).**
+  Rejected: revoking access that remains usable is worse than not offering revocation.
+- **An audited override that lets an organisation administrator re-enter.** Deferred: a second
+  administrator already covers the need, and an override deserves its own approval.
 - **Expiry by scheduled job.** Rejected: access would outlive its end date whenever the job was late.
 
 ## Consequences
@@ -59,12 +85,16 @@ records is enforced by the server and covered by tests against PostgreSQL.
 ### Negative
 
 Clients of `/api/v1/records` must move to the scoped route. Operators with existing
-records must decide where each belongs before users see them again.
+records must decide where each belongs before users see them again. A revoked person cannot be
+re-admitted to the same workspace, because membership is unique per person and workspace.
 
 ### Not decided here
 
-Personal workspaces, per-workspace profiles, end dates on organisation
-memberships, and database row-level security.
+- Whether losing organisation membership should also end an internal member's direct workspace
+  access. Today it does not (ADR-0028), so both must be revoked.
+- Whether a revoked person can be re-admitted, and whether an institutional override is wanted.
+- Personal workspaces, per-workspace profiles, end dates on organisation
+  memberships, and database row-level security.
 
 ## Rollback
 

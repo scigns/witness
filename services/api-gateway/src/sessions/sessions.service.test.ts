@@ -30,7 +30,9 @@ const WORKSPACE_2 = '33333333-3333-4333-8333-333333333333';
 const USER_1 = '44444444-4444-4444-8444-444444444444';
 const USER_2 = '55555555-5555-4555-8555-555555555555';
 
-function fakePrisma() {
+function fakePrisma(
+  workspaceMemberships: { userId: string; state: string; expiresAt: Date | null }[] = [],
+) {
   const workspaces: Record<string, unknown>[] = [
     { id: WORKSPACE_1, organisationId: ORG_1 },
     { id: WORKSPACE_2, organisationId: ORG_1 },
@@ -63,6 +65,10 @@ function fakePrisma() {
         );
         return row === undefined ? null : { ...row };
       },
+    },
+    workspaceMembership: {
+      findUnique: async ({ where }: { where: { workspaceId_userId: { userId: string } } }) =>
+        workspaceMemberships.find((m) => m.userId === where.workspaceId_userId.userId) ?? null,
     },
     coDesignSession: {
       findUnique: async ({ where }: { where: { id: string } }) => {
@@ -184,6 +190,19 @@ describe('SessionsService.create', () => {
     await expect(service.create('ghost-workspace', createRequest(), FACILITATOR)).rejects.toThrow(
       NotFoundException,
     );
+  });
+
+  it.each([
+    ['suspended', { state: 'suspended', expiresAt: null }],
+    ['revoked', { state: 'revoked', expiresAt: null }],
+    ['expired', { state: 'active', expiresAt: new Date(Date.now() - 1) }],
+  ])('refuses a facilitator whose own workspace access is %s', async (_name, membership) => {
+    const { prisma } = fakePrisma([{ userId: USER_1, ...membership }]);
+    const service = new SessionsService(prisma);
+
+    await expect(
+      service.create(WORKSPACE_1, createRequest({ primaryFacilitatorId: USER_1 }), FACILITATOR),
+    ).rejects.toMatchObject({ response: { error: { code: 'FACILITATOR_NOT_ELIGIBLE' } } });
   });
 
   it('rejects creating a session with a facilitator that does not exist', async () => {
