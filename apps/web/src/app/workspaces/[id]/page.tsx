@@ -208,7 +208,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
         <div>
           <p className="text-sm text-[var(--color-ink-muted)]">
             {personal
-              ? 'Your personal workspace. Only you can open it.'
+              ? 'Your personal workspace. No other Witness account can open it, including your employer’s and platform administrators’.'
               : organisation === null
                 ? 'A co-design program'
                 : `Hosted by ${organisation.name}`}

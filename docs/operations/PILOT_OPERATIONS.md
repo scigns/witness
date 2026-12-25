@@ -280,6 +280,11 @@ into a scratch database quarterly.
 
 ## Data portability (tenant export)
 
+**Do not hand over a database backup as a tenant export once anyone in the deployment has a personal
+workspace.** The backup contains those workspaces too, and they belong to their owners, not to the
+institution ([ADR-0036](../../architecture/decisions/ADR-0036-personal-workspaces.md)). What follows
+was written and verified before personal workspaces existed, and holds only where there are none.
+
 Witness's tenancy model is one deployment per customer: `organisation:create`
 is a one-time bootstrap step (`services/api-gateway/prisma/bootstrap.ts`)
 that refuses to run against a database that already holds an organisation, so

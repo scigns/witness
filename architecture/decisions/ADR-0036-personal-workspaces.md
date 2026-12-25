@@ -47,8 +47,18 @@ membership cannot affect one.
 
 ### Negative
 
-Anything that enumerates organisations must leave personal ones out. Someone with direct database
-access can still read the content; this is access control, not encryption.
+Anything that enumerates organisations must leave personal ones out.
+
+### What the isolation covers
+
+- **Through Witness:** no other account can open a personal workspace. That includes an employer, a
+  former employer, another institution and a platform administrator. Tests cover this.
+- **Beneath Witness:** nothing here stops someone with access to the database, the file storage, the
+  server or a backup from reading the content. This is access control, not encryption, and Witness
+  does not record access of that kind. What limits it is how each deployment is run.
+
+A database backup holds every personal workspace in the deployment beside institutional content, so
+it must not be handed to an institution as its export.
 
 ### Not decided here
 
@@ -64,6 +74,15 @@ say nothing about them:
 - **Personal data export:** the owner taking out everything in the workspace in a usable form.
 - **Ownership continuity:** what happens to the workspace when its owner loses their sign-in, or
   their account is suspended or closed.
+
+These concern infrastructure access and are required before commercial release:
+
+- **Backup encryption:** Witness's backup scripts write unencrypted files. Encrypting them is left to
+  the operator today.
+- **Key management:** who holds the keys, kept apart from the backups, with tested rotation.
+- **Access auditing:** a record of who reaches the database, storage, server or backups directly.
+- **Backup retention:** how long a backup is kept, and how deleted content leaves it.
+- **Controlled restoration:** who may restore, with whose approval, where to, and a record of it.
 
 ## Rollback
 

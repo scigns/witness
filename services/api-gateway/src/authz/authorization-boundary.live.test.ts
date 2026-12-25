@@ -459,7 +459,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
 
     // Billing and storage limits are the platform's to run, and hold no content.
     const platformOnly = /^\/organisations\/[^/]+\/(?:invoices\/|storage-quota$)/u;
-    const everyoneElse = { employer: orgAdmin, stranger: outsider, platformAdmin };
+    const everyoneElse = { employer: orgAdmin, otherInstitution: outsider, platformAdmin };
 
     // The same private things, asked for through a workspace the caller runs.
     const borrowed: Record<string, string> = { sessionId, evidenceId, reportId, recordId };
