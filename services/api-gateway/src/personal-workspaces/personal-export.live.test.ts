@@ -9,7 +9,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 
 import type { Prisma } from '@prisma/client';
-import { canonicalise, type Actor, type AuditAction, type AuditSubjectType } from '@witness/domain';
+import {
+  canonicalise,
+  toActorId,
+  type Actor,
+  type AuditAction,
+  type AuditSubjectType,
+} from '@witness/domain';
 import { unzipSync } from 'fflate';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -69,6 +75,7 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
   const users = [owner, colleague];
   const containers: string[] = [];
   const participantSubjects: string[] = [];
+  const historicalActors: string[] = [];
 
   const personal = async (userId: string) => {
     const container = await db.organisation.findUniqueOrThrow({
@@ -418,7 +425,8 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
     const subject = {
       in: [...users.map((user) => `user:${user.id}`), ...participantSubjects],
     };
-    await db.auditEvent.deleteMany({ where: { actor: { subject } } });
+    const actors = { OR: [{ subject }, { id: { in: historicalActors } }] };
+    await db.auditEvent.deleteMany({ where: { actor: actors } });
     await db.record.deleteMany({ where: { sourceId } });
     await db.source.deleteMany({ where: { id: sourceId } });
     const inside = { where: { organisationId: organisations } };
@@ -442,7 +450,7 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
     await db.workspace.deleteMany({ where: { organisationId: organisations } });
     await db.organisation.deleteMany({ where: { id: organisations } });
     await db.user.deleteMany({ where: { id: userId } });
-    await db.actor.deleteMany({ where: { subject } });
+    await db.actor.deleteMany({ where: actors });
     await db.$disconnect();
   });
 
@@ -812,6 +820,35 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
       knowledge_graph_inclusion: ['recording', 'transcript', 'summary'],
       publication: ['recording', 'transcript', 'summary', 'byAi', 'byPerson'],
     });
+  });
+
+  it('neither names nor identifies an actor from before accounts were identified', async () => {
+    const sessionId = await session();
+    const from = await participant(sessionId, everyUse, { identityMode: 'pseudonymous' });
+    const evidenceId = await evidence(sessionId, from, { attributionMode: 'anonymous' });
+    // Perhaps the participant. Only its name says so, and nothing proves it.
+    const historical = await db.actor.create({
+      data: { id: randomUUID(), kind: 'human', displayName: withheld, subject: null },
+    });
+    historicalActors.push(historical.id);
+    const actor = { id: toActorId(historical.id), kind: 'human', displayName: withheld } as const;
+    await audit('session_participant', from, 'session_participant.added', actor);
+    await audit('evidence', evidenceId, 'evidence.captured', actor);
+
+    const { read, raw } = await download(owner);
+
+    expect(raw).not.toContain(withheld);
+    expect(raw).not.toContain(historical.id);
+    const events = read('workspace/history.json').filter((event) =>
+      [from, evidenceId].includes(event['subjectId'] as string),
+    );
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      expect(event).toMatchObject({
+        actor: { kind: 'human', displayName: 'Another person' },
+        redacted: true,
+      });
+    }
   });
 
   it.each(['community restriction', 'community tag', 'sensitivity'])(

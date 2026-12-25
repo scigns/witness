@@ -74,6 +74,9 @@ are neither needed for the copy nor implied by it, and the README says so.
 - Restricted knowledge is left out with everything that states it and the evidence it was drawn
   from, whoever exports it: entities with a community restriction, assertions tagged
   `community_restricted`, and either where its sensitivity is `restricted`.
+- **Known limitation:** evidence once attributed to a participant and later corrected to have none is
+  always left out, even if the first attribution was a mistake. Nothing recorded tells a mistake
+  from a lost link, so the export assumes the link was lost.
 - **Accepted limitation:** text a person wrote, such as a decision, is included as written, even if
   it repeats what a participant said. Witness does not record what such text drew on, so this is
   left to later governance and provenance work. The README says so.
