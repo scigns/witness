@@ -976,6 +976,26 @@ describe('Report exports', () => {
     expect(renderMarkdown(rendered)).toContain('Test Institution');
   });
 
+  it('an export says so when its approver is not a verified identity', async () => {
+    const fixture = services();
+    const report = await published(fixture);
+    const rendered = await fixture.reportsService.render(WORKSPACE, SESSION, report.id);
+    const approvedBy = (attribution: 'verified_account' | 'unverified_history') => ({
+      ...rendered,
+      report: {
+        ...rendered.report,
+        approvedBy: { id: report.id, kind: 'human' as const, displayName: 'Ana', attribution },
+      },
+    });
+
+    for (const render of [renderHtml, renderMarkdown]) {
+      expect(render(approvedBy('unverified_history'))).toContain(
+        'Approved by Ana (matched by name only, identity not verified)',
+      );
+      expect(render(approvedBy('verified_account'))).not.toContain('not verified');
+    }
+  });
+
   it('escapes HTML rather than emitting caller-supplied markup', async () => {
     const fixture = services();
     seedEvidence(fixture, { title: '<script>alert(1)</script>' });
