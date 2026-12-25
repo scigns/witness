@@ -40,6 +40,9 @@ import type {
 } from '@witness/contracts';
 
 import type { Principal } from '../authz/authorization.port.js';
+import type { Prisma } from '@prisma/client';
+
+import { hasLeft } from '../infrastructure/institutional-authority.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
@@ -56,7 +59,11 @@ export class AuthenticationDeniedError extends Error {
   constructor(
     message: string,
     public readonly reason:
-      'unknown_identity' | 'account_suspended' | 'account_deactivated' | 'invalid_callback',
+      | 'unknown_identity'
+      | 'account_suspended'
+      | 'account_deactivated'
+      | 'invalid_callback'
+      | 'invitation_paused',
   ) {
     super(message);
     this.name = 'AuthenticationDeniedError';
@@ -342,6 +349,7 @@ export class AuthenticationService {
     const activationOutcome = activateAccount(candidate, actor, now);
 
     await this.prisma.$transaction(async (tx) => {
+      await this.assertInvitationNotPaused(tx, candidateRow.id, candidateRow.email);
       await tx.identityLink.create({
         data: {
           id: linkOutcome.link.id,
@@ -362,6 +370,41 @@ export class AuthenticationService {
     });
 
     return { id: candidateRow.id, accountState: 'active' };
+  }
+
+  /**
+   * Signing in for the first time is how an organisation invitation is
+   * accepted, so it waits while whoever answers for that invitation is
+   * suspended. Someone also invited elsewhere is not kept from that place.
+   */
+  private async assertInvitationNotPaused(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    email: string,
+  ): Promise<void> {
+    const memberships = await tx.organisationMembership.findMany({
+      where: { userId, state: { in: ['invited', 'active'] } },
+      select: { organisationId: true },
+    });
+    const invitations = await tx.invitationNotification.findMany({
+      where: { userId, accountableUserId: { not: null } },
+      select: { organisationId: true, accountableUserId: true },
+    });
+    const paused = new Set<string>();
+    for (const { organisationId, accountableUserId } of invitations) {
+      if (await hasLeft(tx, organisationId, accountableUserId!)) paused.add(organisationId);
+    }
+    const waiting = memberships.filter(({ organisationId }) => paused.has(organisationId));
+    if (waiting.length === 0 || waiting.length < memberships.length) return;
+
+    const elsewhere = await tx.workspaceInvitation.count({
+      where: { invitedEmail: email, status: 'pending', expiresAt: { gt: new Date() } },
+    });
+    if (elsewhere > 0) return;
+    throw new AuthenticationDeniedError(
+      'The person responsible for this invitation cannot act for the organisation at present.',
+      'invitation_paused',
+    );
   }
 
   private async auditDenial(userId: string, accountState: string): Promise<void> {

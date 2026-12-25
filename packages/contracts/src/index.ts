@@ -1907,7 +1907,8 @@ export interface OrganisationMembershipView {
 }
 
 /**
- * What one member answers for on the organisation's behalf. Shown before
+ * What one member answers for on the organisation's behalf, as it is now.
+ * Advisory: everything is judged again when the membership is ended. Shown before
  * ending their membership, which cancels the invitations, stops the links that
  * do not keep working, and leaves the sessions for someone else to be given.
  */
@@ -1929,8 +1930,11 @@ export interface OffboardingReview {
     sessionTitle: string;
     workspaceId: string;
     workspaceName: string;
-    /** Someone else at the organisation answers for it, so it stays usable. */
-    keepsWorking: boolean;
+    /**
+     * `usable`: someone else answers for it. `paused`: refused until a
+     * suspension is lifted. `withdrawn`: revoked when the membership ends.
+     */
+    outcome: 'usable' | 'paused' | 'withdrawn';
   }[];
   sessionsNeedingFacilitator: {
     id: string;

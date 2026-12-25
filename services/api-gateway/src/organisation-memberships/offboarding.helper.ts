@@ -16,12 +16,12 @@ import {
   type Actor,
   type MembershipState,
   type WitnessRole,
-  type WithdrawalReason,
+  type JoinLinkStanding,
 } from '@witness/domain';
 
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import {
-  joinLinkReason,
+  currentJoinLinkStanding,
   withdrawJoinLinks,
 } from '../infrastructure/institutional-authority.helper.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
@@ -76,8 +76,9 @@ async function findIssuedAuthority(tx: PrismaTransaction, { organisationId, user
     },
     orderBy: { id: 'asc' },
   });
-  const joinLinks: { row: (typeof links)[number]; reason: WithdrawalReason | null }[] = [];
-  for (const row of links) joinLinks.push({ row, reason: await joinLinkReason(tx, row, userId) });
+  const joinLinks: { row: (typeof links)[number]; standing: JoinLinkStanding }[] = [];
+  for (const row of links)
+    joinLinks.push({ row, standing: await currentJoinLinkStanding(tx, row, userId) });
 
   // A place in a workspace held on an invitation of its own is not derived
   // from this organisation, and keeps its capture links.
@@ -134,6 +135,14 @@ export async function withdrawDerivedAuthority(
       WHERE n."organisation_id" = ${organisationId}::uuid
         AND n."accountable_user_id" = ${userId}::uuid AND u."account_state" = 'invited'
       ORDER BY n."id" FOR UPDATE`;
+    // Sessions before links, the order closing one takes them in: a handover
+    // or closure under way is finished, and seen, before links are judged.
+    await tx.$executeRaw`SELECT 1 FROM "co_design_session" s
+      WHERE s."organisation_id" = ${organisationId}::uuid
+        AND (s."primary_facilitator_id" = ${userId}::uuid OR EXISTS (
+          SELECT 1 FROM "session_join_link" l WHERE l."session_id" = s."id"
+            AND l."status" = 'active' AND l."created_by_user_id" = ${userId}::uuid))
+      ORDER BY s."id" FOR SHARE`;
     await tx.$executeRaw`SELECT 1 FROM "session_join_link" l
       JOIN "co_design_session" s ON s."id" = l."session_id"
       WHERE l."organisation_id" = ${organisationId}::uuid AND l."status" = 'active'
@@ -181,8 +190,10 @@ export async function withdrawDerivedAuthority(
 
   await withdrawJoinLinks(
     tx,
-    issued.joinLinks.flatMap(({ row, reason: why }) =>
-      why === null ? [] : [{ link: toDomainLink(row), reason: why }],
+    issued.joinLinks.flatMap(({ row, standing }) =>
+      standing === 'usable' || standing === 'paused'
+        ? []
+        : [{ link: toDomainLink(row), reason: standing }],
     ),
     actor,
     at,
@@ -264,13 +275,13 @@ export async function reviewOffboarding(
         workspaceName: null,
       })),
     ],
-    joinLinks: issued.joinLinks.map(({ row, reason }) => ({
+    joinLinks: issued.joinLinks.map(({ row, standing }) => ({
       id: row.id,
       sessionId: row.sessionId,
       sessionTitle: row.session.title,
       workspaceId: row.workspaceId,
       workspaceName: row.workspace.name,
-      keepsWorking: reason === null,
+      outcome: standing === 'usable' || standing === 'paused' ? standing : ('withdrawn' as const),
     })),
     sessionsNeedingFacilitator: sessions.map((session) => ({
       id: session.id,

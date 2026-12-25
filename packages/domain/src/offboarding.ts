@@ -24,8 +24,10 @@ export interface InstitutionalStanding {
   readonly organisationState: MembershipState | null;
   /** The person has signed in, and the account is not suspended or closed. */
   readonly accountActive: boolean;
-  /** Their own access to the workspace concerned was ended (ADR-0035). */
-  readonly workspaceAccessEnded: boolean;
+  /** Suspended from the organisation or the workspace concerned, which can be undone. */
+  readonly suspended: boolean;
+  /** Holds, right now, a role in the workspace concerned that may run its sessions. */
+  readonly canRunSessions: boolean;
 }
 
 /**
@@ -37,13 +39,17 @@ export function hasLeftOrganisation(state: MembershipState | null): boolean {
   return state !== null && !isInGoodStanding(state);
 }
 
-/** Whether this person can answer for a session on the institution's behalf. */
+/**
+ * Whether this person can answer for a session on the institution's behalf.
+ * Belonging is not enough: they need authority in the session's workspace.
+ */
 export function isAccountableInstitutionalOwner(person: InstitutionalStanding): boolean {
   return (
     person.organisationState !== null &&
     isInGoodStanding(person.organisationState) &&
     person.accountActive &&
-    !person.workspaceAccessEnded
+    !person.suspended &&
+    person.canRunSessions
   );
 }
 
@@ -53,18 +59,34 @@ export function isSessionOver(status: SessionStatus): boolean {
 }
 
 /**
- * Whether a join link keeps working, and if not, why.
- *
- * The person who issued it still belonging is enough. If they have left, the
- * session's primary facilitator must be accountable for it instead: "somebody
- * at the organisation" is not a person who can be asked.
+ * - `usable` - somebody answers for the link.
+ * - `paused` - nobody does at present, but a suspension may be lifted. Refused, not revoked.
+ * - a withdrawal reason - it is over, and is revoked for good.
  */
-export function joinLinkWithdrawalReason(link: {
+export type JoinLinkStanding = 'usable' | 'paused' | WithdrawalReason;
+
+/**
+ * Whether a join link keeps working. An issuer who still acts for the
+ * organisation is enough. Otherwise the session's primary facilitator must be
+ * accountable for it: "somebody at the organisation" is not a person who can
+ * be asked.
+ */
+export function joinLinkStanding(link: {
   readonly sessionStatus: SessionStatus;
-  readonly issuerOrganisationState: MembershipState | null;
+  readonly issuer: {
+    readonly organisationState: MembershipState | null;
+    /** Their own access to the workspace is suspended or ended (ADR-0035). */
+    readonly workspaceAccessEnded: boolean;
+  };
   readonly facilitator: InstitutionalStanding;
-}): WithdrawalReason | null {
+}): JoinLinkStanding {
   if (isSessionOver(link.sessionStatus)) return 'session_ended';
-  if (!hasLeftOrganisation(link.issuerOrganisationState)) return null;
-  return isAccountableInstitutionalOwner(link.facilitator) ? null : 'issuer_left_organisation';
+  const { issuer, facilitator } = link;
+  if (!hasLeftOrganisation(issuer.organisationState) && !issuer.workspaceAccessEnded) {
+    return 'usable';
+  }
+  if (isAccountableInstitutionalOwner(facilitator)) return 'usable';
+  return issuer.organisationState === 'revoked' && !facilitator.suspended
+    ? 'issuer_left_organisation'
+    : 'paused';
 }

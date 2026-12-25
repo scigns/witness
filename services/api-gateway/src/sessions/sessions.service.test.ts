@@ -49,7 +49,9 @@ function fakePrisma(
     workspace: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = workspaces.find((w) => w['id'] === where.id);
-        return row === undefined ? null : { ...row };
+        return row === undefined
+          ? null
+          : { ...row, organisation: { memberships: [{ state: 'active' }] } };
       },
     },
     organisationMembership: {
@@ -71,6 +73,9 @@ function fakePrisma(
         workspaceMemberships.find((m) => m.userId === where.workspaceId_userId.userId) ?? null,
     },
     sessionJoinLink: { findMany: async () => [] },
+    // Everyone here may run sessions; who may not is covered against PostgreSQL.
+    roleAssignment: { findMany: async () => [{ role: 'facilitator' }] },
+    user: { findUnique: async () => ({ accountState: 'active' }) },
     coDesignSession: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = sessions.find((s) => s['id'] === where.id);

@@ -27,6 +27,8 @@ import {
   canCaptureEvidence,
   changeSessionFacilitator,
   closeSession,
+  hasLeftOrganisation,
+  isAccountableInstitutionalOwner,
   isInGoodStanding,
   isSessionOver,
   isWorkspaceAccessRestricted,
@@ -62,7 +64,12 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
-import { withdrawJoinLinks } from '../infrastructure/institutional-authority.helper.js';
+import {
+  institutionalStanding,
+  lockedOrganisationState,
+  requireInstitutionalAdministrator,
+  withdrawJoinLinks,
+} from '../infrastructure/institutional-authority.helper.js';
 import { toDomainLink } from '../session-join/session-join.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 
@@ -207,14 +214,6 @@ export class SessionsService {
       });
     }
 
-    if (hasFacilitatorChange) {
-      await this.requireFacilitator(
-        session.organisationId,
-        workspaceId,
-        request.primaryFacilitatorId!,
-      );
-    }
-
     const outcomes: CoDesignSessionOutcome[] = [];
 
     if (hasDetailChanges) {
@@ -233,7 +232,12 @@ export class SessionsService {
       outcomes.push(outcome);
     }
 
-    await this.applyOutcomes(sessionId, request.expectedVersion, outcomes, now);
+    await this.applyOutcomes(sessionId, request.expectedVersion, outcomes, now, {
+      before: async (tx) => {
+        if (!hasFacilitatorChange) return;
+        await this.authoriseHandover(tx, row, request.primaryFacilitatorId!, principal);
+      },
+    });
 
     return this.get(workspaceId, sessionId);
   }
@@ -255,18 +259,20 @@ export class SessionsService {
     // issued before that was so: whoever reopens it shares a new one.
     const endsJoinLinks = isSessionOver(outcome.session.status) || isSessionOver(current.status);
 
-    await this.applyOutcomes(sessionId, action.expectedVersion, [outcome], now, async (tx) => {
-      if (!endsJoinLinks) return;
-      const links = await tx.sessionJoinLink.findMany({
-        where: { sessionId, status: 'active' },
-        orderBy: { id: 'asc' },
-      });
-      await withdrawJoinLinks(
-        tx,
-        links.map((row) => ({ link: toDomainLink(row), reason: 'session_ended' as const })),
-        actor,
-        now,
-      );
+    await this.applyOutcomes(sessionId, action.expectedVersion, [outcome], now, {
+      after: async (tx) => {
+        if (!endsJoinLinks) return;
+        const links = await tx.sessionJoinLink.findMany({
+          where: { sessionId, status: 'active' },
+          orderBy: { id: 'asc' },
+        });
+        await withdrawJoinLinks(
+          tx,
+          links.map((row) => ({ link: toDomainLink(row), reason: 'session_ended' as const })),
+          actor,
+          now,
+        );
+      },
     });
 
     return this.get(workspaceId, sessionId);
@@ -331,9 +337,13 @@ export class SessionsService {
     firstExpectedVersion: number,
     outcomes: readonly CoDesignSessionOutcome[],
     at: Date,
-    afterwards?: (tx: Prisma.TransactionClient) => Promise<void>,
+    within: {
+      readonly before?: (tx: Prisma.TransactionClient) => Promise<void>;
+      readonly after?: (tx: Prisma.TransactionClient) => Promise<void>;
+    } = {},
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      await within.before?.(tx);
       let expectedVersion = firstExpectedVersion;
 
       for (const outcome of outcomes) {
@@ -357,7 +367,7 @@ export class SessionsService {
         expectedVersion = outcome.session.version;
       }
 
-      await afterwards?.(tx);
+      await within.after?.(tx);
     });
   }
 
@@ -392,13 +402,14 @@ export class SessionsService {
     organisationId: string,
     workspaceId: string,
     userId: string,
+    prisma: Prisma.TransactionClient = this.prisma,
   ): Promise<void> {
     const [membership, workspaceMembership] = await Promise.all([
-      this.prisma.organisationMembership.findUnique({
+      prisma.organisationMembership.findUnique({
         where: { organisationId_userId: { organisationId, userId } },
         select: { state: true },
       }),
-      this.prisma.workspaceMembership.findUnique({
+      prisma.workspaceMembership.findUnique({
         where: { workspaceId_userId: { workspaceId, userId } },
         select: { state: true, expiresAt: true, affiliationType: true },
       }),
@@ -431,6 +442,44 @@ export class SessionsService {
           message:
             `User '${userId}' is not a member in good standing of organisation ` +
             `'${organisationId}', and cannot be the primary facilitator of a session there.`,
+        },
+      });
+    }
+  }
+
+  /**
+   * Taking a session over makes someone accountable for it, so they must be
+   * able to run it in this workspace, not only belong to the organisation. A
+   * session left by a departed or suspended member is the institution's to
+   * reassign, so only its administrator may. Judged inside the transaction
+   * that writes, with the new facilitator's membership held still. The audit
+   * event of the change names both facilitators, who decided, and when.
+   */
+  private async authoriseHandover(
+    tx: Prisma.TransactionClient,
+    session: { organisationId: string; workspaceId: string; primaryFacilitatorId: string },
+    nextFacilitatorId: string,
+    principal: Principal,
+  ): Promise<void> {
+    const { organisationId, workspaceId, primaryFacilitatorId } = session;
+    // One order for every pair of people, so two handovers cannot deadlock.
+    const states = new Map<string, MembershipState | null>();
+    for (const userId of [primaryFacilitatorId, nextFacilitatorId].sort()) {
+      states.set(userId, await lockedOrganisationState(tx, organisationId, userId));
+    }
+    if (hasLeftOrganisation(states.get(primaryFacilitatorId) ?? null)) {
+      await requireInstitutionalAdministrator(tx, organisationId, principal);
+    }
+
+    await this.requireFacilitator(organisationId, workspaceId, nextFacilitatorId, tx);
+    const standing = await institutionalStanding(tx, session, nextFacilitatorId);
+    if (!isAccountableInstitutionalOwner(standing)) {
+      throw new NotFoundException({
+        error: {
+          code: 'FACILITATOR_NOT_ELIGIBLE',
+          message:
+            'The new facilitator must have signed in and hold a role that can run sessions in ' +
+            'this workspace.',
         },
       });
     }

@@ -10,10 +10,11 @@ import { ForbiddenException } from '@nestjs/common';
 import {
   hasLeftOrganisation,
   isInGoodStanding,
-  joinLinkWithdrawalReason,
+  joinLinkStanding,
   revokeSessionJoinLink,
   type Actor,
   type InstitutionalStanding,
+  type JoinLinkStanding,
   type MembershipState,
   type SessionJoinLink,
   type SessionStatus,
@@ -21,6 +22,8 @@ import {
 } from '@witness/domain';
 
 import type { Principal } from '../authz/authorization.port.js';
+import { ROLE_GRANTS } from '../authz/role-grants.js';
+import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import { appendAuditEvent } from './audit.helper.js';
 import type { PrismaService } from './prisma.service.js';
 import { workspaceStanding } from './workspace-standing.helper.js';
@@ -36,7 +39,7 @@ export function principalUserId(principal: Principal): string | null {
     : null;
 }
 
-async function lockedOrganisationState(
+export async function lockedOrganisationState(
   tx: PrismaTransaction,
   organisationId: string,
   userId: string,
@@ -101,38 +104,57 @@ export async function requireInstitutionalAdministrator(
   throw new ForbiddenException({
     error: {
       code: 'INSTITUTIONAL_ADMINISTRATOR_REQUIRED',
-      message: 'Only an administrator of this organisation can take over an invitation.',
+      message:
+        'Only an administrator of this organisation can take over what someone else answered for.',
     },
   });
 }
 
-/** How a session's facilitator stands with the institution that runs it. */
+/**
+ * Whether someone holds, now, a role that may run sessions in this workspace,
+ * from the same resolution and grants the authorisation guard uses.
+ */
+async function canRunSessions(
+  prisma: PrismaTransaction,
+  workspaceId: string,
+  userId: string,
+): Promise<boolean> {
+  const tiers = await new RoleResolutionService(prisma as PrismaService).scopedGrantTiers(userId, {
+    type: 'workspace',
+    workspaceId,
+  });
+  return tiers.some((tier) => ROLE_GRANTS[tier]?.includes('session:transition'));
+}
+
+/** How someone stands with the institution that runs a session. */
 export async function institutionalStanding(
-  prisma: Pick<PrismaService, 'organisationMembership' | 'user'>,
+  prisma: PrismaTransaction,
   scope: { readonly organisationId: string; readonly workspaceId: string },
   userId: string,
 ): Promise<InstitutionalStanding> {
-  const [membership, user, workspace] = await Promise.all([
+  const [membership, user, workspace, runsSessions] = await Promise.all([
     prisma.organisationMembership.findUnique({
       where: { organisationId_userId: { organisationId: scope.organisationId, userId } },
       select: { state: true },
     }),
     prisma.user.findUnique({ where: { id: userId }, select: { accountState: true } }),
     workspaceStanding(prisma as PrismaService, scope.workspaceId, userId),
+    canRunSessions(prisma, scope.workspaceId, userId),
   ]);
   return {
     organisationState: (membership?.state ?? null) as MembershipState | null,
     accountActive: user?.accountState === 'active',
-    workspaceAccessEnded: workspace.ended,
+    suspended: membership?.state === 'suspended' || workspace.directState === 'suspended',
+    canRunSessions: runsSessions,
   };
 }
 
 /**
- * Why a join link should no longer work, judged now. Pass `leaving` to judge
- * it as though that person had already left.
+ * Whether a join link still has someone answering for it, judged now. Pass
+ * `leaving` to judge it as though that person had already left.
  */
-export async function joinLinkReason(
-  prisma: Pick<PrismaService, 'organisationMembership' | 'user'>,
+export async function currentJoinLinkStanding(
+  prisma: PrismaTransaction,
   link: {
     readonly organisationId: string;
     readonly workspaceId: string;
@@ -140,19 +162,31 @@ export async function joinLinkReason(
     readonly session: { readonly status: string; readonly primaryFacilitatorId: string };
   },
   leaving?: string,
-): Promise<WithdrawalReason | null> {
-  const standingOf = async (userId: string): Promise<InstitutionalStanding> => {
-    const standing = await institutionalStanding(prisma, link, userId);
-    return userId === leaving ? { ...standing, organisationState: 'revoked' } : standing;
-  };
-  const [issuer, facilitator] = await Promise.all([
-    standingOf(link.createdByUserId),
-    standingOf(link.session.primaryFacilitatorId),
+): Promise<JoinLinkStanding> {
+  const { createdByUserId, session } = link;
+  const [issuer, issuerWorkspace, facilitator] = await Promise.all([
+    prisma.organisationMembership.findUnique({
+      where: {
+        organisationId_userId: { organisationId: link.organisationId, userId: createdByUserId },
+      },
+      select: { state: true },
+    }),
+    workspaceStanding(prisma as PrismaService, link.workspaceId, createdByUserId),
+    institutionalStanding(prisma, link, session.primaryFacilitatorId),
   ]);
-  return joinLinkWithdrawalReason({
-    sessionStatus: link.session.status as SessionStatus,
-    issuerOrganisationState: issuer.organisationState,
-    facilitator,
+  return joinLinkStanding({
+    sessionStatus: session.status as SessionStatus,
+    issuer: {
+      organisationState:
+        createdByUserId === leaving
+          ? 'revoked'
+          : ((issuer?.state ?? null) as MembershipState | null),
+      workspaceAccessEnded: issuerWorkspace.ended,
+    },
+    facilitator:
+      session.primaryFacilitatorId === leaving
+        ? { ...facilitator, organisationState: 'revoked', suspended: false }
+        : facilitator,
   });
 }
 

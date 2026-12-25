@@ -65,6 +65,7 @@ import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import { MailerService } from '../infrastructure/mailer.js';
+import { workspaceStanding } from '../infrastructure/workspace-standing.helper.js';
 import { roleLabel } from '../infrastructure/role.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { WITNESS_CONFIG } from '../tokens.js';
@@ -379,12 +380,15 @@ export class WorkspaceInvitationsService {
       // Leaving cancels what a person issued; this refuses it as well while
       // they are only suspended, and holds their standing until the end here.
       const answeredForBy = invitation.accountableUserId ?? invitation.inviterId;
-      if (await hasLeft(tx, invitation.organisationId, answeredForBy)) {
+      if (
+        (await hasLeft(tx, invitation.organisationId, answeredForBy)) ||
+        (await workspaceStanding(tx as PrismaService, invitation.workspaceId, answeredForBy)).ended
+      ) {
         throw new ConflictException({
           error: {
             code: 'INVITATION_ISSUER_LEFT',
             message:
-              'The person who sent this invitation no longer acts for the organisation. ' +
+              'The person responsible for this invitation cannot act for the organisation at present. ' +
               'Ask one of its administrators for a new one.',
           },
         });

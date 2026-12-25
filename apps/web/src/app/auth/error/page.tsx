@@ -17,6 +17,8 @@ const REASON_MESSAGES: Record<string, string> = {
     'This account does not yet have access to Witness. If your organisation invited you, use the invitation link. Otherwise, request access from your organisation administrator.',
   account_suspended: 'This account has been suspended. Contact an administrator.',
   account_deactivated: 'This account has been deactivated. Contact an administrator.',
+  invitation_paused:
+    'Your invitation is on hold because the person responsible for it cannot act for the organisation at present. Ask another administrator there to take it over.',
   invalid_callback: 'The sign-in could not be completed. Please try again.',
 };
 

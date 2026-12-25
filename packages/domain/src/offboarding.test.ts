@@ -3,14 +3,15 @@ import { describe, expect, it } from 'vitest';
 import {
   hasLeftOrganisation,
   isAccountableInstitutionalOwner,
-  joinLinkWithdrawalReason,
+  joinLinkStanding,
   type InstitutionalStanding,
 } from './offboarding.js';
 
 const PRESENT: InstitutionalStanding = {
   organisationState: 'active',
   accountActive: true,
-  workspaceAccessEnded: false,
+  suspended: false,
+  canRunSessions: true,
 };
 
 describe('hasLeftOrganisation', () => {
@@ -37,50 +38,61 @@ describe('isAccountableInstitutionalOwner', () => {
     ['an outsider', { organisationState: null }],
     ['a former member', { organisationState: 'revoked' }],
     ['someone who has never signed in', { accountActive: false }],
-    ['someone shut out of this workspace', { workspaceAccessEnded: true }],
+    ['someone suspended', { suspended: true }],
+    ['a member with no working role in the workspace', { canRunSessions: false }],
   ] as const)('refuses %s', (_who, change) => {
     expect(isAccountableInstitutionalOwner({ ...PRESENT, ...change })).toBe(false);
   });
 });
 
-describe('joinLinkWithdrawalReason', () => {
+describe('joinLinkStanding', () => {
+  const HERE = { organisationState: 'active', workspaceAccessEnded: false } as const;
+  const LEFT = { organisationState: 'revoked', workspaceAccessEnded: true } as const;
   const GONE: InstitutionalStanding = { ...PRESENT, organisationState: 'revoked' };
 
   it('keeps a link whose issuer still belongs, whoever facilitates', () => {
     expect(
-      joinLinkWithdrawalReason({
+      joinLinkStanding({
         sessionStatus: 'open',
-        issuerOrganisationState: 'active',
+        issuer: HERE,
         facilitator: GONE,
       }),
-    ).toBeNull();
+    ).toBe('usable');
   });
 
   it('keeps a departed issuer’s link while the facilitator answers for it', () => {
     expect(
-      joinLinkWithdrawalReason({
+      joinLinkStanding({
         sessionStatus: 'open',
-        issuerOrganisationState: 'revoked',
+        issuer: LEFT,
         facilitator: PRESENT,
       }),
-    ).toBeNull();
+    ).toBe('usable');
   });
 
   it('withdraws it when nobody accountable remains', () => {
     expect(
-      joinLinkWithdrawalReason({
+      joinLinkStanding({
         sessionStatus: 'open',
-        issuerOrganisationState: 'revoked',
+        issuer: LEFT,
         facilitator: GONE,
       }),
     ).toBe('issuer_left_organisation');
   });
 
+  it.each([
+    ['the issuer', { organisationState: 'suspended', workspaceAccessEnded: true } as const, GONE],
+    ['the issuer, in this workspace', { ...HERE, workspaceAccessEnded: true }, GONE],
+    ['the facilitator', LEFT, { ...PRESENT, suspended: true }],
+  ])('only pauses while a suspension of %s could be lifted', (_who, issuer, facilitator) => {
+    expect(joinLinkStanding({ sessionStatus: 'open', issuer, facilitator })).toBe('paused');
+  });
+
   it.each(['closed', 'archived'] as const)('withdraws every link of a %s session', (status) => {
     expect(
-      joinLinkWithdrawalReason({
+      joinLinkStanding({
         sessionStatus: status,
-        issuerOrganisationState: 'active',
+        issuer: HERE,
         facilitator: PRESENT,
       }),
     ).toBe('session_ended');

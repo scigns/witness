@@ -67,13 +67,19 @@ External collaborators also had no end date: access lasted until somebody rememb
    - cancels the pending invitations that person answers for, unless an administrator of the
      organisation took them over first;
    - revokes a join link they issued or facilitated, unless its issuer still belongs or the
-     session's primary facilitator is a signed-in member in good standing ("somebody at the
-     organisation" is not accountable, a named person is);
+     session's primary facilitator is a signed-in member who holds, at that moment, a role able to
+     run sessions in that workspace ("somebody at the organisation" is not accountable, a named
+     person is);
    - revokes their own capture tokens, except in workspaces they hold on an external invitation.
 
    Each withdrawal has its own audit event with a reason. Sessions they facilitate are listed for
    reassignment, never reassigned automatically. Evidence, decisions, knowledge and past audit events
-   are not touched. Suspension withdraws nothing: invitations and links are refused while it lasts.
+   are not touched. Suspension withdraws nothing: invitations and links that depend on the suspended
+   person are refused while it lasts, and lifting it revives nothing revoked or expired meanwhile.
+   A session is handed over only to someone able to run it there, and once its facilitator has left
+   or is suspended, only by an administrator of the organisation. The audit event of a handover names
+   both people, the administrator and the time. The preview is advisory: ending the membership locks
+   the affected rows and judges them again.
    Issuing takes a shared lock on the issuer's membership and leaving an exclusive one, so nothing
    can be issued on authority that has just ended. Closing a session revokes its join links too.
 

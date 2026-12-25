@@ -85,8 +85,8 @@ export function OffboardingPanel({
       await load();
     });
 
-  const stopping = review?.joinLinks.filter((link) => !link.keepsWorking) ?? [];
-  const staying = review?.joinLinks.filter((link) => link.keepsWorking) ?? [];
+  const stopping = review?.joinLinks.filter((link) => link.outcome === 'withdrawn') ?? [];
+  const staying = review?.joinLinks.filter((link) => link.outcome !== 'withdrawn') ?? [];
 
   return (
     <section aria-labelledby="offboarding-heading">
@@ -189,7 +189,12 @@ export function OffboardingPanel({
                     </li>
                   ))}
                   {staying.map((link) => (
-                    <li key={link.id}>{link.sessionTitle}: keeps working.</li>
+                    <li key={link.id}>
+                      {link.sessionTitle}:{' '}
+                      {link.outcome === 'usable'
+                        ? 'keeps working.'
+                        : 'paused while the person responsible is suspended.'}
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -204,6 +209,7 @@ export function OffboardingPanel({
             )}
 
             <p className="text-sm text-[var(--color-ink-muted)]">
+              {!ended && 'Everything is checked again when you confirm. '}
               Evidence, decisions, knowledge and history stay as they are.
               {!ended &&
                 ' Ending a membership is final. To stop someone’s access for a while, suspend it instead.'}

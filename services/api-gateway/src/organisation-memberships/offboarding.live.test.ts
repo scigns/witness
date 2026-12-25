@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { WitnessRole } from '@witness/contracts';
 
+import { AuthenticationService } from '../authn/authentication.service.js';
 import { SessionService } from '../authn/session.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
@@ -262,6 +263,9 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
       select: { userId: true },
     });
     await db.organisationMembership.deleteMany({ where: { organisationId: organisations } });
+    await db.identityLink.deleteMany({
+      where: { userId: { in: invited.map((row) => row.userId) } },
+    });
     await db.auditEvent.deleteMany({ where: { actor: actors } });
     await db.workspace.deleteMany({ where: { id: { in: [workspaceId, otherWorkspaceId] } } });
     await db.organisation.deleteMany({ where: { id: organisations } });
@@ -376,6 +380,99 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
     });
   });
 
+  it('to the organisation wait at first sign-in while whoever answers for them is suspended', async () => {
+    const email = `first-${randomUUID()}@test.example`;
+    const invited = await organisationInvitations.invite(
+      organisationId,
+      { email, displayName: 'New person', role: 'reader' },
+      leaver,
+    );
+    const authentication = new AuthenticationService(
+      db,
+      { provider: 'keycloak' } as never,
+      new SessionService(db),
+      'http://localhost/callback',
+      30,
+    ) as unknown as {
+      resolveWitnessUser(identity: object): Promise<{ id: string }>;
+    };
+    const signIn = () =>
+      authentication.resolveWitnessUser({
+        subject: `kc-${invited.userId}`,
+        email,
+        emailVerified: true,
+      });
+
+    await change(leaver, 'suspend');
+    await expect(signIn()).rejects.toMatchObject({ reason: 'invitation_paused' });
+    expect(await db.identityLink.count({ where: { userId: invited.userId } })).toBe(0);
+
+    await organisationInvitations.takeOver(organisationId, invited.userId, admin);
+    await expect(signIn()).resolves.toMatchObject({ id: invited.userId });
+  });
+
+  describe('handing a session over', () => {
+    const give = (id: string, to: Principal, by: Principal, expectedVersion = 1) =>
+      sessions.update(workspaceId, id, { primaryFacilitatorId: idOf(to), expectedVersion }, by);
+
+    it('needs someone who can run sessions in that workspace, not just a member', async () => {
+      const reader = await person('Reader');
+      await belongs(reader, organisationId, 'reader');
+      const shutOut = await person('ShutOut');
+      await belongs(shutOut, organisationId, 'facilitator');
+      await db.workspaceMembership.create({
+        data: { id: randomUUID(), workspaceId, userId: idOf(shutOut), state: 'suspended' },
+      });
+      const neverSignedIn = await person('Invited', 'invited');
+      await belongs(neverSignedIn, organisationId, 'facilitator');
+      const id = await session(leaver, 'scheduled');
+
+      for (const who of [reader, shutOut, neverSignedIn]) {
+        await expect(give(id, who, admin)).rejects.toMatchObject({
+          response: { error: { code: 'FACILITATOR_NOT_ELIGIBLE' } },
+        });
+      }
+      await expect(give(id, colleague, admin)).resolves.toBeDefined();
+    });
+
+    it('is an administrator’s decision once the owner has left, and names everyone', async () => {
+      const id = await session(leaver, 'scheduled');
+      await change(leaver, 'revoke');
+
+      await expect(give(id, colleague, colleague)).rejects.toMatchObject({
+        response: { error: { code: 'INSTITUTIONAL_ADMINISTRATOR_REQUIRED' } },
+      });
+      await give(id, colleague, admin);
+
+      const [event, ...rest] = await events(id, 'co_design_session.facilitator_changed');
+      expect(rest).toEqual([]);
+      expect(event).toMatchObject({
+        metadata: { from: idOf(leaver), to: idOf(colleague) },
+        actor: { subject: admin.subject },
+      });
+      expect(Date.now() - event!.occurredAt.getTime()).toBeLessThan(60_000);
+    });
+
+    it('does not go through to someone leaving at the same moment', async () => {
+      const id = await session(leaver, 'scheduled');
+      const { id: membershipId } = await membershipOf(colleague);
+
+      const given = await whileUncommitted(
+        (tx) =>
+          tx.organisationMembership.update({
+            where: { id: membershipId },
+            data: { state: 'revoked' },
+          }),
+        () => give(id, colleague, admin),
+      );
+
+      expect(given.status).toBe('rejected');
+      expect(
+        (await db.coDesignSession.findUniqueOrThrow({ where: { id } })).primaryFacilitatorId,
+      ).toBe(idOf(leaver));
+    });
+  });
+
   describe('join links', () => {
     it('keep working for a session someone else at the organisation facilitates', async () => {
       const link = await share(await session(colleague), leaver);
@@ -424,6 +521,68 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
 
       await change(leaver, 'activate');
       await expect(join(link.token)).resolves.toMatchObject({ workspaceId });
+    });
+
+    it('need a facilitator who can still run sessions there', async () => {
+      const link = await share(await session(colleague), leaver);
+      await db.roleAssignment.updateMany({
+        where: { userId: idOf(colleague), organisationId },
+        data: { role: 'reader' },
+      });
+      await change(leaver, 'revoke');
+
+      expect(await linkStatus(link.id)).toBe('revoked');
+    });
+
+    it('are not brought back by reinstatement if revoked or expired meanwhile', async () => {
+      const revoked = await share(await session(leaver), leaver);
+      const expired = await share(await session(leaver), leaver);
+      const invitation = await invite(leaver);
+      await change(leaver, 'suspend');
+      await joins.revoke(workspaceId, revoked.sessionId, revoked.id, admin);
+      await invitations.revoke(workspaceId, invitation.id, admin);
+      await db.sessionJoinLink.update({
+        where: { id: expired.id },
+        data: { expiresAt: new Date(Date.now() - 1_000) },
+      });
+
+      await change(leaver, 'activate');
+
+      await expect(join(revoked.token)).rejects.toThrow();
+      await expect(join(expired.token)).rejects.toThrow();
+      await expect(accept(invitation)).rejects.toThrow();
+    });
+
+    it('stay paused, not revoked, when someone leaves while the other is only suspended', async () => {
+      const link = await share(await session(colleague), leaver);
+      await change(colleague, 'suspend');
+      await change(leaver, 'revoke');
+      expect(await linkStatus(link.id)).toBe('active');
+      await expect(join(link.token)).rejects.toThrow();
+
+      await change(colleague, 'activate');
+      await expect(join(link.token)).resolves.toBeDefined();
+    });
+
+    it('are judged on the session as it is at confirmation, not as it was previewed', async () => {
+      const own = await session(leaver);
+      const link = await share(own, leaver);
+      const { id } = await membershipOf(leaver);
+      expect((await memberships.offboarding(organisationId, id)).joinLinks[0]?.outcome).toBe(
+        'withdrawn',
+      );
+
+      const left = await whileUncommitted(
+        (tx) =>
+          tx.coDesignSession.update({
+            where: { id: own },
+            data: { primaryFacilitatorId: idOf(colleague) },
+          }),
+        () => change(leaver, 'revoke'),
+      );
+
+      expect(left.status).toBe('fulfilled');
+      expect(await linkStatus(link.id)).toBe('active');
     });
 
     it('end when the session closes, and do not come back when it reopens', async () => {
@@ -494,10 +653,10 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
 
     const before = await memberships.offboarding(organisationId, id);
     expect(before.pendingInvitations.map((row) => row.id)).toEqual([invitation.id]);
-    expect(new Map(before.joinLinks.map((row) => [row.id, row.keepsWorking]))).toEqual(
+    expect(new Map(before.joinLinks.map((row) => [row.id, row.outcome]))).toEqual(
       new Map([
-        [kept.id, true],
-        [lost.id, false],
+        [kept.id, 'usable'],
+        [lost.id, 'withdrawn'],
       ]),
     );
     expect(before.sessionsNeedingFacilitator).toMatchObject([{ id: own, status: 'scheduled' }]);

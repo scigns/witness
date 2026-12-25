@@ -42,6 +42,10 @@ own subsection, regardless of size — those changes carry obligations for opera
 - **Leaving an organisation also withdraws what that person issued for it** (ADR-0035): pending
   invitations, join links nobody else at the organisation answers for, and their own capture links.
   Each has an audit event. Evidence, decisions and history are unchanged.
+- While a member is suspended, invitations and join links that depend on them are refused, including
+  first sign-in on an organisation invitation. Nothing is cancelled.
+- A session can be given only to someone able to run sessions in its workspace. Once its facilitator
+  has left or is suspended, only an organisation administrator can reassign it.
 - Closing a session revokes its join links. Reopening it needs a new link.
 - Using a revoked or expired join link now answers with a clear refusal instead of a server error.
 - Migration `20261225075000_invitation_accountability` is additive. Organisation invitations sent

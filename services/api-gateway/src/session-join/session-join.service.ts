@@ -73,7 +73,7 @@ import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import {
   assertHasNotLeft,
-  joinLinkReason,
+  currentJoinLinkStanding,
 } from '../infrastructure/institutional-authority.helper.js';
 import { workspaceStanding } from '../infrastructure/workspace-standing.helper.js';
 import { sessionToken } from '../authn/browser-session.js';
@@ -333,11 +333,11 @@ export class SessionJoinService {
 
       // Offboarding revokes these. This also covers an issuer who is only
       // suspended, and a facilitator changed or lost since.
-      if ((await joinLinkReason(tx, { ...linkRow, session })) !== null) {
+      if ((await currentJoinLinkStanding(tx, { ...linkRow, session })) !== 'usable') {
         throw new ForbiddenException({
           error: {
             code: 'JOIN_LINK_UNATTENDED',
-            message: 'Nobody at the organisation is responsible for this link any more.',
+            message: 'Nobody at the organisation is currently responsible for this link.',
           },
         });
       }
