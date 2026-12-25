@@ -11,6 +11,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 
@@ -54,6 +55,33 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/**
+ * Every guarded route that names an organisation or a workspace, read from the
+ * controllers themselves so that one added later is covered without anyone
+ * remembering to add it here. Operator routes are apart: they carry commercial
+ * terms, never content, and are checked by name below.
+ */
+function scopedRoutes(): { method: string; path: string }[] {
+  const root = new URL('../', import.meta.url);
+  const routes: { method: string; path: string }[] = [];
+  for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+    if (!file.endsWith('.controller.ts')) continue;
+    const source = readFileSync(new URL(file, root), 'utf8');
+    for (const section of source.split(/^@Controller\(/mu).slice(1)) {
+      const prefix = /^\s*'([^']*)'/u.exec(section)?.[1] ?? '';
+      for (const [, verb, sub] of section.matchAll(
+        /^\s+@(Get|Post|Put|Patch|Delete)\((?:'([^']*)')?\)/gmu,
+      )) {
+        const path = `/${prefix}${sub === undefined ? '' : `/${sub}`}`.replace('/api/v1', '');
+        if (/:(?:organisationId|workspaceId)/u.test(path) && !path.startsWith('/operator/')) {
+          routes.push({ method: verb!.toUpperCase(), path });
+        }
+      }
+    }
+  }
+  return routes;
+}
+
 const prisma = await connect();
 
 const RECORD = {
@@ -78,6 +106,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
 
   const tokens = new Map<string, string>();
   const userIds: string[] = [];
+  const personalContainers: string[] = [];
   let api: ChildProcess;
   let output = '';
   let base = '';
@@ -237,7 +266,12 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     await db.workspaceMembership.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
     await db.organisationMembership.deleteMany({ where: { userId: { in: userIds } } });
     await db.workspace.deleteMany({ where: { id: { in: workspaceIds } } });
-    await db.organisation.deleteMany({ where: { id: { in: [orgA, orgB] } } });
+    const containers = { organisationId: { in: personalContainers } };
+    await db.subscription.deleteMany({ where: containers });
+    await db.billingAccount.deleteMany({ where: containers });
+    await db.organisation.deleteMany({
+      where: { id: { in: [orgA, orgB, ...personalContainers] } },
+    });
     await db.authSession.deleteMany({ where: { userId: { in: userIds } } });
     await db.user.deleteMany({ where: { id: { in: userIds } } });
     await db.$disconnect();
@@ -337,6 +371,74 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     };
     expect(organisations.organisations.map((o) => o.id)).toEqual([orgB]);
   });
+
+  it('ATTACK — nobody but its owner reaches a personal workspace, by any route there is', async () => {
+    const owner = await user('owner');
+    await organisationRole(owner, orgA, 'reader');
+    const platformAdmin = await user('platform-admin');
+    await db.roleAssignment.create({
+      data: { id: randomUUID(), scopeType: 'platform', userId: platformAdmin, role: 'admin' },
+    });
+    expect((await call(owner, 'POST', '/me/personal-workspace')).status).toBeLessThan(300);
+    const container = await db.organisation.findUniqueOrThrow({
+      where: { personalOwnerId: owner },
+      include: { workspaces: true },
+    });
+    const personal = container.workspaces[0]!.id;
+    personalContainers.push(container.id);
+    workspaceIds.push(personal);
+    const own = await call(owner, 'POST', `/workspaces/${personal}/records`, RECORD);
+    expect(own.status).toBe(201);
+
+    const routes = scopedRoutes().map(({ method, path }) => ({
+      method,
+      path: path
+        .replace(':organisationId', container.id)
+        .replace(':workspaceId', personal)
+        .replace(/:\w+/gu, () => randomUUID()),
+    }));
+    // Search, graph, evidence and attachments, reports, consent and the rest.
+    expect(routes.length).toBeGreaterThan(150);
+
+    // Billing and storage limits are the platform's to run, and hold no content.
+    const platformOnly = /^\/organisations\/[^/]+\/(?:invoices\/|storage-quota$)/u;
+    const everyoneElse = { employer: orgAdmin, stranger: outsider, platformAdmin };
+    const sweep = async () => {
+      const reached: string[] = [];
+      for (const [who, id] of Object.entries(everyoneElse)) {
+        for (const { method, path } of routes) {
+          if (id === platformAdmin && platformOnly.test(path)) continue;
+          const code = await status(id, method, path, method === 'GET' ? undefined : {});
+          if (code !== 403) reached.push(`${who} ${method} ${path} ${code}`);
+        }
+        const seen = await visibleWorkspaces(id);
+        expect([...seen.me, ...seen.list]).not.toContain(personal);
+        const { body } = await call(id, 'GET', '/organisations');
+        expect(JSON.stringify(body)).not.toContain(container.id);
+      }
+      return reached;
+    };
+    expect(await sweep()).toEqual([]);
+    const listed = await call(platformAdmin, 'GET', '/operator/organisations');
+    expect(listed.status).toBe(200);
+    expect(JSON.stringify(listed.body)).not.toContain(container.id);
+
+    // The employer lets them go: nothing here changes, for them or for it.
+    const { id: membership } = await db.organisationMembership.findUniqueOrThrow({
+      where: { organisationId_userId: { organisationId: orgA, userId: owner } },
+    });
+    expect(
+      await status(orgAdmin, 'POST', `/organisations/${orgA}/memberships/${membership}/status`, {
+        action: 'revoke',
+      }),
+    ).toBeLessThan(300);
+    expect(await sweep()).toEqual([]);
+    const { id: record } = own.body as { id: string };
+    expect(await status(owner, 'GET', `/workspaces/${personal}/records/${record}`)).toBe(200);
+    expect(await status(owner, 'GET', `/workspaces/${personal}/search?q=synthetic`)).toBe(200);
+    expect(await status(owner, 'GET', `/workspaces/${workspaceA1}/records/${record}`)).toBe(403);
+    expect(await visibleWorkspaces(owner)).toEqual({ me: [personal], list: [personal] });
+  }, 60_000);
 
   it('a record is 404 through any workspace but its own, even one the caller may use', async () => {
     const created = await call(both, 'POST', `/workspaces/${workspaceA1}/records`, RECORD);
