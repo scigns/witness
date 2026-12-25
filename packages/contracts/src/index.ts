@@ -2258,8 +2258,8 @@ export interface SessionParticipantDetail extends SessionParticipantSummary {
   permittedAttendanceTransitions: ParticipantAttendanceStatus[];
   /**
    * Present only for a caller holding `participant:manage_restricted`, or
-   * when `identityMode` is `named` (a registered named participant's link
-   * to their own account is not restricted information). Absent — not
+   * when `identityMode` is `named` and `identityVisibility` does not keep
+   * the identity to facilitators. Absent — not
    * `null` — for every other caller, so its absence from the wire response
    * is visible in a network inspector, not just in application logic.
    */
