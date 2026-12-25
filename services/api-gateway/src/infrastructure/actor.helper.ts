@@ -13,7 +13,8 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { createActor, toActorId, type Actor } from '@witness/domain';
+import type { ActorKind, AttributedActorView } from '@witness/contracts';
+import { actorAttribution, createActor, toActorId, type Actor } from '@witness/domain';
 
 import type { PrismaService } from './prisma.service.js';
 import type { Principal } from '../authz/authorization.port.js';
@@ -28,16 +29,44 @@ export async function resolveActor(
     (await prisma.actor.findUnique({ where: { subject } })) ??
     // An upsert on the unique column rather than a create: a concurrent first
     // action by the same person then lands on one row instead of failing, or
-    // aborting the caller's transaction.
+    // aborting the caller's transaction. The update writes the value already
+    // there because Prisma only issues an atomic ON CONFLICT for a non-empty
+    // one; with `{}` it falls back to a racy read then insert.
     (await prisma.actor.upsert({
       where: { subject },
       create: { id: randomUUID(), subject, kind, displayName },
-      update: {},
+      update: { subject },
     }));
+
+  // P4 rests on telling people from machines, so an identity can never change
+  // from one to the other.
+  if (row.kind !== kind) {
+    throw new Error(`Actor '${subject}' is recorded as '${row.kind}', not '${kind}'.`);
+  }
 
   return createActor({
     id: toActorId(row.id),
     kind: row.kind as Actor['kind'],
     displayName: row.displayName,
   });
+}
+
+/** The principal for a model run: a new version is a new actor (P3). */
+export function modelPrincipal(model: string): Principal {
+  return { subject: `model:${model}`, displayName: model, kind: 'model', roles: [] };
+}
+
+/** An actor as shown in an audit trail, saying how far its name can be trusted. */
+export function toAttributedActorView(row: {
+  id: string;
+  kind: string;
+  displayName: string;
+  subject: string | null;
+}): AttributedActorView {
+  return {
+    id: row.id,
+    kind: row.kind as ActorKind,
+    displayName: row.displayName,
+    attribution: actorAttribution(row),
+  };
 }

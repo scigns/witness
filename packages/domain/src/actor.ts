@@ -26,6 +26,33 @@ export interface Actor {
   readonly displayName: string;
 }
 
+/**
+ * How far an actor's name can be relied on to say *who* acted.
+ *
+ * `verified_account`   — a signed-in Witness account, by its immutable id
+ * `self_declared`      — a session participant; the name is whatever they typed
+ * `automated`          — a model or a platform job, not a person
+ * `unverified_history` — recorded when people were matched by display name, so
+ *                        it may stand for anyone who had that name. This is
+ *                        reported, never resolved by guessing.
+ */
+export const ACTOR_ATTRIBUTIONS = [
+  'verified_account',
+  'self_declared',
+  'automated',
+  'unverified_history',
+] as const;
+export type ActorAttribution = (typeof ACTOR_ATTRIBUTIONS)[number];
+
+export function actorAttribution(actor: {
+  readonly kind: string;
+  readonly subject: string | null;
+}): ActorAttribution {
+  if (actor.kind !== 'human') return 'automated';
+  if (actor.subject === null) return 'unverified_history';
+  return actor.subject.startsWith('user:') ? 'verified_account' : 'self_declared';
+}
+
 export function isHuman(actor: Actor): boolean {
   return actor.kind === 'human';
 }

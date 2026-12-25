@@ -24,6 +24,15 @@ export type SourceKind = (typeof SOURCE_KINDS)[number];
 export const ACTOR_KINDS = ['human', 'model', 'system'] as const;
 export type ActorKind = (typeof ACTOR_KINDS)[number];
 
+/** How far an actor's name can be relied on to say who acted. */
+export const ACTOR_ATTRIBUTIONS = [
+  'verified_account',
+  'self_declared',
+  'automated',
+  'unverified_history',
+] as const;
+export type ActorAttribution = (typeof ACTOR_ATTRIBUTIONS)[number];
+
 export const ACCOUNT_STATES = ['invited', 'active', 'suspended', 'deactivated'] as const;
 export type AccountState = (typeof ACCOUNT_STATES)[number];
 
@@ -1684,6 +1693,11 @@ export interface ActorView {
   displayName: string;
 }
 
+/** An actor in an audit trail or provenance chain. */
+export interface AttributedActorView extends ActorView {
+  attribution: ActorAttribution;
+}
+
 export interface ProvenanceView {
   source: {
     id: string;
@@ -1691,7 +1705,7 @@ export interface ProvenanceView {
     label: string;
     occurredAt: string;
   };
-  capturedBy: ActorView;
+  capturedBy: AttributedActorView;
   capturedAt: string;
   /** Absent until the consent service exists (Phase 3). */
   consentGrantId: string | null;
@@ -1700,7 +1714,7 @@ export interface ProvenanceView {
 export interface AuditEventView {
   id: string;
   action: string;
-  actor: ActorView;
+  actor: AttributedActorView;
   occurredAt: string;
   hash: string;
   previousHash: string | null;
@@ -2069,7 +2083,7 @@ export interface CoDesignSessionDetail extends CoDesignSessionSummary {
 export interface SessionLifecycleEventView {
   id: string;
   action: string;
-  actor: ActorView;
+  actor: AttributedActorView;
   occurredAt: string;
   metadata: Record<string, string>;
 }

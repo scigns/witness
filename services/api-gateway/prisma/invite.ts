@@ -95,7 +95,8 @@ async function main(): Promise<void> {
         kind: 'system',
         displayName: 'Operator invitation',
       },
-      update: {},
+      // Not `{}`: Prisma only upserts atomically with a non-empty update.
+      update: { subject: 'system:operator-invitation' },
     });
 
     await tx.user.create({

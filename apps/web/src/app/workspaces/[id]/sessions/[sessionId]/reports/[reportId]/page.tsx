@@ -25,6 +25,8 @@ import { useRouter } from 'next/navigation';
 import { use, useCallback, useEffect, useState, type FormEvent } from 'react';
 
 import {
+  type ActorAttribution,
+  type ActorKind,
   REPORT_EXPORT_FORMATS,
   type RenderedOutcome,
   type RenderedReport,
@@ -34,6 +36,7 @@ import {
   type ReportTransitionRequest,
 } from '@witness/contracts';
 
+import { attributionNote } from '@/lib/actor-attribution';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { Button, Card, ErrorNotice, ReportStatusBadge } from '@/components/ui';
@@ -108,6 +111,8 @@ export default function ReportDetailPage({
       action: string;
       occurredAt: string;
       actorDisplayName: string;
+      actorKind: ActorKind;
+      actorAttribution: ActorAttribution;
       metadata: Record<string, string>;
     }[]
   >([]);
@@ -762,6 +767,7 @@ export default function ReportDetailPage({
                     ? ` (${event.metadata['format'].toUpperCase()})`
                     : ''}{' '}
                   by {event.actorDisplayName}
+                  {attributionNote({ kind: event.actorKind, attribution: event.actorAttribution })}
                 </span>
                 <span className="text-xs text-[var(--color-ink-muted)]">
                   {new Date(event.occurredAt).toLocaleString()}

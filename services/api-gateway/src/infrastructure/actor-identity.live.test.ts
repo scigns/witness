@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Principal } from '../authz/authorization.port.js';
 import { RecordsService } from '../records/records.service.js';
-import { resolveActor } from './actor.helper.js';
+import { modelPrincipal, resolveActor } from './actor.helper.js';
 import { PrismaService } from './prisma.service.js';
 
 async function connect(): Promise<PrismaService | null> {
@@ -133,5 +133,22 @@ describe.skipIf(prisma === null)('audit actor identity (live PostgreSQL)', () =>
     expect(after).toHaveLength(2);
     expect(after[0]).toMatchObject(before[0]!);
     expect(after.map((e) => e.actor.subject)).toEqual([null, principal.subject]);
+    // Reported as uncertain, not resolved to a likely person.
+    expect(reviewed.auditTrail.map((e) => e.actor.attribution)).toEqual([
+      'unverified_history',
+      'verified_account',
+    ]);
+  });
+
+  it('ATTACK — a person cannot become a machine actor, nor a machine a person', async () => {
+    const human = person();
+    await resolveActor(db, human);
+    await expect(resolveActor(db, { ...human, kind: 'model' })).rejects.toThrow(/recorded as/);
+
+    const model = modelPrincipal(`test:${displayName}:1`);
+    const actor = await resolveActor(db, model);
+    expect(actor.kind).toBe('model');
+    await expect(resolveActor(db, { ...model, kind: 'human' })).rejects.toThrow(/recorded as/);
+    await db.actor.delete({ where: { subject: model.subject } });
   });
 });

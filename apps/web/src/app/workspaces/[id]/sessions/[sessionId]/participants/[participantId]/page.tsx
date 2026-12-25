@@ -28,6 +28,7 @@ import type {
   SessionLifecycleEventView,
 } from '@witness/contracts';
 
+import { attributionNote } from '@/lib/actor-attribution';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import {
@@ -675,6 +676,7 @@ export default function ParticipantDetailPage({
                   <span>
                     <strong>{HISTORY_ACTION_LABELS[event.action] ?? event.action}</strong> by{' '}
                     {event.actor.displayName}
+                    {attributionNote(event.actor)}
                     {event.metadata['reason'] !== undefined && (
                       <span className="text-[var(--color-ink-muted)]">
                         {' '}

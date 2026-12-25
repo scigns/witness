@@ -10,6 +10,8 @@
  */
 
 import type {
+  ActorAttribution,
+  ActorKind,
   AddMembershipRequest,
   AgendaItemTransitionRequest,
   AgendaItemView,
@@ -2129,6 +2131,8 @@ export const api = {
       action: string;
       occurredAt: string;
       actorDisplayName: string;
+      actorKind: ActorKind;
+      actorAttribution: ActorAttribution;
       metadata: Record<string, string>;
     }[];
   }> =>

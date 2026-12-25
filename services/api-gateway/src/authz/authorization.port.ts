@@ -21,7 +21,7 @@ export interface Principal {
   readonly subject: string;
   readonly displayName: string;
   /** `human` for a person; a service account authenticates as `system`. */
-  readonly kind: 'human' | 'system';
+  readonly kind: 'human' | 'model' | 'system';
   readonly roles: readonly string[];
 }
 

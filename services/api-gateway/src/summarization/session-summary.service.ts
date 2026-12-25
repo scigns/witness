@@ -40,7 +40,7 @@ import {
 import type { EditSummaryRequest, SessionSummaryView } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
-import { resolveActor } from '../infrastructure/actor.helper.js';
+import { modelPrincipal, resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { ConcurrencyLimiter } from '../infrastructure/concurrency-limiter.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
@@ -240,8 +240,9 @@ export class SessionSummaryService {
         'summary itself.\n\n' +
         sourceText;
       const result = await this.localInference.run(() => this.llm.complete(prompt));
+      const modelActor = await resolveActor(this.prisma, modelPrincipal(result.model));
       const now = new Date();
-      const outcome = completeSummary(processing.summary, result, systemActor, now);
+      const outcome = completeSummary(processing.summary, result, modelActor, now);
       await this.persist(summaryId, outcome.summary, outcome.event, now);
     } catch (error) {
       const now = new Date();

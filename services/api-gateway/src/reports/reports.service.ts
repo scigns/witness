@@ -26,6 +26,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { randomUUID } from 'node:crypto';
 
 import {
+  actorAttribution,
   approveReport,
   canEditReport,
   canExportReport,
@@ -135,13 +136,15 @@ export class ReportsService {
     const events = await this.prisma.auditEvent.findMany({
       where: { subjectType: 'report', subjectId: reportId },
       orderBy: { occurredAt: 'asc' },
-      include: { actor: { select: { displayName: true } } },
+      include: { actor: { select: { displayName: true, kind: true, subject: true } } },
     });
     return events.map((event) => ({
       id: event.id,
       action: event.action,
       occurredAt: event.occurredAt.toISOString(),
       actorDisplayName: event.actor.displayName,
+      actorKind: event.actor.kind,
+      actorAttribution: actorAttribution(event.actor),
       metadata: (event.metadata ?? {}) as Record<string, string>,
     }));
   }
