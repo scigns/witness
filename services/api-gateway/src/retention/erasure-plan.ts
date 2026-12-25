@@ -13,11 +13,13 @@ import { retentionCutoff, type RetainedType } from '@witness/domain';
 
 import { sha256 } from '../infrastructure/hashing.js';
 import { assertStorageOwnership, type StorageKind } from '../storage/storage.service.js';
+import { findPlace, type Place } from './place.js';
 
 export type Tx = Prisma.TransactionClient;
 type Ids = readonly { readonly id: string }[];
 
 export interface ErasurePlan {
+  readonly workspaceId: string;
   readonly organisationId: string;
   readonly digest: string;
   /** Everything that goes, by Prisma model. */
@@ -101,40 +103,39 @@ export const IN_A_SESSION = {
  */
 export async function planErasure(
   tx: Tx,
-  workspaceId: string,
+  place: Place,
   type: RetainedType,
   id: string,
   reviewer: string,
 ): Promise<ErasurePlan> {
+  const { id: workspaceId, organisationId, retentionMonths: months } = await findPlace(tx, place);
   const table = Prisma.raw(type === 'record' ? '"record"' : '"co_design_session"');
   const since = Prisma.raw(type === 'record' ? '"captured_at"' : '"closed_at"');
-  const [item] = await tx.$queryRaw<
-    { since: Date | null; hold: string | null; months: number | null; organisationId: string }[]
-  >`
-    SELECT i.${since} AS since, i."retention_hold_reason" AS hold,
-           w."retention_months" AS months, w."organisation_id" AS "organisationId"
-    FROM ${table} i
-    JOIN "workspace" w ON w."id" = i."workspace_id"
-    JOIN "organisation" o ON o."id" = w."organisation_id"
-    WHERE i."id" = ${id}::uuid AND w."id" = ${workspaceId}::uuid AND o."personal_owner_id" IS NULL
-    FOR UPDATE OF i`;
+  const [item] = await tx.$queryRaw<{ since: Date | null; hold: string | null }[]>`
+    SELECT ${since} AS since, "retention_hold_reason" AS hold
+    FROM ${table} WHERE "id" = ${id}::uuid AND "workspace_id" = ${workspaceId}::uuid
+    FOR UPDATE`;
   if (item === undefined) {
     throw new NotFoundException({
-      error: { code: 'ITEM_NOT_FOUND', message: 'No such item in this program.' },
+      error: { code: 'ITEM_NOT_FOUND', message: 'No such item in this workspace.' },
     });
   }
   if (item.hold !== null) {
     throw refused('ITEM_ON_HOLD', 'This is on hold. Release the hold first.');
   }
-  if (
-    item.months === null ||
+  if (typeof place !== 'string') {
+    // What is theirs needs no period, but may be in use until it is closed.
+    if (type === 'co_design_session' && (await isOpen(tx, id))) {
+      throw refused('SESSION_OPEN', 'This session is still open. Close it first.');
+    }
+  } else if (
+    months === null ||
     item.since === null ||
-    item.since > retentionCutoff(new Date(), item.months)
+    item.since > retentionCutoff(new Date(), months)
   ) {
     throw refused('ITEM_NOT_DUE', 'This is still within the time it is kept for.');
   }
 
-  const { organisationId } = item;
   const { rows, storageKeys, knowledge } =
     type === 'record'
       ? { rows: { Record: [id] }, storageKeys: [], knowledge: NO_KNOWLEDGE }
@@ -142,11 +143,15 @@ export async function planErasure(
   const untraceableUploads = type === 'record' ? 0 : await countUntraceable(tx, workspaceId, id);
   const digest = sha256(
     canonical({
-      ...{ workspaceId, type, id, reviewer, since: item.since.toISOString(), months: item.months },
+      ...{ workspaceId, type, id, reviewer, months, since: item.since?.toISOString() ?? null },
       ...{ rows, storageKeys, knowledge, untraceableUploads },
     }),
   );
-  return { organisationId, digest, rows, storageKeys, knowledge, untraceableUploads };
+  return { workspaceId, organisationId, digest, rows, storageKeys, knowledge, untraceableUploads };
+}
+
+async function isOpen(tx: Tx, id: string): Promise<boolean> {
+  return (await tx.coDesignSession.count({ where: { id, status: 'open' } })) > 0;
 }
 
 const NO_KNOWLEDGE: KnowledgePlan = {
@@ -300,7 +305,7 @@ async function planKnowledge(
   ) {
     throw refused(
       'COMMUNITY_RESTRICTED',
-      'Knowledge that a community has restricted was drawn from this session, so an administrator cannot delete it alone. Witness cannot yet record the community’s agreement.',
+      'Knowledge that a community has restricted was drawn from this session, so it cannot be deleted by one person alone. Witness cannot yet record the community’s agreement.',
     );
   }
 

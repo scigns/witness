@@ -22,10 +22,12 @@ import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import { KnowledgeCandidatesService } from '../knowledge/knowledge-candidates.service.js';
 import { KnowledgeEntitiesService } from '../knowledge/knowledge-entities.service.js';
 import { KnowledgeGraphQueryService } from '../knowledge/knowledge-graph-query.service.js';
+import { PersonalWorkspacesService } from '../personal-workspaces/personal-workspaces.service.js';
 import type { StoragePort } from '../storage/storage.port.js';
 import { ErasureCleanupService } from './erasure-cleanup.service.js';
 import type { Tx } from './erasure-plan.js';
 import { ErasureService } from './erasure.service.js';
+import type { Place } from './place.js';
 import { RetentionService } from './retention.service.js';
 
 async function connect(): Promise<PrismaService | null> {
@@ -78,7 +80,7 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
   const organisationId = randomUUID();
   const workspaceId = randomUUID();
   const elsewhere = randomUUID();
-  const scope = { organisationId, workspaceId };
+  const scope: { organisationId: string; workspaceId: string } = { organisationId, workspaceId };
   const user = { id: randomUUID(), displayName: 'Admin Person' };
   const principal: Principal = {
     subject: `user:${user.id}`,
@@ -160,7 +162,14 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     await db.$disconnect();
   });
 
-  const session = async (fields: { closedAt?: Date | null; workspaceId?: string } = {}) => {
+  const session = async (
+    fields: {
+      closedAt?: Date | null;
+      status?: string;
+      organisationId?: string;
+      workspaceId?: string;
+    } = {},
+  ) => {
     const id = randomUUID();
     await db.coDesignSession.create({
       data: {
@@ -179,11 +188,15 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     });
     return id;
   };
-  const evidence = async (sessionId: string, sourceParticipantId: string | null = null) => {
+  const evidence = async (
+    sessionId: string,
+    sourceParticipantId: string | null = null,
+    where = scope,
+  ) => {
     const id = randomUUID();
     await db.evidence.create({
       data: {
-        ...scope,
+        ...where,
         id,
         sessionId,
         evidenceType: 'statement',
@@ -261,13 +274,13 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     return id;
   };
   /** In the session itself, with a file in storage. */
-  const upload = async (sessionId: string) => {
+  const upload = async (sessionId: string, where = scope) => {
     const id = randomUUID();
-    const storageKey = `${organisationId}/resource/${id}`;
+    const storageKey = `${where.organisationId}/resource/${id}`;
     await db.resource.create({
       data: {
         id,
-        workspaceId,
+        workspaceId: where.workspaceId,
         sessionId,
         title: secret,
         resourceType: 'file',
@@ -283,7 +296,7 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     type: 'co_design_session' | 'record',
     id: string,
     using = service,
-    place = workspaceId,
+    place: Place = workspaceId,
   ) => {
     const { plan } = await using.preview(place, type, id, principal);
     await using.erase(place, type, id, plan, principal);
@@ -1204,6 +1217,100 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
       finish.open();
       await Promise.allSettled([settled, changed]);
       await undo();
+    }
+  });
+
+  it('lets an owner erase from their own workspace at any time, once it is not in use', async () => {
+    await new PersonalWorkspacesService(db).ensure(user);
+    const own = await db.workspace.findFirstOrThrow({
+      where: { organisation: { personalOwnerId: user.id } },
+    });
+    const place = { ownerId: user.id };
+    const mine = { organisationId: own.organisationId, workspaceId: own.id };
+    try {
+      const id = await session({ ...mine, status: 'open', closedAt: null });
+      const erase = () => confirm('co_design_session', id, service, place);
+      await expect(erase()).rejects.toMatchObject({
+        response: { error: { code: 'SESSION_OPEN' } },
+      });
+      await db.coDesignSession.update({
+        where: { id },
+        data: { status: 'closed', closedAt: new Date() },
+      });
+
+      const [institutional, x] = [await session(), 'x'];
+      const refusal = { status: 404 };
+      await expect(
+        service.erase(place, 'co_design_session', institutional, x, principal),
+      ).rejects.toMatchObject(refusal);
+      await expect(
+        service.erase(own.id, 'co_design_session', id, x, principal),
+      ).rejects.toMatchObject(refusal);
+
+      // The same safeguards as for an institution.
+      const { plan } = await service.preview(place, 'co_design_session', id, principal);
+      const here = await evidence(id, null, mine);
+      await expect(
+        service.erase(place, 'co_design_session', id, plan, principal),
+      ).rejects.toMatchObject({ response: { error: { code: 'PLAN_CHANGED' } } });
+      const restricted = randomUUID();
+      await db.knowledgeEntity.create({
+        data: {
+          ...mine,
+          ...by,
+          id: restricted,
+          entityType: 'topic',
+          canonicalLabel: 'Restricted',
+          ontologyVersion: '1',
+          communityRestrictionId: randomUUID(),
+        },
+      });
+      await db.entityAlias.create({
+        data: {
+          id: randomUUID(),
+          entityId: restricted,
+          aliasText: 'What they call it',
+          sourceEvidenceId: here,
+          contributedById: admin.id,
+        },
+      });
+      await expect(erase()).rejects.toMatchObject({
+        response: { error: { code: 'COMMUNITY_RESTRICTED' } },
+      });
+      await db.entityAlias.deleteMany({ where: { sourceEvidenceId: here } });
+      const key = await upload(id, mine);
+      stuck.add(key);
+
+      await erase();
+      expect(await db.coDesignSession.count({ where: { id } })).toBe(0);
+      const [event] = await db.auditEvent.findMany({ where: { subjectId: id } });
+      expect(event).toMatchObject({
+        action: 'co_design_session.erased',
+        metadata: { workspaceId: own.id },
+      });
+      expect((await retention.view(place)).unfinished).toMatchObject([{ filesLeft: 1 }]);
+      stuck.clear();
+      await tryAgain((await erasureOf(id)).id);
+      expect(files.has(key)).toBe(false);
+      expect((await retention.view(place)).unfinished).toEqual([]);
+    } finally {
+      const inside = { organisationId: own.organisationId };
+      const erasures = await db.erasure.findMany({ where: inside, select: { id: true } });
+      const erasureId = { in: erasures.map(({ id }) => id) };
+      await db.auditEvent.deleteMany({ where: { OR: [{ erasureId }, { subjectId: erasureId }] } });
+      await db.erasure.deleteMany({ where: inside });
+      await db.knowledgeEntity.deleteMany({ where: inside });
+      await db.resource.deleteMany({ where: { workspaceId: own.id } });
+      await db.coDesignSession.deleteMany({ where: inside });
+      await db.roleAssignment.deleteMany({
+        where: { OR: [inside, { workspaceId: own.id }] },
+      });
+      await db.workspaceMembership.deleteMany({ where: { workspaceId: own.id } });
+      await db.organisationMembership.deleteMany({ where: inside });
+      await db.workspace.deleteMany({ where: { id: own.id } });
+      await db.subscription.deleteMany({ where: inside });
+      await db.billingAccount.deleteMany({ where: inside });
+      await db.organisation.deleteMany({ where: { id: own.organisationId } });
     }
   });
 

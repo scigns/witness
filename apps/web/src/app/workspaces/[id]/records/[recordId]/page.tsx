@@ -16,13 +16,16 @@
  */
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { use, useCallback, useEffect, useState } from 'react';
 
 import type { RecordDetail, ReviewAction } from '@witness/contracts';
 
 import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
+import { DeleteOwnItem } from '@/components/erasure-confirmation';
 import { Button, Card, ErrorNotice, NotImplemented, StateBadge } from '@/components/ui';
 
 export default function RecordPage({
@@ -33,6 +36,8 @@ export default function RecordPage({
   const { id: workspaceId, recordId: id } = use(params);
   const recordsPath = `/workspaces/${workspaceId}/records`;
   const { user, ready } = useSession();
+  const { currentUser } = useAuth();
+  const router = useRouter();
 
   const [record, setRecord] = useState<RecordDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -333,6 +338,15 @@ export default function RecordPage({
           phase="Phase 5"
         />
       </section>
+
+      {currentUser?.workspaces.some((w) => w.id === workspaceId && w.personal) === true && (
+        <DeleteOwnItem
+          type="record"
+          id={id}
+          title={record.title}
+          onDeleted={() => router.replace(recordsPath)}
+        />
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 /**
  * Erasing what a retention period has ended for, once an administrator
- * confirms it.
+ * confirms it, and anything in a personal workspace whenever its owner does.
  *
  * Everything gathered in a session goes with it, and whatever was drawn only
  * from it: transcripts, summaries, outcomes, reports, uploads and knowledge.
@@ -13,7 +13,7 @@
  * touch a file, because nothing can bring a deleted file back.
  *
  * It is refused while an item is on hold, is not due, or supports knowledge
- * that a community has restricted: that is not the institution's alone to
+ * that a community has restricted: that is no one person's or institution's to
  * destroy, and Witness cannot yet record the community's agreement.
  */
 
@@ -55,6 +55,7 @@ import {
   type KnowledgePlan,
   type Tx,
 } from './erasure-plan.js';
+import { findPlace, type Place } from './place.js';
 
 const TIMEOUT_MS = 60_000;
 
@@ -68,14 +69,14 @@ export class ErasureService {
   ) {}
 
   async preview(
-    workspaceId: string,
+    place: Place,
     type: RetainedType,
     id: string,
     principal: Principal,
   ): Promise<ErasurePreviewView> {
     return this.prisma.$transaction(
       async (tx) => {
-        const plan = await planErasure(tx, workspaceId, type, id, principal.subject);
+        const plan = await planErasure(tx, place, type, id, principal.subject);
         this.requireStorageFor(plan);
         return {
           plan: plan.digest,
@@ -90,7 +91,7 @@ export class ErasureService {
 
   /** `reviewed` is the plan this person was shown, and is confirming. */
   async erase(
-    workspaceId: string,
+    place: Place,
     type: RetainedType,
     id: string,
     reviewed: string,
@@ -101,9 +102,10 @@ export class ErasureService {
     const erasureId = randomUUID();
     await this.prisma.$transaction(
       async (tx) => {
+        const { id: workspaceId } = await findPlace(tx, place);
         await lockAuthority(tx, principal, workspaceId);
         await lockKnowledge(tx, workspaceId, 'alone');
-        const plan = await planErasure(tx, workspaceId, type, id, principal.subject);
+        const plan = await planErasure(tx, place, type, id, principal.subject);
         if (plan.digest !== reviewed) {
           throw refused(
             'PLAN_CHANGED',
@@ -112,7 +114,7 @@ export class ErasureService {
         }
         this.requireStorageFor(plan);
         // Asked again now that nothing can change beneath it.
-        await this.requireAuthority(tx, principal, workspaceId);
+        await this.requireAuthority(tx, principal, place);
 
         const { organisationId } = plan;
         const graphEventId = tellsGraph(plan.knowledge) ? randomUUID() : null;
@@ -195,18 +197,29 @@ export class ErasureService {
     });
   }
 
-  private async requireAuthority(tx: Tx, principal: Principal, workspaceId: string): Promise<void> {
+  private async requireAuthority(tx: Tx, principal: Principal, place: Place): Promise<void> {
     const account = await tx.user.findFirst({
       where: { id: principal.subject.replace(/^user:/u, ''), accountState: 'active' },
       select: { id: true },
     });
-    const { allowed } = await this.authorization
-      .within(tx)
-      .decide(principal, 'workspace:erase', { type: 'workspace', workspaceId });
-    if (account !== null && allowed) return;
+    if (account !== null && (await this.mayErase(tx, principal, place, account.id))) return;
     throw new ForbiddenException({
       error: { code: 'FORBIDDEN', message: 'You may no longer delete this. Nothing was deleted.' },
     });
+  }
+
+  /** An owner decides for their own workspace, and for no other. */
+  private async mayErase(
+    tx: Tx,
+    principal: Principal,
+    place: Place,
+    accountId: string,
+  ): Promise<boolean> {
+    if (typeof place !== 'string') return place.ownerId === accountId;
+    const { allowed } = await this.authorization
+      .within(tx)
+      .decide(principal, 'workspace:erase', { type: 'workspace', workspaceId: place });
+    return allowed;
   }
 }
 

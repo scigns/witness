@@ -13,6 +13,7 @@ import { useEffect, useState } from 'react';
 import { ApiError, authApi } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { DataDownload } from '@/components/data-download';
+import { OwnRetentionControl } from '@/components/retention-control';
 import { Avatar, Button, Card, ErrorNotice } from '@/components/ui';
 
 export default function ProfilePage() {
@@ -38,6 +39,8 @@ export default function ProfilePage() {
   if (status !== 'authenticated' || currentUser === null) {
     return <ErrorNotice message="Sign in to see your profile." />;
   }
+
+  const hasPersonalWorkspace = currentUser.workspaces.some((w) => w.personal);
 
   const save = async () => {
     setSaving(true);
@@ -103,7 +106,8 @@ export default function ProfilePage() {
         </div>
       </Card>
 
-      <PersonalDataExport hasPersonalWorkspace={currentUser.workspaces.some((w) => w.personal)} />
+      <PersonalDataExport hasPersonalWorkspace={hasPersonalWorkspace} />
+      {hasPersonalWorkspace && <OwnRetentionControl />}
     </div>
   );
 }

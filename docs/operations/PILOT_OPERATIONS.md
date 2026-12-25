@@ -285,6 +285,9 @@ page. What is older is listed there. Nothing is deleted when the period ends: an
 each item, or puts it on hold with a reason, for example while it is under appeal. A program with no
 period lists nothing, so set one that meets your statutory obligations.
 
+A personal workspace is not covered by this. Its owner deletes what they choose, when they choose, and
+a period they set in My profile only reminds them. What follows applies to those deletions too.
+
 Deleting a session cannot be undone. It removes everything in it, its files, and knowledge drawn only
 from it. Knowledge that other sessions also support is hidden, and goes to the review queue until a
 reviewer confirms it on the evidence that is left. Who did what and when stays in the audit history,

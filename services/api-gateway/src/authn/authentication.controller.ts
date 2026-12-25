@@ -23,8 +23,12 @@ import {
   Get,
   HttpCode,
   Inject,
+  Param,
+  ParseEnumPipe,
+  ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -32,9 +36,18 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 
-import { updateOwnProfileRequestSchema, type CurrentUserView } from '@witness/contracts';
+import {
+  confirmErasureRequestSchema,
+  setRetentionPeriodRequestSchema,
+  updateOwnProfileRequestSchema,
+  type CurrentUserView,
+  type ErasurePreviewView,
+  type RetainedType,
+  type RetentionView,
+} from '@witness/contracts';
 import type { WitnessConfig } from '@witness/config';
 
+import type { Principal } from '../authz/authorization.port.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 import {
   AuthenticationDeniedError,
@@ -46,6 +59,9 @@ import { IdentityProviderPort } from './identity-provider.port.js';
 import { PersonalExportService } from '../personal-workspaces/personal-export.service.js';
 import { PersonalWorkspacesService } from '../personal-workspaces/personal-workspaces.service.js';
 import { startDownload } from '../exports/zip-download.js';
+import { ErasureService } from '../retention/erasure.service.js';
+import { RETAINED_TYPE_PARAM } from '../retention/retention.controller.js';
+import { RetentionService } from '../retention/retention.service.js';
 import { SessionService } from './session.service.js';
 import { BROWSER_SESSION_COOKIE, sessionToken } from './browser-session.js';
 
@@ -218,6 +234,8 @@ export class CurrentUserController {
     private readonly sessions: SessionService,
     private readonly personalWorkspaces: PersonalWorkspacesService,
     private readonly personalExport: PersonalExportService,
+    private readonly retention: RetentionService,
+    private readonly erasure: ErasureService,
   ) {}
 
   @Get()
@@ -263,9 +281,73 @@ export class CurrentUserController {
   /** The signed-in person's copy of their own data. It has no input: it can only ever be theirs. */
   @Get('export')
   async exportPersonalData(@Req() request: Request, @Res() response: Response): Promise<void> {
-    const userId = await this.requireSessionUserId(request);
-    const owner = toCurrentUserView(await this.authentication.getCurrentUser(userId));
+    const owner = await this.requireOwner(request);
     await this.personalExport.write(owner, () => startDownload(response, 'witness-my-data'));
+  }
+
+  /** What is past the period the owner set for themselves. */
+  @Get('personal-workspace/retention')
+  async personalRetention(@Req() request: Request): Promise<RetentionView> {
+    return this.retention.view({ ownerId: (await this.requireOwner(request)).id });
+  }
+
+  @Put('personal-workspace/retention')
+  async setPersonalRetention(
+    @Req() request: Request,
+    @Body() body: unknown,
+  ): Promise<RetentionView> {
+    const owner = await this.requireOwner(request);
+    const parsed = setRetentionPeriodRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: 'Give a whole number of months from 1 to 1200, or none.',
+        },
+      });
+    }
+    return this.retention.setPeriod({ ownerId: owner.id }, parsed.data.months, principalOf(owner));
+  }
+
+  /** What would go, for the owner about to confirm it. Refused if it may not. */
+  @Get('personal-workspace/items/:type/:itemId/erasure')
+  async previewPersonalErasure(
+    @Req() request: Request,
+    @Param('type', new ParseEnumPipe(RETAINED_TYPE_PARAM)) type: RetainedType,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+  ): Promise<ErasurePreviewView> {
+    const owner = await this.requireOwner(request);
+    return this.erasure.preview({ ownerId: owner.id }, type, itemId, principalOf(owner));
+  }
+
+  /** The owner's confirmation of what they were shown. It cannot be undone, and needs no period to have ended. */
+  @Post('personal-workspace/items/:type/:itemId/erasure')
+  @HttpCode(200)
+  async erasePersonal(
+    @Req() request: Request,
+    @Param('type', new ParseEnumPipe(RETAINED_TYPE_PARAM)) type: RetainedType,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Body() body: unknown,
+  ): Promise<RetentionView> {
+    const owner = await this.requireOwner(request);
+    const parsed = confirmErasureRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: 'Look at what will be deleted before you confirm it.',
+        },
+      });
+    }
+    const place = { ownerId: owner.id };
+    await this.erasure.erase(place, type, itemId, parsed.data.plan, principalOf(owner));
+    return this.retention.view({ ownerId: owner.id });
+  }
+
+  /** The account signed in, refused if it is suspended or closed. */
+  private async requireOwner(request: Request): Promise<CurrentUserView> {
+    const userId = await this.requireSessionUserId(request);
+    return toCurrentUserView(await this.authentication.getCurrentUser(userId));
   }
 
   private async requireSessionUserId(request: Request): Promise<string> {
@@ -290,6 +372,10 @@ export class CurrentUserController {
 
     return session.userId;
   }
+}
+
+function principalOf({ id, displayName }: CurrentUserView): Principal {
+  return { subject: `user:${id}`, displayName, kind: 'human', roles: [] };
 }
 
 function toCurrentUserView(currentUser: CurrentUserResult): CurrentUserView {

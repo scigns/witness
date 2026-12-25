@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 
 import type {
   ErasurePreviewView,
@@ -10,6 +10,7 @@ import type {
 } from '@witness/contracts';
 
 import { api, ApiError, type ActingUser } from '@/lib/api';
+import { ErasureConfirmation } from './erasure-confirmation';
 import { Button, Card, ErrorNotice } from './ui';
 
 const INPUT = 'rounded border border-[var(--color-line)] bg-[var(--color-paper)] px-2 py-1';
@@ -17,8 +18,62 @@ const MESSAGE = 'Something went wrong. Nothing was changed.';
 /** The answer never came, so it may well have been deleted. */
 const UNKNOWN = 'Something went wrong. Reload the page to see whether it was deleted.';
 
+interface RetentionActions {
+  readonly get: () => Promise<RetentionView>;
+  readonly setPeriod: (months: number | null) => Promise<RetentionView>;
+  readonly preview: (item: RetentionItemView) => Promise<ErasurePreviewView>;
+  readonly erase: (item: RetentionItemView, plan: string) => Promise<RetentionView>;
+  /** Left out for an owner, whom nobody else can ask to keep something. */
+  readonly setHold?: (item: RetentionItemView, reason: string | null) => Promise<RetentionView>;
+}
+
+const OWN: RetentionActions = {
+  get: () => api.getOwnRetention(),
+  setPeriod: (months) => api.setOwnRetentionPeriod({ months }),
+  preview: (item) => api.previewOwnErasure(item),
+  erase: (item, plan) => api.eraseOwnItem(item, { plan }),
+};
+
 /** Lets an administrator say how long a program keeps things, and see what is past that. */
 export function RetentionControl({ workspaceId, user }: { workspaceId: string; user: ActingUser }) {
+  const actions = useMemo<RetentionActions>(
+    () => ({
+      get: () => api.getRetention(workspaceId, user),
+      setPeriod: (months) => api.setRetentionPeriod(workspaceId, { months }, user),
+      preview: (item) => api.previewErasure(workspaceId, item, user),
+      erase: (item, plan) => api.eraseItem(workspaceId, item, { plan }, user),
+      setHold: (item, reason) => api.setRetentionHold(workspaceId, item, { reason }, user),
+    }),
+    [workspaceId, user],
+  );
+  return (
+    <RetentionPanel heading="How long to keep things" actions={actions}>
+      Set a period to list closed sessions and records that are older than it. Nothing is deleted
+      until you confirm it.
+    </RetentionPanel>
+  );
+}
+
+/** The same for a personal workspace, where the period is only its owner's reminder. */
+export function OwnRetentionControl() {
+  return (
+    <RetentionPanel heading="Old items in my personal workspace" actions={OWN}>
+      Set a period to be shown closed sessions and records that are older than it. Nothing is
+      deleted until you confirm it. You can also delete any session or record from its own page, at
+      any time.
+    </RetentionPanel>
+  );
+}
+
+function RetentionPanel({
+  heading,
+  actions,
+  children,
+}: {
+  heading: string;
+  actions: RetentionActions;
+  children: ReactNode;
+}) {
   const [retention, setRetention] = useState<RetentionView | null>(null);
   const [months, setMonths] = useState('');
   const [busy, setBusy] = useState(false);
@@ -31,8 +86,8 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
 
   useEffect(() => {
     let cancelled = false;
-    api
-      .getRetention(workspaceId, user)
+    actions
+      .get()
       .then((view) => {
         if (!cancelled) show(view);
       })
@@ -44,7 +99,7 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, user]);
+  }, [actions]);
 
   const change = async (
     request: () => Promise<RetentionView>,
@@ -67,7 +122,7 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
     setBusy(true);
     setError(null);
     try {
-      return await api.previewErasure(workspaceId, item, user);
+      return await actions.preview(item);
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : MESSAGE);
       return null;
@@ -78,25 +133,17 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
 
   const save = (event: FormEvent) => {
     event.preventDefault();
-    void change(() =>
-      api.setRetentionPeriod(
-        workspaceId,
-        { months: months.trim() === '' ? null : Number(months) },
-        user,
-      ),
-    );
+    void change(() => actions.setPeriod(months.trim() === '' ? null : Number(months)));
   };
 
+  const { setHold } = actions;
   return (
     <section aria-labelledby="retention-heading" className="space-y-3">
       <h2 id="retention-heading" className="text-lg font-semibold">
-        How long to keep things
+        {heading}
       </h2>
       <Card className="space-y-4">
-        <p className="text-sm text-[var(--color-ink-muted)]">
-          Set a period to list closed sessions and records that are older than it. Nothing is
-          deleted until you confirm it.
-        </p>
+        <p className="text-sm text-[var(--color-ink-muted)]">{children}</p>
         {error !== null && <ErrorNotice message={error} />}
         {retention !== null && (
           <>
@@ -129,13 +176,9 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
                     key={item.id}
                     item={item}
                     busy={busy}
-                    onHold={(reason) =>
-                      change(() => api.setRetentionHold(workspaceId, item, { reason }, user))
-                    }
+                    onHold={setHold && ((reason) => change(() => setHold(item, reason)))}
                     onPreview={() => preview(item)}
-                    onErase={(plan) =>
-                      change(() => api.eraseItem(workspaceId, item, { plan }, user), UNKNOWN)
-                    }
+                    onErase={(plan) => change(() => actions.erase(item, plan), UNKNOWN)}
                   />
                 ))}
               </ul>
@@ -171,7 +214,7 @@ function RetentionItem({
 }: {
   item: RetentionItemView;
   busy: boolean;
-  onHold: (reason: string | null) => Promise<boolean>;
+  onHold?: ((reason: string | null) => Promise<boolean>) | undefined;
   onPreview: () => Promise<ErasurePreviewView | null>;
   onErase: (plan: string) => Promise<boolean>;
 }) {
@@ -186,7 +229,7 @@ function RetentionItem({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (reason !== null && (await onHold(reason))) setReason(null);
+    if (reason !== null && (await onHold?.(reason))) setReason(null);
   };
 
   return (
@@ -201,7 +244,7 @@ function RetentionItem({
         {item.holdReason !== null ? (
           <Button
             disabled={busy}
-            onClick={() => void onHold(null)}
+            onClick={() => void onHold?.(null)}
             aria-label={`Release the hold on ${item.title}`}
           >
             Release hold
@@ -210,9 +253,11 @@ function RetentionItem({
           reason === null &&
           erasing === null && (
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => setReason('')} aria-label={`Put ${item.title} on hold`}>
-                Put on hold
-              </Button>
+              {onHold && (
+                <Button onClick={() => setReason('')} aria-label={`Put ${item.title} on hold`}>
+                  Put on hold
+                </Button>
+              )}
               <Button
                 disabled={busy}
                 onClick={() => void onPreview().then(setErasing)}
@@ -226,19 +271,14 @@ function RetentionItem({
       </div>
       {item.holdReason !== null && <p className="break-words">On hold: {item.holdReason}</p>}
       {erasing !== null && (
-        <div role="group" aria-label={`Confirm deleting ${item.title}`} className="space-y-2">
-          <p>{whatGoes(item, erasing)}</p>
-          <p>
-            This cannot be undone. The audit history keeps who did what and when, without what it
-            said. Copies already downloaded, and backups, are not changed.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="danger" disabled={busy} onClick={() => void erase(erasing.plan)}>
-              Delete for good
-            </Button>
-            <Button onClick={() => setErasing(null)}>Cancel</Button>
-          </div>
-        </div>
+        <ErasureConfirmation
+          title={item.title}
+          type={item.type}
+          preview={erasing}
+          busy={busy}
+          onErase={() => void erase(erasing.plan)}
+          onCancel={() => setErasing(null)}
+        />
       )}
       {item.holdReason === null && reason !== null && (
         <form onSubmit={(event) => void submit(event)} className="flex flex-wrap items-end gap-2">
@@ -261,45 +301,9 @@ function RetentionItem({
   );
 }
 
-const KINDS: readonly (readonly [string, string, string])[] = [
-  ['SessionParticipant', 'participant', 'participants'],
-  ['Evidence', 'piece of evidence', 'pieces of evidence'],
-  ['EvidenceAttachment', 'recording or upload', 'recordings and uploads'],
-  ['Transcript', 'transcript', 'transcripts'],
-  ['Decision', 'decision', 'decisions'],
-  ['Commitment', 'commitment', 'commitments'],
-  ['ActionItem', 'action', 'actions'],
-  ['Report', 'report', 'reports'],
-  ['Resource', 'resource', 'resources'],
-  ['KnowledgeAssertion', 'piece of knowledge', 'pieces of knowledge'],
-];
-
 function whatIsLeft({ type, confirmedAt, filesLeft }: UnfinishedErasureView): string {
   const day = new Date(confirmedAt).toLocaleDateString(undefined, { dateStyle: 'medium' });
   const files = filesLeft === 1 ? 'one file' : `${filesLeft} files`;
   const what = filesLeft === 0 ? 'its copy in the knowledge graph' : files;
   return `A ${type === 'record' ? 'record' : 'session'} deleted on ${day}: Witness is still removing ${what}, and keeps trying until it is gone.`;
-}
-
-function whatGoes(item: RetentionItemView, preview: ErasurePreviewView): string {
-  const { erased, quarantinedKnowledge, untraceableUploads } = preview;
-  if (item.type === 'record') return 'This deletes the record.';
-  const parts = KINDS.flatMap(([kind, one, many]) => {
-    const count = erased[kind] ?? 0;
-    return count === 0 ? [] : [`${count} ${count === 1 ? one : many}`];
-  });
-  const list = new Intl.ListFormat('en', { type: 'conjunction' }).format(parts);
-  return [
-    parts.length === 0
-      ? 'This deletes the session and everything in it.'
-      : `This deletes the session and everything in it: ${list}.`,
-    quarantinedKnowledge > 0
-      ? 'Knowledge that other sessions also support is hidden until a reviewer confirms it again.'
-      : '',
-    untraceableUploads > 0
-      ? 'Uploads removed from this program earlier may have been part of it. Their titles stay in the audit history.'
-      : '',
-  ]
-    .join(' ')
-    .trim();
 }
