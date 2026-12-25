@@ -15,6 +15,7 @@ import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import type { Writable } from 'node:stream';
 
+import { batches } from '../exports/batches.js';
 import { ZipDownload } from '../exports/zip-download.js';
 import {
   collectWorkspace,
@@ -33,8 +34,6 @@ import { StoragePort } from '../storage/storage.port.js';
 import { resolveStoredContent } from '../storage/storage.service.js';
 
 const COLLECT_TIMEOUT_MS = 60_000;
-/** Well under PostgreSQL's limit on parameters in one statement. */
-const IDS_PER_QUERY = 10_000;
 
 const README = `Your Witness data
 =================
@@ -59,15 +58,17 @@ This is a copy for your own records. It includes what a participant told you
 only while they agree to participate and to internal use. A recording or an
 upload, its transcript, AI summaries and knowledge drawn from it each also need
 their agreement to that use. If they withdrew or did not agree, the item is
-left out, and so is any report that lists it as a source. Knowledge that a
-community has restricted is left out too.
+left out, and so is any report that lists it as a source. The same goes for
+evidence that was itself withdrawn, and for evidence that came from a
+participant but no longer records which one. Knowledge that a community has
+restricted is left out too.
 
 It is not permission to quote, report or publish anything. Those need their
 own consent, which can change after this copy was made.
 
 What people wrote in their own words, such as a decision, a report or a title,
-is included as written. So is evidence not linked to a participant: Witness
-has nobody's consent to check it against.
+is included as written, even if it repeats what a participant said. So is
+evidence that never came from a participant, such as your own observations.
 
 Checksums and audit hashes
 --------------------------
@@ -414,10 +415,6 @@ function exportedActor(actor: Actor, ownerId: string): unknown {
     kind: actor.kind,
     displayName: isParticipantActor(actor.subject) ? 'A participant' : 'Another person',
   };
-}
-
-function* batches(ids: readonly string[]): Generator<string[]> {
-  for (let at = 0; at < ids.length; at += IDS_PER_QUERY) yield ids.slice(at, at + IDS_PER_QUERY);
 }
 
 function kebab(model: string): string {

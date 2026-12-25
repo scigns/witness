@@ -9,8 +9,11 @@
  * further use needs the consent it needed when it was made.
  */
 
+import type { EvidenceAttributionMode } from '@witness/domain';
+
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
+import { batches } from './batches.js';
 import { fieldsOf } from './model-fields.js';
 import type { ExportTransaction, Row, Sections } from './workspace-content.js';
 
@@ -59,8 +62,14 @@ export async function withholdByConsent(
   const ids = new Set<string>();
   const notForAi = new Set<string>();
   const notForKnowledge = new Set<string>();
+  const lostParticipant = await withLostParticipant(tx, sections['Evidence'] ?? []);
   sections['Evidence'] = (sections['Evidence'] ?? []).map((row) => {
     const { sourceParticipantId, consentBasis: _basis, withdrawalReason: _reason, ...kept } = row;
+    // Withdrawn on its own, whatever its participant still agrees to.
+    if (row['withdrawnAt'] !== null || lostParticipant.has(row.id)) {
+      ids.add(row.id);
+      return kept as Row;
+    }
     if (typeof sourceParticipantId !== 'string') return kept as Row;
 
     const may = permissions.get(sourceParticipantId);
@@ -115,6 +124,42 @@ export async function withholdByConsent(
     withheldParticipant(row, permissions.get(row.id)?.use === true),
   );
   return { counts, ids };
+}
+
+/** Evidence of these kinds has no participant whose consent could be asked. */
+const NEVER_A_PARTICIPANTS: ReadonlySet<unknown> = new Set<EvidenceAttributionMode>([
+  'facilitator_observation',
+  'institutional_source',
+  'unattributed',
+]);
+
+/**
+ * Evidence that came from a participant and no longer says which. Nobody's
+ * consent can be checked, and that must not read as nobody's being needed. A
+ * correction can turn it into evidence of a kind that never had one, so its
+ * own history is asked as well.
+ */
+async function withLostParticipant(
+  tx: ExportTransaction,
+  evidence: readonly Row[],
+): Promise<Set<string>> {
+  const unlinked = evidence.filter((row) => row['sourceParticipantId'] === null);
+  const lost = new Set(
+    unlinked.filter((row) => !NEVER_A_PARTICIPANTS.has(row['attributionMode'])).map(({ id }) => id),
+  );
+  for (const some of batches(unlinked.map(({ id }) => id))) {
+    const events = await tx.auditEvent.findMany({
+      where: { subjectType: 'evidence', subjectId: { in: some } },
+      select: { subjectId: true, metadata: true },
+    });
+    for (const { subjectId, metadata } of events) {
+      const { sourceParticipantId = '', changedFields = '' } = metadata as Record<string, string>;
+      // A correction records that the participant changed, not from whom.
+      const changed = changedFields.split(',').includes('sourceParticipantId');
+      if (sourceParticipantId !== '' || changed) lost.add(subjectId);
+    }
+  }
+  return lost;
 }
 
 async function permissionsOf(

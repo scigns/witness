@@ -68,8 +68,12 @@ are neither needed for the copy nor implied by it, and the README says so.
 - A participant's account appears only if they are named, visible to all and consenting. Evidence
   says who gave it only if it is attributed, not restricted, and they still agree to attributed
   quotation.
-- Text a person wrote, such as a decision, is included as written. So is evidence with no
-  participant recorded, because there is no consent to check. The README says both.
+- Evidence that was itself withdrawn is left out in the same way, whatever its participant still
+  agrees to. So is evidence that came from a participant and no longer records which, read from its
+  own history as well as its attribution. Evidence that never had a participant is included.
+- **Accepted limitation:** text a person wrote, such as a decision, is included as written, even if
+  it repeats what a participant said. Witness does not record what such text drew on, so this is
+  left to later governance and provenance work. The README says so.
 
 **Provenance.** Audit hashes are of the original records and the manifest's checksums are of the
 files. An event that lost details is marked `redacted` and cannot be rehashed. Its id is omitted,

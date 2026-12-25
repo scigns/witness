@@ -259,6 +259,106 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
     db.$transaction((tx) =>
       appendAuditEvent(tx, subjectType, subjectId, { action, actor, metadata }, new Date()),
     );
+  /** Everything that can be drawn from a piece of evidence, however far removed. */
+  const drawFrom = async (sessionId: string, evidenceId: string, secret: string) => {
+    const mine = await personal(owner.id);
+    const { transcriptId } = await recording(evidenceId, secret);
+    const me = await actorOf(owner);
+    await audit('evidence', evidenceId, 'evidence.captured', me, { title: secret });
+
+    await db.sessionSummary.create({
+      data: {
+        id: randomUUID(),
+        sessionId,
+        status: 'ready',
+        sourceEvidenceIds: [evidenceId],
+        generatedText: secret,
+      },
+    });
+    const report = { ...mine, sessionId, createdById: me.id };
+    await db.report.create({
+      data: {
+        ...report,
+        id: randomUUID(),
+        title: secret,
+        facilitatorSynthesis: secret,
+        sources: {
+          create: {
+            ...mine,
+            id: randomUUID(),
+            sessionId,
+            sourceType: 'transcript',
+            sourceId: transcriptId,
+            sourceVersion: 1,
+            sourceStatus: 'ready',
+            includedById: me.id,
+            includedAt: new Date(),
+          },
+        },
+      },
+    });
+    await db.knowledgeCandidateAssertion.create({
+      data: {
+        ...mine,
+        id: randomUUID(),
+        assertionType: 'claim',
+        payload: { text: secret },
+        sourceEvidenceIds: [evidenceId],
+        extractionMethod: 'human',
+        proposedById: me.id,
+      },
+    });
+    const entityId = randomUUID();
+    await db.knowledgeEntity.create({
+      data: {
+        ...mine,
+        id: entityId,
+        entityType: 'topic',
+        canonicalLabel: `Topic of ${evidenceId.slice(0, 8)}`,
+        ontologyVersion: '1',
+        createdById: me.id,
+        aliases: {
+          create: {
+            id: randomUUID(),
+            aliasText: secret,
+            sourceEvidenceId: evidenceId,
+            contributedById: me.id,
+          },
+        },
+      },
+    });
+    // An item that stays, whose history mentions what does not.
+    await audit('knowledge_entity', entityId, 'knowledge_entity.created', me, {
+      from: `x,${evidenceId}`,
+      note: secret,
+    });
+  };
+  /** Nothing of it is exported, and the manifest counts each kind without naming any. */
+  const expectLeftOut = async (evidenceId: string, secret: string) => {
+    const copy = await download(owner);
+    expect(copy.raw).not.toContain(secret);
+    expect(copy.raw).not.toContain(evidenceId);
+    expect(copy.read('workspace/knowledge-entity.json')).toContainEqual(
+      expect.objectContaining({
+        canonicalLabel: `Topic of ${evidenceId.slice(0, 8)}`,
+        aliases: [],
+      }),
+    );
+    const { withheld: counts } = copy.read<{ withheld: Record<string, number> }>('manifest.json');
+    for (const model of [
+      'Evidence',
+      'EvidenceAttachment',
+      'Transcript',
+      'SessionSummary',
+      'Report',
+      'ReportSource',
+      'KnowledgeCandidateAssertion',
+      'EntityAlias',
+    ]) {
+      expect(counts[model], model).toBeGreaterThan(0);
+    }
+    return copy;
+  };
 
   beforeAll(async () => {
     await db.source.create({
@@ -551,7 +651,6 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
     ['refused internal use', everyUse.filter((use) => use !== 'internal_use'), {}, {}],
     ['refused to participate', everyUse.filter((use) => use !== 'participation'), {}, {}],
   ])('leaves out everything from a participant who %s', async (_why, allows, details, consent) => {
-    const mine = await personal(owner.id);
     const secret = `secret-${randomUUID()}`;
     const sessionId = await session();
     const participantId = await participant(
@@ -561,106 +660,80 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
       consent,
     );
     const evidenceId = await evidence(sessionId, participantId, { title: secret, content: secret });
-    const { transcriptId } = await recording(evidenceId, secret);
-    const me = await actorOf(owner);
-    await audit('evidence', evidenceId, 'evidence.captured', me, { title: secret });
+    await drawFrom(sessionId, evidenceId, secret);
 
-    // Everything drawn from it, however far removed.
-    await db.sessionSummary.create({
-      data: {
-        id: randomUUID(),
-        sessionId,
-        status: 'ready',
-        sourceEvidenceIds: [evidenceId],
-        generatedText: secret,
-      },
-    });
-    const report = { ...mine, sessionId, createdById: me.id };
-    await db.report.create({
-      data: {
-        ...report,
-        id: randomUUID(),
-        title: secret,
-        facilitatorSynthesis: secret,
-        sources: {
-          create: {
-            ...mine,
-            id: randomUUID(),
-            sessionId,
-            sourceType: 'transcript',
-            sourceId: transcriptId,
-            sourceVersion: 1,
-            sourceStatus: 'ready',
-            includedById: me.id,
-            includedAt: new Date(),
-          },
-        },
-      },
-    });
-    const candidateId = randomUUID();
-    await db.knowledgeCandidateAssertion.create({
-      data: {
-        ...mine,
-        id: candidateId,
-        assertionType: 'claim',
-        payload: { text: secret },
-        sourceEvidenceIds: [evidenceId],
-        extractionMethod: 'human',
-        proposedById: me.id,
-      },
-    });
-    const entityId = randomUUID();
-    await db.knowledgeEntity.create({
-      data: {
-        ...mine,
-        id: entityId,
-        entityType: 'topic',
-        canonicalLabel: 'Mine to keep',
-        ontologyVersion: '1',
-        createdById: me.id,
-        aliases: {
-          create: {
-            id: randomUUID(),
-            aliasText: secret,
-            sourceEvidenceId: evidenceId,
-            contributedById: me.id,
-          },
-        },
-      },
-    });
-    // An item that stays, whose history mentions what does not.
-    await audit('knowledge_entity', entityId, 'knowledge_entity.created', me, {
-      from: `x,${evidenceId}`,
-      note: secret,
-    });
-    const untouched = await evidence(sessionId, null, { attributionMode: 'unattributed' });
+    const { read } = await expectLeftOut(evidenceId, secret);
 
-    const { read, raw } = await download(owner);
-
-    expect(raw).not.toContain(secret);
-    expect(raw).not.toContain(evidenceId);
-    expect(raw).not.toContain(candidateId);
     expect(read('workspace/session-participant.json')).toContainEqual(
       expect.objectContaining({ id: participantId, displayName: 'Restricted participant' }),
     );
-    expect(read('workspace/evidence.json').map((row) => row['id'])).toContain(untouched);
-    expect(read('workspace/knowledge-entity.json')).toContainEqual(
-      expect.objectContaining({ id: entityId, aliases: [] }),
-    );
-    const manifest = read<{ withheld: Record<string, number> }>('manifest.json');
-    for (const model of [
-      'Evidence',
-      'EvidenceAttachment',
-      'Transcript',
-      'SessionSummary',
-      'Report',
-      'ReportSource',
-      'KnowledgeCandidateAssertion',
-      'EntityAlias',
-    ]) {
-      expect(manifest.withheld[model], model).toBeGreaterThan(0);
-    }
   });
+
+  it('leaves out evidence that was itself withdrawn, though its participant still consents', async () => {
+    const secret = `secret-${randomUUID()}`;
+    const sessionId = await session();
+    const participantId = await participant(sessionId, everyUse);
+    const withdrawn = await evidence(sessionId, participantId, {
+      content: secret,
+      reviewStatus: 'withdrawn',
+      withdrawnAt: new Date(),
+    });
+    await drawFrom(sessionId, withdrawn, secret);
+    const kept = await evidence(sessionId, participantId);
+    // Evidence nobody is recorded as giving can be withdrawn too.
+    const observation = await evidence(sessionId, null, {
+      attributionMode: 'facilitator_observation',
+      content: secret,
+      withdrawnAt: new Date(),
+    });
+
+    const { read, raw } = await expectLeftOut(withdrawn, secret);
+
+    expect(raw).not.toContain(observation);
+    expect(read('workspace/evidence.json')).toContainEqual(
+      expect.objectContaining({ id: kept, sourceParticipantId: participantId }),
+    );
+    expect(read('workspace/session-participant.json')).toContainEqual(
+      expect.objectContaining({ id: participantId, displayName: 'Named participant' }),
+    );
+  });
+
+  it.each([
+    ['its capture', 'evidence.captured', (from: string) => ({ sourceParticipantId: from })],
+    ['a correction', 'evidence.corrected', () => ({ changedFields: 'title,sourceParticipantId' })],
+  ] as const)(
+    'leaves out evidence that lost its participant, by %s, and keeps what never had one',
+    async (_where, action, metadata) => {
+      const secret = `secret-${randomUUID()}`;
+      const sessionId = await session();
+      const participantId = await participant(sessionId, everyUse);
+      const lost = await evidence(sessionId, participantId, { content: secret });
+      await drawFrom(sessionId, lost, secret);
+      const me = await actorOf(owner);
+      await audit('evidence', lost, action, me, metadata(participantId));
+      await db.evidence.update({
+        where: { id: lost },
+        data: { sourceParticipantId: null, attributionMode: 'unattributed' },
+      });
+      const sourceless: string[] = [];
+      for (const attributionMode of [
+        'facilitator_observation',
+        'institutional_source',
+        'unattributed',
+      ]) {
+        const id = await evidence(sessionId, null, { attributionMode });
+        await audit('evidence', id, 'evidence.captured', me, { sourceParticipantId: '' });
+        await audit('evidence', id, 'evidence.corrected', me, { changedFields: 'title' });
+        sourceless.push(id);
+      }
+
+      const { read } = await expectLeftOut(lost, secret);
+
+      expect(read('workspace/evidence.json').map((row) => row['id'])).toEqual(
+        expect.arrayContaining(sourceless),
+      );
+    },
+  );
 
   it('leaves out only the uses a participant did not agree to', async () => {
     const mine = await personal(owner.id);
