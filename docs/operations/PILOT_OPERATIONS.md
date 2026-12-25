@@ -296,8 +296,7 @@ recorded in the audit history. The copy leaves out:
 - knowledge a community has restricted, or that is marked confidential or restricted, with the
   evidence behind it. An administrator's role overrides neither this nor participant consent;
 - personal workspaces;
-- the history of items since deleted, which Witness cannot yet attribute to a workspace. Until the
-  retention work solves that, do not describe an export as complete.
+- items since deleted. Their history is included, and says what was deleted, when and by whom.
 
 The file is not encrypted and holds names and email addresses. Hand it over accordingly.
 

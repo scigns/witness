@@ -1,0 +1,59 @@
+/**
+ * Finding the history of items that have since been deleted.
+ *
+ * Deleting an item keeps its audit events, but takes away the row that said
+ * where it was. The event recording the deletion still names what it was
+ * deleted from, and nothing it names can itself be deleted, so the item is
+ * placed by what was recorded and never by a guess. Its hash covers that too.
+ */
+
+import { Prisma } from '@prisma/client';
+import type { AuditAction, AuditSubjectType } from '@witness/domain';
+
+import type { AuditSubjects, ExportTransaction, WorkspaceContent } from './workspace-content.js';
+
+/**
+ * Every action that records a deletion, and what its metadata calls the place
+ * the item was deleted from.
+ */
+export const DELETIONS = {
+  'resource.removed': ['workspaceId'],
+  'evidence_link.removed': ['sessionId'],
+  'outcome_support.removed': ['outcomeId'],
+  'report_source.excluded': ['reportId'],
+  'role_assignment.removed': ['workspaceId', 'organisationId'],
+} as const satisfies Partial<Record<AuditAction, readonly string[]>>;
+
+type Place = (typeof DELETIONS)[keyof typeof DELETIONS][number];
+export type Places = Partial<Record<Place, readonly string[]>>;
+
+/** Only what an export holds: a withheld report's history stays withheld. */
+export function placesIn(workspaceId: string, sections: WorkspaceContent['sections']): Places {
+  const ids = (...models: string[]) =>
+    models.flatMap((model) => (sections[model] ?? []).map(({ id }) => id));
+  return {
+    workspaceId: [workspaceId],
+    sessionId: ids('CoDesignSession'),
+    outcomeId: ids('Decision', 'Commitment', 'ActionItem'),
+    reportId: ids('Report'),
+  };
+}
+
+/** Reads the audit table once, however many places there are. */
+export async function deletedFrom(tx: ExportTransaction, places: Places): Promise<AuditSubjects[]> {
+  const conditions = Object.entries(DELETIONS).flatMap(([action, names]) =>
+    names.flatMap((name) => {
+      const ids = places[name] ?? [];
+      return ids.length === 0
+        ? []
+        : [Prisma.sql`(action = ${action} AND metadata->>${name} = ANY(${[...ids]}::text[]))`];
+    }),
+  );
+  if (conditions.length === 0) return [];
+  return tx.$queryRaw<{ type: AuditSubjectType; ids: string[] }[]>`
+    SELECT subject_type AS type, array_agg(DISTINCT subject_id::text) AS ids
+    FROM audit_event
+    WHERE ${Prisma.join(conditions, ' OR ')}
+    GROUP BY subject_type
+    ORDER BY subject_type`;
+}

@@ -52,9 +52,12 @@ Anything that enumerates organisations must leave personal ones out.
 ### Taking a copy out
 
 The owner can download their account, memberships, profiles and everything in the workspace, with
-provenance and audit history, as one ZIP archive. It holds no institutional content. It is not yet
-complete: see the outstanding requirements. The archive is streamed to its owner, not stored by
-Witness, and not encrypted.
+provenance and audit history, as one ZIP archive. It holds no institutional content. The archive is
+streamed to its owner, not stored by Witness, and not encrypted.
+
+Every export also holds the history of items since deleted. The event recording a deletion names what
+the item was deleted from, so the item is placed by that and never by a guess. The rules below apply
+to that history too: an event that mentions anything withheld loses its detail.
 
 **Permission basis.** The copy is an archive for the owner's own use, so what a participant gave is
 in it only while they agree to participation and `internal_use`, asked of `ConsentPolicyService`
@@ -110,8 +113,6 @@ The founder requires these. They are not built, so no test covers them, and pass
 say nothing about them:
 
 - **Record retention:** how long personal content is kept, and how it is deleted.
-- **History of deleted items:** audit events do not record their workspace, so an export cannot find
-  those of an item that is gone. Part of the retention work.
 - **Ownership continuity:** what happens to the workspace when its owner loses their sign-in, or
   their account is suspended or closed.
 

@@ -15,6 +15,7 @@ import { PrismaService } from '../infrastructure/prisma.service.js';
 import { StoragePort } from '../storage/storage.port.js';
 import { resolveStoredContent } from '../storage/storage.service.js';
 import { batches } from './batches.js';
+import { deletedFrom, placesIn } from './deleted-items.js';
 import {
   collectWorkspace,
   hideActors,
@@ -137,7 +138,10 @@ export class ExportsService {
     }
   }
 
-  /** Everything in one workspace, with the history of it and of `alsoAbout`. */
+  /**
+   * Everything in one workspace, with the history of it, of what was deleted
+   * from it, and of `alsoAbout`.
+   */
   async collect(
     tx: ExportTransaction,
     scope: WorkspaceScope,
@@ -146,7 +150,13 @@ export class ExportsService {
   ): Promise<WorkspaceArchive> {
     const content = await collectWorkspace(tx, scope);
     const { subjects, actorIds } = referencedBy(content.sections);
-    const history = await this.history(tx, [...subjects, ...alsoAbout], name, content.withheld.ids);
+    const deleted = await deletedFrom(tx, placesIn(scope.workspaceId, content.sections));
+    const history = await this.history(
+      tx,
+      [...subjects, ...alsoAbout, ...deleted],
+      name,
+      content.withheld.ids,
+    );
 
     const people: unknown[] = [];
     const hidden = new Set<string>();

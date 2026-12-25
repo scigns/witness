@@ -76,8 +76,7 @@ export function InstitutionalCopyLimits() {
         An administrator’s role does not override what participants or a community agreed to. Words
         from participants who withdrew, or who do not now agree to your own use, are left out with
         anything drawn from them. So is confidential or restricted knowledge, with its evidence.
-        Personal workspaces are never included. For now, the history of deleted items is missing
-        too, so this is not yet a complete copy.
+        Personal workspaces are never included. Of deleted items, only the history is.
       </p>
       <p>
         The file is not encrypted, and holds people’s names and email addresses. Keep it somewhere

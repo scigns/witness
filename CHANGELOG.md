@@ -27,7 +27,9 @@ own subsection, regardless of size — those changes carry obligations for opera
 - Workspace and institutional export: an administrator can download one workspace, or an organisation
   with every workspace they administer. New actions `workspace:export` and `organisation:export` are
   granted to administrators only, and override neither participant consent nor a restriction on
-  knowledge. Not a complete copy while the history of deleted items is missing.
+  knowledge.
+- Personal, workspace and institutional exports now hold the history of items since deleted: what was
+  deleted, when and by whom. The items themselves are not kept.
 - Optional last day of access on a workspace membership, set from the program's Manage page.
 - Ending an organisation membership first shows what the person answers for. Their sessions can be
   given to a colleague, and an administrator can take over their pending invitations.

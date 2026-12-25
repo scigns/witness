@@ -9,7 +9,16 @@
 import { randomUUID } from 'node:crypto';
 import { PassThrough, type Writable } from 'node:stream';
 
-import { toActorId } from '@witness/domain';
+import {
+  excludeReportSource,
+  removeEvidenceLink,
+  removeOutcomeSupport,
+  removeResource,
+  removeRoleAssignment,
+  toActorId,
+  type AuditSubjectType,
+  type PendingAuditEvent,
+} from '@witness/domain';
 import { unzipSync } from 'fflate';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -292,6 +301,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     await db.knowledgeCandidateAssertion.deleteMany({ where: inside });
     await db.knowledgeEntity.deleteMany({ where: inside });
     await db.report.deleteMany({ where: inside });
+    await db.decision.deleteMany({ where: inside });
     await db.coDesignSession.deleteMany({ where: { organisationId } });
     await db.consentTemplate.deleteMany({ where: { organisationId } });
     await db.record.deleteMany({ where: { sourceId } });
@@ -332,7 +342,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     expect(read('workspace/history.json')).toContainEqual(
       expect.objectContaining({ action: 'workspace.data_exported', subjectId: workspace }),
     );
-    expect(read<Json>('manifest.json')['notIncluded']).toContain('history_of_deleted_items');
+    expect(read<Json>('manifest.json')['notIncluded']).toContain('deleted_items');
     expect(raw).not.toContain(secret);
   });
 
@@ -559,6 +569,114 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       expect(raw).toContain(said);
       expect(raw).not.toContain(name);
       expect(raw).not.toContain(historical);
+    }
+  });
+
+  it('holds the history of what was deleted, from here and from nowhere else', async () => {
+    const actor = await actorOf(colleague);
+    const by = { createdById: actor.id };
+    const withheld = await evidence(await participant({ agreed: false }), secret);
+    const agreed = await evidence(await participant({ agreed: true }), 'Still agreed');
+    const [reportId, withheldReportId, decisionId] = [randomUUID(), randomUUID(), randomUUID()];
+    await db.report.create({
+      data: { ...scope, ...by, id: reportId, sessionId, title: 'Kept report' },
+    });
+    await db.report.create({
+      data: {
+        ...scope,
+        ...by,
+        id: withheldReportId,
+        sessionId,
+        title: secret,
+        sources: {
+          create: {
+            ...scope,
+            id: randomUUID(),
+            sessionId,
+            sourceType: 'evidence',
+            sourceId: withheld,
+            sourceVersion: 1,
+            sourceStatus: 'validated',
+            includedById: actor.id,
+            includedAt: now,
+          },
+        },
+      },
+    });
+    await db.decision.create({
+      data: {
+        ...scope,
+
+        id: decisionId,
+        sessionId,
+        title: 'Chosen',
+        statement: 'Chosen',
+        proposedAt: now,
+        proposedById: actor.id,
+      },
+    });
+
+    /** What the services leave behind: no row, and the item's events. */
+    const deleted = async (type: AuditSubjectType, event: PendingAuditEvent) => {
+      const id = randomUUID();
+      const created = { ...event, action: `${type}.created`, metadata: {} } as PendingAuditEvent;
+      for (const pending of [created, event])
+        await db.$transaction((tx) => appendAuditEvent(tx, type, id, pending, now));
+      return id;
+    };
+    const link = (fromEvidenceId: string) =>
+      removeEvidenceLink({ sessionId, fromEvidenceId, toEvidenceId: agreed } as never, actor);
+    const source = (report: string) =>
+      excludeReportSource({ reportId: report, sourceId: agreed } as never, actor);
+    const resource = (workspaceId: string, title: string) =>
+      removeResource({ workspaceId, title } as never, actor);
+    const role = (place: object) =>
+      removeRoleAssignment(
+        { userId: colleague.id, role: 'reviewer', scope: place } as never,
+        actor,
+      );
+
+    const here = [
+      await deleted('evidence_link', link(agreed)),
+      await deleted(
+        'outcome_support',
+        removeOutcomeSupport({ outcomeId: decisionId } as never, actor),
+      ),
+      await deleted('report_source', source(reportId)),
+      await deleted('resource', resource(workspace, 'Old agenda')),
+      await deleted('role_assignment', role({ type: 'workspace', workspaceId: workspace })),
+    ];
+    const linkedToWithheld = await deleted('evidence_link', link(withheld));
+    const inOrganisation = await deleted(
+      'role_assignment',
+      role({ type: 'organisation', organisationId: orgA }),
+    );
+    const elsewhere = [
+      await deleted('report_source', source(withheldReportId)),
+      await deleted('resource', resource(barred, secret)),
+      await deleted('resource', resource(foreignWorkspace, secret)),
+      await deleted('role_assignment', role({ type: 'organisation', organisationId: orgB })),
+    ];
+
+    const one = await exportWorkspace();
+    const history = one.read('workspace/history.json');
+    for (const id of here) {
+      const events = history.filter((event) => event['subjectId'] === id);
+      expect(events).toHaveLength(2);
+      expect(events[1]).toMatchObject({ redacted: false, previousHash: events[0]!['hash'] });
+    }
+    expect(one.raw).not.toContain(inOrganisation);
+    // That a link was removed is said. What it linked is not.
+    expect(history.filter((event) => event['subjectId'] === linkedToWithheld)[1]).toMatchObject({
+      redacted: true,
+      metadata: {},
+    });
+
+    const all = await exportOrganisation();
+    expect(all.read('history.json').map((event) => event['subjectId'])).toContain(inOrganisation);
+    for (const { raw } of [one, all]) {
+      expect(raw).not.toContain(secret);
+      for (const id of [...elsewhere, withheld, withheldReportId]) expect(raw).not.toContain(id);
     }
   });
 
