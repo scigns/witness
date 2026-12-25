@@ -39,9 +39,9 @@ submission.
 Each real institutional engagement gets **its own deployment** (its own
 host, its own database) — not a shared multi-tenant instance. The pilot
 instance currently holds several organisations at once for controlled
-testing only; that is not the rollout topology. See PILOT_OPERATIONS.md's
-"Data portability" section for why one-deployment-per-customer is also what
-makes tenant data provably exportable.
+testing only; that is not the rollout topology. A dedicated deployment does not
+make a database backup the client's data export: see PILOT_OPERATIONS.md's
+"Data portability" section.
 
 ---
 
