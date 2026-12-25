@@ -10,6 +10,8 @@
  */
 
 import type {
+  AddSignInView,
+  SignInsView,
   ActorAttribution,
   ActorKind,
   AddMembershipRequest,
@@ -2778,6 +2780,9 @@ export const authApi = {
   /** Where the browser navigates to start a real sign-in. Not a fetch — a full-page redirect. */
   loginUrl: (returnTo?: string): string =>
     `${BASE_URL}/api/v1/auth/login${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ''}`,
+  /** Asks for the password again, even if this browser is remembered. */
+  confirmUrl: (returnTo: string): string =>
+    `${BASE_URL}/api/v1/auth/login?prompt=login&returnTo=${encodeURIComponent(returnTo)}`,
   registerUrl: (): string => `${BASE_URL}/api/v1/auth/register`,
   forgotPasswordUrl: (): string => `${BASE_URL}/api/v1/auth/forgot-password`,
 
@@ -2834,6 +2839,12 @@ export const authApi = {
 
   /** The signed-in person's copy of their own data, as a ZIP archive. */
   exportPersonalData: (): Promise<Blob> => requestBlob('/api/v1/me/export', null),
+
+  signIns: (): Promise<SignInsView> => request('/api/v1/me/sign-ins', null),
+  /** Where the browser goes next, to prove the sign-in being added. */
+  addSignIn: (): Promise<AddSignInView> => request('/api/v1/me/sign-ins', null, { method: 'POST' }),
+  removeSignIn: (id: string): Promise<SignInsView> =>
+    request(`/api/v1/me/sign-ins/${encodeURIComponent(id)}`, null, { method: 'DELETE' }),
 
   /** A person editing their own profile — same no-guard reasoning as `me`. */
   updateProfile: async (body: UpdateOwnProfileRequest): Promise<CurrentUserView> => {

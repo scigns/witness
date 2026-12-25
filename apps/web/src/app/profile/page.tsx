@@ -14,6 +14,7 @@ import { ApiError, authApi } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { DataDownload } from '@/components/data-download';
 import { OwnRetentionControl } from '@/components/retention-control';
+import { SignIns } from '@/components/sign-ins';
 import { Avatar, Button, Card, ErrorNotice } from '@/components/ui';
 
 export default function ProfilePage() {
@@ -106,6 +107,7 @@ export default function ProfilePage() {
         </div>
       </Card>
 
+      <SignIns />
       <PersonalDataExport hasPersonalWorkspace={hasPersonalWorkspace} />
       {hasPersonalWorkspace && <OwnRetentionControl />}
     </div>

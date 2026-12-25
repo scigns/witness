@@ -12,12 +12,14 @@ import { loadConfigOrExit, type WitnessConfig } from '@witness/config';
 import {
   AuthenticationController,
   CurrentUserController,
+  SignInsController,
 } from './authn/authentication.controller.js';
 import { AuthenticationService } from './authn/authentication.service.js';
 import { DevelopmentIdentityProviderAdapter } from './authn/development-identity-provider.adapter.js';
 import { IdentityProviderPort } from './authn/identity-provider.port.js';
 import { KeycloakOidcAdapter } from './authn/keycloak-oidc.adapter.js';
 import { SessionService } from './authn/session.service.js';
+import { SignInsService } from './authn/sign-ins.service.js';
 import { AuthorizationPort } from './authz/authorization.port.js';
 import { PolicyEngineService } from './authz/policy-engine.service.js';
 import { PolicyEnforcementService } from './authz/policy-enforcement.service.js';
@@ -189,6 +191,7 @@ import { MailerService } from './infrastructure/mailer.js';
     SearchController,
     AuthenticationController,
     CurrentUserController,
+    SignInsController,
     PublicCommercialController,
     BillingController,
     CommercialConfigurationController,
@@ -289,6 +292,7 @@ import { MailerService } from './infrastructure/mailer.js';
     OutcomeSupportService,
     ReportsService,
     SessionService,
+    SignInsService,
     RoleResolutionService,
     PolicyEngineService,
     PolicyEnforcementService,

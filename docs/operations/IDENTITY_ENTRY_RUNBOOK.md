@@ -58,6 +58,11 @@ Self-registration therefore creates an identity at Keycloak but does not grant a
 Witness organisation. An uninvited user receives a safe message explaining that an administrator
 must grant organisation access; matching an email domain never auto-joins an organisation.
 
+Someone signed in can link a second identity to their own account from My profile. Witness asks
+Keycloak for a fresh password both to start and to finish, and relies on the `auth_time` claim in the
+ID token to know that it did. If a realm omits that claim, nobody can add or remove a sign-in. The
+versioned realm sends it. Operators must not link or unlink identities in the database.
+
 No registration or password reset can grant an organisation role, platform role, or
 `payment:settle` authority.
 

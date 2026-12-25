@@ -16,6 +16,12 @@ export interface IssuedSession {
   readonly expiresAt: Date;
 }
 
+/** The sign-in a session came from, and when the provider last checked who it was. */
+export interface SessionOrigin {
+  readonly identityLinkId: string;
+  readonly authenticatedAt: Date | null;
+}
+
 /**
  * "Unknown" (no such token — never issued, or already signed out) and
  * "expired" (a real session, but past `expiresAt`) are different situations
@@ -32,7 +38,7 @@ export type SessionLookupResult =
 export class SessionService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async issue(userId: string, ttlMinutes: number): Promise<IssuedSession> {
+  async issue(userId: string, ttlMinutes: number, from?: SessionOrigin): Promise<IssuedSession> {
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + ttlMinutes * 60_000);
 
@@ -41,6 +47,7 @@ export class SessionService {
         id: randomUUID(),
         tokenHash: sha256(token),
         userId,
+        ...from,
         expiresAt,
       },
     });

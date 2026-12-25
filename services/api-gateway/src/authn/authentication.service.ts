@@ -55,8 +55,13 @@ import { lockOrganisationMembership } from '../infrastructure/membership-lock.he
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
-import { IdentityProviderPort } from './identity-provider.port.js';
+import {
+  IdentityProviderPort,
+  type SignInPrompt,
+  type VerifiedIdentity,
+} from './identity-provider.port.js';
 import { SessionService, type IssuedSession } from './session.service.js';
+import { addSignIn } from './sign-ins.service.js';
 import {
   codeChallengeFor,
   generateCodeVerifier,
@@ -121,7 +126,12 @@ export class AuthenticationService {
     private readonly sessionTtlMinutes: number,
   ) {}
 
-  async startLogin(prompt?: 'create', returnPath?: string): Promise<{ redirectUrl: string }> {
+  /** `linkingUserId` is whoever is adding a sign-in to their own account. */
+  async startLogin(
+    prompt?: SignInPrompt,
+    returnPath?: string,
+    linkingUserId?: string,
+  ): Promise<{ redirectUrl: string }> {
     const safeReturnPath = validateApplicationReturnPath(returnPath);
     const state = generateState();
     const nonce = generateNonce();
@@ -144,6 +154,7 @@ export class AuthenticationService {
         codeVerifier,
         redirectUri: this.redirectUri,
         returnPath: safeReturnPath,
+        ...(linkingUserId === undefined ? {} : { linkingUserId }),
         expiresAt: new Date(Date.now() + LOGIN_ATTEMPT_TTL_MINUTES * 60_000),
       },
     });
@@ -186,10 +197,12 @@ export class AuthenticationService {
     };
   }
 
+  /** Signs somebody in, unless they were adding a sign-in: they already are, so `token` is `null`. */
   async handleCallback(
     code: string,
     state: string,
-  ): Promise<IssuedSession & { returnPath: string }> {
+    currentToken: string | null = null,
+  ): Promise<(IssuedSession | { readonly token: null }) & { returnPath: string }> {
     if (code.trim() === '' || state.trim() === '') {
       throw new AuthenticationDeniedError('Missing code or state.', 'invalid_callback');
     }
@@ -241,6 +254,18 @@ export class AuthenticationService {
       );
     }
 
+    if (attempt.linkingUserId != null) {
+      const startedAt = new Date(attempt.expiresAt.getTime() - LOGIN_ATTEMPT_TTL_MINUTES * 60_000);
+      const result = await addSignIn(this.prisma, {
+        userId: attempt.linkingUserId,
+        sessionToken: currentToken,
+        provider: this.identityProvider.provider,
+        verified,
+        startedAt,
+      });
+      return { token: null, returnPath: `/profile?signIn=${result}` };
+    }
+
     const user = await this.resolveWitnessUser(verified);
 
     try {
@@ -256,7 +281,10 @@ export class AuthenticationService {
     }
 
     return {
-      ...(await this.sessions.issue(user.id, this.sessionTtlMinutes)),
+      ...(await this.sessions.issue(user.id, this.sessionTtlMinutes, {
+        identityLinkId: user.linkId,
+        authenticatedAt: verified.authenticatedAt,
+      })),
       returnPath: validateApplicationReturnPath(attempt.returnPath),
     };
   }
@@ -266,12 +294,9 @@ export class AuthenticationService {
    * link, or a controlled first-sign-in activation, never an auto-created
    * account.
    */
-  private async resolveWitnessUser(verified: {
-    subject: string;
-    email: string | null;
-    emailVerified: boolean;
-    name: string | null;
-  }): Promise<{ id: string; accountState: string }> {
+  private async resolveWitnessUser(
+    verified: VerifiedIdentity,
+  ): Promise<{ id: string; accountState: string; linkId: string }> {
     const existingLinkRow = await this.prisma.identityLink.findUnique({
       where: {
         provider_providerSubject: {
@@ -294,7 +319,10 @@ export class AuthenticationService {
 
       await this.prisma.identityLink.update({
         where: { id: existingLinkRow.id },
-        data: { lastSignInAt: updated.lastSignInAt },
+        data: {
+          lastSignInAt: updated.lastSignInAt,
+          ...(verified.emailVerified ? { email: verified.email } : {}),
+        },
       });
 
       const user = await this.prisma.user.findUniqueOrThrow({
@@ -314,7 +342,7 @@ export class AuthenticationService {
           this.settleOrganisationInvitations(tx, user, false, actor, new Date()),
         );
       }
-      return user;
+      return { id: user.id, accountState: user.accountState, linkId: existingLinkRow.id };
     }
 
     // No existing link. Controlled first-sign-in activation only: the email
@@ -382,6 +410,7 @@ export class AuthenticationService {
           provider: linkOutcome.link.provider,
           providerSubject: linkOutcome.link.providerSubject,
           userId: linkOutcome.link.userId,
+          email: verified.email,
           linkedAt: linkOutcome.link.linkedAt,
           lastSignInAt: linkOutcome.link.lastSignInAt,
         },
@@ -395,7 +424,7 @@ export class AuthenticationService {
       await appendAuditEvent(tx, 'user', candidateRow.id, activationOutcome.event, now);
     });
 
-    return { id: candidateRow.id, accountState: 'active' };
+    return { id: candidateRow.id, accountState: 'active', linkId: linkOutcome.link.id };
   }
 
   /**

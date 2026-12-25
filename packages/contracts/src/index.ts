@@ -168,6 +168,29 @@ export const updateOwnProfileRequestSchema = z.object({
 });
 export type UpdateOwnProfileRequest = z.infer<typeof updateOwnProfileRequestSchema>;
 
+// ─── Sign-ins ────────────────────────────────────────────────────────────────
+
+/** One way of signing in to the reader's own account. */
+export interface SignInView {
+  id: string;
+  /** `null` until it is next used, for one from before addresses were kept. */
+  email: string | null;
+  addedAt: string;
+  lastUsedAt: string | null;
+  /** The one the reader is signed in with now. */
+  current: boolean;
+}
+
+export interface SignInsView {
+  signIns: SignInView[];
+  /** Whether the reader proved who they are recently enough to change these. */
+  confirmed: boolean;
+}
+
+export interface AddSignInView {
+  redirectUrl: string;
+}
+
 // ─── Retention ───────────────────────────────────────────────────────────────
 
 export const RETAINED_TYPES = ['co_design_session', 'record'] as const;

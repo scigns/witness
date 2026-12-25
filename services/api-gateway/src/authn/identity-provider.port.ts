@@ -11,6 +11,8 @@
  * container.
  */
 
+export type SignInPrompt = 'create' | 'login';
+
 export interface AuthorizationRequest {
   readonly url: string;
   readonly state: string;
@@ -27,6 +29,8 @@ export interface VerifiedIdentity {
   readonly email: string | null;
   readonly emailVerified: boolean;
   readonly name: string | null;
+  /** When the person last proved who they are, or `null` if the provider does not say. */
+  readonly authenticatedAt: Date | null;
 }
 
 export abstract class IdentityProviderPort {
@@ -45,8 +49,8 @@ export abstract class IdentityProviderPort {
     nonce: string;
     codeChallenge: string;
     redirectUri: string;
-    /** OIDC prompt hint used for provider-native registration. */
-    prompt?: 'create';
+    /** `create` registers; `login` asks who it is even if the provider remembers. */
+    prompt?: SignInPrompt;
   }): Promise<AuthorizationRequest>;
 
   /** Build the provider-native reset-credentials entry point. */

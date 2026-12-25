@@ -19,6 +19,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   HttpCode,
@@ -40,10 +41,12 @@ import {
   confirmErasureRequestSchema,
   setRetentionPeriodRequestSchema,
   updateOwnProfileRequestSchema,
+  type AddSignInView,
   type CurrentUserView,
   type ErasurePreviewView,
   type RetainedType,
   type RetentionView,
+  type SignInsView,
 } from '@witness/contracts';
 import type { WitnessConfig } from '@witness/config';
 
@@ -63,7 +66,8 @@ import { ErasureService } from '../retention/erasure.service.js';
 import { RETAINED_TYPE_PARAM } from '../retention/retention.controller.js';
 import { RetentionService } from '../retention/retention.service.js';
 import { SessionService } from './session.service.js';
-import { BROWSER_SESSION_COOKIE, sessionToken } from './browser-session.js';
+import { SignInsService } from './sign-ins.service.js';
+import { BROWSER_SESSION_COOKIE, cookieToken, sessionToken } from './browser-session.js';
 
 @Controller('api/v1/auth')
 export class AuthenticationController {
@@ -79,15 +83,12 @@ export class AuthenticationController {
     @Query('returnTo') returnTo: string | undefined,
     @Res() response: Response,
   ): Promise<void> {
-    if (prompt !== undefined && prompt !== 'create') {
+    if (prompt !== undefined && prompt !== 'create' && prompt !== 'login') {
       throw new BadRequestException({
         error: { code: 'INVALID_PROMPT', message: 'Unsupported sign-in prompt.' },
       });
     }
-    const { redirectUrl } = await this.authentication.startLogin(
-      prompt as 'create' | undefined,
-      returnTo,
-    );
+    const { redirectUrl } = await this.authentication.startLogin(prompt, returnTo);
     response.redirect(302, redirectUrl);
   }
 
@@ -107,17 +108,24 @@ export class AuthenticationController {
   async callback(
     @Query('code') code: string | undefined,
     @Query('state') state: string | undefined,
+    @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
     try {
-      const session = await this.authentication.handleCallback(code ?? '', state ?? '');
-      response.cookie(BROWSER_SESSION_COOKIE, session.token, {
-        httpOnly: true,
-        secure: this.config.profile !== 'development',
-        sameSite: 'lax',
-        path: '/',
-        expires: session.expiresAt,
-      });
+      const session = await this.authentication.handleCallback(
+        code ?? '',
+        state ?? '',
+        cookieToken(request),
+      );
+      if (session.token !== null) {
+        response.cookie(BROWSER_SESSION_COOKIE, session.token, {
+          httpOnly: true,
+          secure: this.config.profile !== 'development',
+          sameSite: 'lax',
+          path: '/',
+          expires: session.expiresAt,
+        });
+      }
       // The opaque Witness session never enters a URL or frontend JavaScript.
       response.redirect(302, applicationReturnUrl(this.config.webBaseUrl, session.returnPath));
     } catch (error) {
@@ -351,27 +359,74 @@ export class CurrentUserController {
   }
 
   private async requireSessionUserId(request: Request): Promise<string> {
-    const token = sessionToken(request);
-    if (token === null) {
-      throw new UnauthorizedException({
-        error: { code: 'UNAUTHENTICATED', message: 'No valid session. Sign in first.' },
-      });
-    }
-
-    const session = await this.sessions.resolveSession(token);
-    if (session.status === 'not_found') {
-      throw new UnauthorizedException({
-        error: { code: 'UNAUTHENTICATED', message: 'No valid session. Sign in first.' },
-      });
-    }
-    if (session.status === 'expired') {
-      throw new UnauthorizedException({
-        error: { code: 'SESSION_EXPIRED', message: 'Your session has expired. Sign in again.' },
-      });
-    }
-
-    return session.userId;
+    return (await requireSession(this.sessions, request)).userId;
   }
+}
+
+/** The sign-ins on the signed-in person's own account. No route names anybody else's. */
+@Controller('api/v1/me/sign-ins')
+export class SignInsController {
+  constructor(
+    private readonly authentication: AuthenticationService,
+    private readonly sessions: SessionService,
+    private readonly signIns: SignInsService,
+  ) {}
+
+  @Get()
+  async list(@Req() request: Request): Promise<SignInsView> {
+    const { userId, token } = await this.requireAccount(request);
+    return this.signIns.list(userId, token);
+  }
+
+  /** Where to go to prove the other sign-in. Nothing is added until that is done. */
+  @Post()
+  @HttpCode(200)
+  async add(@Req() request: Request): Promise<AddSignInView> {
+    const { userId, token } = await this.requireAccount(request);
+    await this.signIns.assertConfirmed(userId, token);
+    return this.authentication.startLogin('login', undefined, userId);
+  }
+
+  @Delete(':signInId')
+  async remove(
+    @Req() request: Request,
+    @Param('signInId', ParseUUIDPipe) signInId: string,
+  ): Promise<SignInsView> {
+    const { userId, token } = await this.requireAccount(request);
+    return this.signIns.remove(userId, token, signInId);
+  }
+
+  private async requireAccount(request: Request): Promise<{ userId: string; token: string }> {
+    const session = await requireSession(this.sessions, request);
+    toCurrentUserView(await this.authentication.getCurrentUser(session.userId));
+    return session;
+  }
+}
+
+async function requireSession(
+  sessions: SessionService,
+  request: Request,
+): Promise<{ userId: string; token: string }> {
+  const token = sessionToken(request);
+  if (token === null) {
+    throw new UnauthorizedException({
+      error: { code: 'UNAUTHENTICATED', message: 'No valid session. Sign in first.' },
+    });
+  }
+
+  const session = await sessions.resolveSession(token);
+  if (session.status === 'not_found') {
+    throw new UnauthorizedException({
+      error: { code: 'UNAUTHENTICATED', message: 'No valid session. Sign in first.' },
+    });
+  }
+  if (session.status === 'expired') {
+    throw new UnauthorizedException({
+      error: { code: 'SESSION_EXPIRED', message: 'Your session has expired. Sign in again.' },
+    });
+  }
+
+  return { userId: session.userId, token };
 }
 
 function principalOf({ id, displayName }: CurrentUserView): Principal {

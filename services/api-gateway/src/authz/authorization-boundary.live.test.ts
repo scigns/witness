@@ -21,6 +21,7 @@ import type {
   CurrentUserView,
   OperatorHealthView,
   OrganisationInvitationView,
+  SignInsView,
   WitnessRole,
   WorkspaceMembershipView,
   WorkspaceProfileView,
@@ -289,6 +290,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
       where: { id: { in: [orgA, orgB, ...personalContainers] } },
     });
     await db.authSession.deleteMany({ where: { userId: { in: userIds } } });
+    await db.identityLink.deleteMany({ where: { userId: { in: userIds } } });
     await db.user.deleteMany({ where: { id: { in: userIds } } });
     await db.$disconnect();
   });
@@ -788,6 +790,47 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
       expect(await status(both, 'GET', `/workspaces/${workspaceA2}/records`)).toBe(200);
     },
   );
+
+  it('sign-ins are listed and changed only by the person whose they are', async () => {
+    const [owner, other] = [await user('owner'), await user('other')];
+    const [kept, spare] = [randomUUID(), randomUUID()];
+    await db.identityLink.createMany({
+      data: [kept, spare].map((id) => ({
+        id,
+        userId: owner,
+        provider: 'keycloak',
+        providerSubject: id,
+        linkedAt: new Date(),
+      })),
+    });
+    // Signed in from the one kept, but too long ago to change anything.
+    const recent = { userId: owner, identityLinkId: null };
+    await db.authSession.updateMany({ where: recent, data: { identityLinkId: kept } });
+    const ids = async (id: string) =>
+      ((await call(id, 'GET', '/me/sign-ins')).body as SignInsView).signIns.map((s) => s.id);
+    expect((await ids(owner)).sort()).toEqual([kept, spare].sort());
+    expect(await status(owner, 'POST', '/me/sign-ins')).toBe(403);
+    expect(await status(owner, 'DELETE', `/me/sign-ins/${spare}`)).toBe(403);
+
+    for (const id of [owner, other, orgAdmin]) {
+      await db.authSession.updateMany({
+        where: { userId: id },
+        data: { authenticatedAt: new Date() },
+      });
+    }
+    // An administrator's own list never has it, and naming it finds nothing.
+    for (const id of [other, orgAdmin]) {
+      expect(await ids(id)).toEqual([]);
+      expect(await status(id, 'DELETE', `/me/sign-ins/${spare}`)).toBe(404);
+    }
+    expect(await status(owner, 'POST', '/me/sign-ins')).toBe(200);
+    expect(await status(owner, 'DELETE', `/me/sign-ins/${spare}`)).toBe(200);
+    expect(await ids(owner)).toEqual([kept]);
+
+    await db.user.update({ where: { id: owner }, data: { accountState: 'suspended' } });
+    expect(await status(owner, 'GET', '/me/sign-ins')).toBe(403);
+    expect((await fetch(`${base}/api/v1/me/sign-ins`)).status).toBe(401);
+  });
 
   it('a personal export goes only to the person signed in, and is never cached', async () => {
     const download = async (id: string | null, query = '') => {

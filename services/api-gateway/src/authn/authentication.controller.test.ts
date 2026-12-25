@@ -254,7 +254,7 @@ describe('AuthenticationController — independent application callback', () => 
       } as WitnessConfig,
     );
 
-    await controller.callback('oidc-code', 'oidc-state', response);
+    await controller.callback('oidc-code', 'oidc-state', fakeRequest(undefined), response);
 
     expect(response.cookie).toHaveBeenCalledWith('witness_session', 'session-token', {
       httpOnly: true,

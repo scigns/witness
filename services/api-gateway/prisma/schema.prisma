@@ -754,6 +754,7 @@ model User {
   roleAssignments           RoleAssignment[]
   identityLinks             IdentityLink[]
   authSessions              AuthSession[]
+  signInsBeingAdded         AuthLoginAttempt[]
   facilitatedSessions       CoDesignSession[]
   linkedSessionParticipants SessionParticipant[]
   reviewAssignments         ReviewAssignment[]       @relation("ReviewAssignmentReviewer")
@@ -815,8 +816,13 @@ model IdentityLink {
   userId String @map("user_id") @db.Uuid
   user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
 
+  /// Shown to the account's owner so they can tell their sign-ins apart.
+  /// Never a key: see packages/domain/src/identity-link.ts.
+  email        String?   @db.VarChar(320)
   linkedAt     DateTime  @map("linked_at") @db.Timestamptz(6)
   lastSignInAt DateTime? @map("last_sign_in_at") @db.Timestamptz(6)
+
+  sessions AuthSession[]
 
   @@unique([provider, providerSubject])
   @@index([userId])
@@ -838,10 +844,18 @@ model AuthSession {
   userId String @map("user_id") @db.Uuid
   user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
 
+  /// The sign-in it came from. Removing that one ends the session.
+  identityLinkId String?       @map("identity_link_id") @db.Uuid
+  identityLink   IdentityLink? @relation(fields: [identityLinkId], references: [id], onDelete: Cascade)
+  /// When the provider last checked who this is, by its own account. Not
+  /// `createdAt`: a provider that remembers the browser asks nothing.
+  authenticatedAt DateTime? @map("authenticated_at") @db.Timestamptz(6)
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
 
   @@index([userId])
+  @@index([identityLinkId])
   @@index([expiresAt])
   @@map("auth_session")
 }
@@ -861,6 +875,9 @@ model AuthLoginAttempt {
   codeVerifier String @map("code_verifier") @db.VarChar(128)
   redirectUri  String @map("redirect_uri") @db.VarChar(500)
   returnPath   String? @map("return_path") @db.VarChar(2048)
+  /// Set when this is somebody adding a sign-in to their account, not signing in.
+  linkingUserId String? @map("linking_user_id") @db.Uuid
+  linkingUser   User?   @relation(fields: [linkingUserId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   expiresAt DateTime @map("expires_at") @db.Timestamptz(6)

@@ -103,6 +103,24 @@ What is erased, what stays in the audit history, the check that it is still what
 retries until every file is gone, and the refusal where a community has restricted the knowledge
 drawn from a session are the same as for an institution. Backups are not reached.
 
+### Keeping the account
+
+A personal workspace is only as safe as the sign-in to it. Many people sign in with a work address,
+and whoever keeps that mailbox can reset the password. So people can add a second sign-in, and remove
+the first (founder's decision, 2026-12-25).
+
+- Only the account's owner can. No route names another person's account, whatever the caller's role.
+- Both need the identity provider to have checked who they are in the last ten minutes, by its own
+  signed `auth_time`. A session left open is not enough. A provider that sends no `auth_time` lets
+  nobody change a sign-in.
+- The one being added has to be proved then and there, with a verified address, in a browser that is
+  still signed in to the account that asked. It is refused if it belongs to another account or
+  invitation.
+- The one in use cannot be removed, so at least one that works is always left. Removing one ends
+  every other session.
+- Until the first is removed, whoever holds it has the same rights over the account as its owner.
+  Removing it does not change the address that Witness writes to.
+
 ### What the isolation covers
 
 - **Through Witness:** no other account can open a personal workspace. That includes an employer, a
@@ -121,11 +139,13 @@ it must not be handed to an institution as its export.
 
 ### Outstanding requirements
 
-The founder requires this. It is not built, so no test covers it, and passing isolation tests say
-nothing about it:
+The founder requires these. They are not built, so no test covers them, and passing isolation tests
+say nothing about them:
 
-- **Ownership continuity:** what happens to the workspace when its owner loses their sign-in, or
-  their account is suspended or closed.
+- **Assisted recovery:** someone who loses every sign-in cannot get back in. Help from Witness staff
+  is to be decided with exceptional support access.
+- **Suspended or closed accounts:** Witness has no way to suspend or close an account yet. When it
+  does, it must say what the owner can still take with them.
 
 These concern infrastructure access and are required before commercial release:
 

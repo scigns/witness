@@ -20,7 +20,7 @@ own subsection, regardless of size — those changes carry obligations for opera
   organisations, and always sees the active workspace, organisation and role.
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).
-  Ownership continuity is required and not yet built.
+  Help from Witness staff for someone who has lost every sign-in is required and not yet built.
 - Personal data export: anyone signed in can download their account, memberships and profiles, and
   everything in their personal workspace, from My profile. Organisations' content is not included.
   What participants gave is included only while they consent to its use (ADR-0036).
@@ -48,6 +48,9 @@ own subsection, regardless of size — those changes carry obligations for opera
 - The owner of a personal workspace can delete any record, or any session that is not open, at any time.
   They can also set a period in My profile that lists old items as a reminder. No administrator can do
   either for them. It erases the same things, and is refused behind community-restricted knowledge.
+- A second sign-in: anyone can add another verified address to their account from My profile, and remove
+  one they no longer control. Both need their password from the last ten minutes, and nobody else can do
+  either for them. Migration `20261225120000_second_sign_in` is additive (ADR-0036).
 - Optional last day of access on a workspace membership, set from the program's Manage page.
 - Ending an organisation membership first shows what the person answers for. Their sessions can be
   given to a colleague, and an administrator can take over their pending invitations.
