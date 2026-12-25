@@ -157,11 +157,11 @@ function fakePrisma() {
     $transaction: async <T>(fn: (tx: typeof prisma) => Promise<T>) => fn(prisma),
   };
 
-  return { prisma: prisma as unknown as PrismaService, transcripts, auditEvents };
+  return { prisma: prisma as unknown as PrismaService, actors, transcripts, auditEvents };
 }
 
 function service(options: { allowed?: boolean; transcription?: TranscriptionPort } = {}) {
-  const { prisma, transcripts, auditEvents } = fakePrisma();
+  const { prisma, actors, transcripts, auditEvents } = fakePrisma();
   const svc = new TranscriptService(
     prisma,
     fakeConsent(options.allowed ?? true),
@@ -169,7 +169,7 @@ function service(options: { allowed?: boolean; transcription?: TranscriptionPort
     null,
     new ConcurrencyLimiter(2),
   );
-  return { svc, transcripts, auditEvents };
+  return { svc, actors, transcripts, auditEvents };
 }
 
 /** The background job is fire-and-forget; give it a tick to actually run. */
@@ -299,6 +299,21 @@ describe('TranscriptService', () => {
         FACILITATOR,
       ),
     ).rejects.toThrow();
+  });
+
+  it('attributes the output to the model that reported it, and confirmation to the human', async () => {
+    const { svc, actors, auditEvents } = service();
+    await svc.request(WORKSPACE_1, SESSION_1, EVIDENCE_UNATTRIBUTED, FACILITATOR);
+    await flush();
+    const before = await svc.get(WORKSPACE_1, SESSION_1, EVIDENCE_UNATTRIBUTED);
+    await svc.confirm(WORKSPACE_1, SESSION_1, EVIDENCE_UNATTRIBUTED, before.version, FACILITATOR);
+
+    const actorOf = (action: string) => {
+      const event = auditEvents.find((e) => e['action'] === `transcript.${action}`);
+      return actors.find((a) => a['id'] === event?.['actorId']);
+    };
+    expect(actorOf('completed')).toMatchObject({ kind: 'model', displayName: 'whisper.cpp:base' });
+    expect(actorOf('confirmed')).toMatchObject({ kind: 'human', subject: FACILITATOR.subject });
   });
 
   it('404s reading a transcript that was never requested', async () => {

@@ -58,7 +58,7 @@ import type {
 } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
-import { resolveActor, toAttributedActorView } from '../infrastructure/actor.helper.js';
+import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
 import type { Principal } from '../authz/authorization.port.js';
@@ -132,7 +132,7 @@ export class ParticipantsService {
     return events.map((event) => ({
       id: event.id,
       action: event.action,
-      actor: toAttributedActorView(event.actor),
+      actor: toActorView(event.actor),
       occurredAt: event.occurredAt.toISOString(),
       metadata: (event.metadata ?? {}) as Record<string, string>,
     }));

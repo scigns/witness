@@ -25,7 +25,7 @@ import type {
   SessionStatus,
 } from '@witness/contracts';
 
-import { attributionNote } from '@/lib/actor-attribution';
+import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';

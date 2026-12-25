@@ -34,6 +34,7 @@ import { use, useCallback, useEffect, useRef, useState } from 'react';
 
 import type { GraphEdge, GraphNode, ProvenanceRecord, WorkspaceSummary } from '@witness/contracts';
 
+import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
@@ -539,7 +540,8 @@ export default function GraphExplorerPage({ params }: { params: Promise<{ id: st
                   {selectedEdgeProvenance.map((rec) => (
                     <li key={rec.provenanceChainId}>
                       <p>
-                        Confirmed by <strong>{rec.confirmedByDisplayName}</strong> on{' '}
+                        Confirmed by <strong>{rec.confirmedByDisplayName}</strong>
+                        {attributionNote({ attribution: rec.confirmedByAttribution })} on{' '}
                         {new Date(rec.confirmedAt).toLocaleDateString()} from{' '}
                         {rec.sourceEvidenceIds.length} evidence item
                         {rec.sourceEvidenceIds.length === 1 ? '' : 's'}.

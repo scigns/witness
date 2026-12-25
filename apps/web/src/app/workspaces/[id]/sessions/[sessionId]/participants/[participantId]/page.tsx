@@ -28,7 +28,7 @@ import type {
   SessionLifecycleEventView,
 } from '@witness/contracts';
 
-import { attributionNote } from '@/lib/actor-attribution';
+import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import {

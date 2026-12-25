@@ -45,7 +45,7 @@ import {
 import type { OutcomeSupportView, RecordOutcomeSupportRequest } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
-import { resolveActor } from '../infrastructure/actor.helper.js';
+import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 
@@ -58,7 +58,7 @@ export type OutcomeSupportRow = Awaited<
 /** A support row joined to the evidence title, for display. */
 type OutcomeSupportRowWithEvidence = OutcomeSupportRow & {
   evidence?: { title: string } | null;
-  recordedBy?: { id: string; kind: string; displayName: string } | null;
+  recordedBy?: { id: string; kind: string; displayName: string; subject: string | null } | null;
 };
 
 @Injectable()
@@ -467,11 +467,9 @@ export function toSupportView(row: OutcomeSupportRowWithEvidence): OutcomeSuppor
     ...(row.evidence != null ? { evidenceTitle: row.evidence.title } : {}),
     rationale: row.rationale,
     note: row.note,
-    recordedBy: {
-      id: row.recordedById,
-      kind: (row.recordedBy?.kind ?? 'human') as OutcomeSupportView['recordedBy']['kind'],
-      displayName: row.recordedBy?.displayName ?? '',
-    },
+    recordedBy: toActorView(
+      row.recordedBy ?? { id: row.recordedById, kind: 'human', displayName: '', subject: null },
+    ),
     recordedAt: row.recordedAt.toISOString(),
   };
 }

@@ -150,18 +150,18 @@ function fakePrisma() {
     $transaction: async <T>(fn: (tx: typeof prisma) => Promise<T>) => fn(prisma),
   };
 
-  return { prisma: prisma as unknown as PrismaService, summaries, auditEvents };
+  return { prisma: prisma as unknown as PrismaService, actors, summaries, auditEvents };
 }
 
 function service(options: { allowed?: boolean; llm?: LlmPort } = {}) {
-  const { prisma, summaries, auditEvents } = fakePrisma();
+  const { prisma, actors, summaries, auditEvents } = fakePrisma();
   const svc = new SessionSummaryService(
     prisma,
     fakeConsent(options.allowed ?? true),
     options.llm ?? fakeLlm(),
     new ConcurrencyLimiter(2),
   );
-  return { svc, summaries, auditEvents };
+  return { svc, actors, summaries, auditEvents };
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
@@ -240,6 +240,24 @@ describe('SessionSummaryService', () => {
 
     const confirmed = await svc.confirm(WORKSPACE_1, SESSION_1, edited.version, FACILITATOR);
     expect(confirmed.confirmed).toBe(true);
+  });
+
+  it('attributes the output to the model that reported it, and confirmation to the human', async () => {
+    const { svc, actors, auditEvents } = service();
+    await svc.request(WORKSPACE_1, SESSION_1, FACILITATOR);
+    await flush();
+    const before = await svc.get(WORKSPACE_1, SESSION_1);
+    await svc.confirm(WORKSPACE_1, SESSION_1, before.version, FACILITATOR);
+
+    const actorOf = (action: string) => {
+      const event = auditEvents.find((e) => e['action'] === `session_summary.${action}`);
+      return actors.find((a) => a['id'] === event?.['actorId']);
+    };
+    expect(actorOf('completed')).toMatchObject({
+      kind: 'model',
+      displayName: 'ollama:qwen2.5:1.5b',
+    });
+    expect(actorOf('confirmed')).toMatchObject({ kind: 'human', subject: FACILITATOR.subject });
   });
 
   it('404s reading a summary that was never requested', async () => {

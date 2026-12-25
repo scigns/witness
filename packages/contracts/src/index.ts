@@ -27,11 +27,37 @@ export type ActorKind = (typeof ACTOR_KINDS)[number];
 /** How far an actor's name can be relied on to say who acted. */
 export const ACTOR_ATTRIBUTIONS = [
   'verified_account',
+  'access_link',
   'self_declared',
+  'anonymous',
   'automated',
   'unverified_history',
 ] as const;
 export type ActorAttribution = (typeof ACTOR_ATTRIBUTIONS)[number];
+
+/**
+ * What to say beside an actor's name so that nobody reads more certainty into
+ * it than the record supports. Empty for a signed-in account, and for an
+ * anonymous participant, whose name already says so.
+ */
+export function attributionNote(actor: {
+  kind?: ActorKind;
+  attribution: ActorAttribution;
+}): string {
+  switch (actor.attribution) {
+    case 'automated':
+      return actor.kind === 'model' ? ' (AI model, as reported)' : ' (automated)';
+    case 'access_link':
+      return ' (through a link, identity not verified)';
+    case 'self_declared':
+      return ' (self-declared name, identity not verified)';
+    case 'unverified_history':
+      return ' (matched by name only, identity not verified)';
+    case 'verified_account':
+    case 'anonymous':
+      return '';
+  }
+}
 
 export const ACCOUNT_STATES = ['invited', 'active', 'suspended', 'deactivated'] as const;
 export type AccountState = (typeof ACCOUNT_STATES)[number];
@@ -1691,10 +1717,6 @@ export interface ActorView {
   id: string;
   kind: ActorKind;
   displayName: string;
-}
-
-/** An actor in an audit trail or provenance chain. */
-export interface AttributedActorView extends ActorView {
   attribution: ActorAttribution;
 }
 
@@ -1705,7 +1727,7 @@ export interface ProvenanceView {
     label: string;
     occurredAt: string;
   };
-  capturedBy: AttributedActorView;
+  capturedBy: ActorView;
   capturedAt: string;
   /** Absent until the consent service exists (Phase 3). */
   consentGrantId: string | null;
@@ -1714,7 +1736,7 @@ export interface ProvenanceView {
 export interface AuditEventView {
   id: string;
   action: string;
-  actor: AttributedActorView;
+  actor: ActorView;
   occurredAt: string;
   hash: string;
   previousHash: string | null;
@@ -2083,7 +2105,7 @@ export interface CoDesignSessionDetail extends CoDesignSessionSummary {
 export interface SessionLifecycleEventView {
   id: string;
   action: string;
-  actor: AttributedActorView;
+  actor: ActorView;
   occurredAt: string;
   metadata: Record<string, string>;
 }
@@ -3237,6 +3259,7 @@ export interface ProvenanceRecord {
   provenanceChainId: string;
   sourceEvidenceIds: readonly string[];
   confirmedByDisplayName: string;
+  confirmedByAttribution: ActorAttribution;
   confirmedAt: string;
   extractionMethod: string;
   extractionModel: string | null;
@@ -3303,6 +3326,8 @@ export interface CandidateAssertionView {
   confidence: number | null;
   extractionMethod: 'human_manual' | 'ai_model' | 'rule_based';
   proposedByName: string;
+  proposedByKind: ActorKind;
+  proposedByAttribution: ActorAttribution;
   status: CandidateAssertionStatus;
   createdAt: string;
 }

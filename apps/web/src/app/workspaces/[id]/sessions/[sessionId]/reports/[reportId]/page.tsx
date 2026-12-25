@@ -36,7 +36,7 @@ import {
   type ReportTransitionRequest,
 } from '@witness/contracts';
 
-import { attributionNote } from '@/lib/actor-attribution';
+import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { Button, Card, ErrorNotice, ReportStatusBadge } from '@/components/ui';

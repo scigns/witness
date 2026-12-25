@@ -13,7 +13,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import type { ActorKind, AttributedActorView } from '@witness/contracts';
+import type { ActorKind, ActorView } from '@witness/contracts';
 import { actorAttribution, createActor, toActorId, type Actor } from '@witness/domain';
 
 import type { PrismaService } from './prisma.service.js';
@@ -51,18 +51,24 @@ export async function resolveActor(
   });
 }
 
-/** The principal for a model run: a new version is a new actor (P3). */
+/**
+ * The principal for a model run, named exactly as the adapter reported it.
+ *
+ * That is a name or a configured tag, such as `ollama:qwen2.5:1.5b`, not a
+ * digest of the weights: a tag can be re-pointed, so this says which model was
+ * asked for and does not prove which artifact answered (TECH_DEBT.md, TD-004).
+ */
 export function modelPrincipal(model: string): Principal {
   return { subject: `model:${model}`, displayName: model, kind: 'model', roles: [] };
 }
 
-/** An actor as shown in an audit trail, saying how far its name can be trusted. */
-export function toAttributedActorView(row: {
+/** An actor for the wire, saying how far its name can be trusted. */
+export function toActorView(row: {
   id: string;
   kind: string;
   displayName: string;
   subject: string | null;
-}): AttributedActorView {
+}): ActorView {
   return {
     id: row.id,
     kind: row.kind as ActorKind,

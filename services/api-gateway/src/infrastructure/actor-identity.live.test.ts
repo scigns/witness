@@ -9,11 +9,13 @@
 import { randomUUID } from 'node:crypto';
 
 import type { CreateRecordRequest } from '@witness/contracts';
+import { createActor, createAuditEvent, toActorId, toAuditEventId } from '@witness/domain';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Principal } from '../authz/authorization.port.js';
 import { RecordsService } from '../records/records.service.js';
 import { modelPrincipal, resolveActor } from './actor.helper.js';
+import { sha256 } from './hashing.js';
 import { PrismaService } from './prisma.service.js';
 
 async function connect(): Promise<PrismaService | null> {
@@ -55,6 +57,25 @@ describe.skipIf(prisma === null)('audit actor identity (live PostgreSQL)', () =>
     body: 'Synthetic.',
     source: { kind: 'meeting', label: displayName, occurredAt: '2026-03-14T09:00:00Z' },
   };
+
+  /** Give a one-event chain to `actorId`, hashed as the old code hashed it. */
+  async function rewriteAsLegacy(subjectId: string, actorId: string): Promise<void> {
+    const row = await db.auditEvent.findFirstOrThrow({ where: { subjectId } });
+    const event = createAuditEvent(
+      {
+        id: toAuditEventId(row.id),
+        subjectType: 'record',
+        subjectId,
+        action: 'record.captured',
+        actor: createActor({ id: toActorId(actorId), kind: 'human', displayName }),
+        occurredAt: row.occurredAt,
+        previousHash: null,
+        metadata: row.metadata as Record<string, string>,
+      },
+      sha256,
+    );
+    await db.auditEvent.update({ where: { id: row.id }, data: { actorId, hash: event.hash } });
+  }
 
   beforeAll(async () => {
     await db.organisation.create({ data: { id: organisationId, name: displayName } });
@@ -116,11 +137,16 @@ describe.skipIf(prisma === null)('audit actor identity (live PostgreSQL)', () =>
 
   it('history recorded under a name-matched actor is neither adopted nor altered', async () => {
     const principal = person();
+    // As it stood before identities existed: an actor with only a name.
+    const legacy = await db.actor.create({
+      data: { id: randomUUID(), kind: 'human', displayName },
+    });
     const created = await records.create(workspaceId, REQUEST, principal);
-    const actor = await resolveActor(db, principal);
-    // As the row looked before the column existed.
-    await db.actor.update({ where: { id: actor.id }, data: { subject: null } });
+    await db.record.update({ where: { id: created.id }, data: { capturedById: legacy.id } });
+    await rewriteAsLegacy(created.id, legacy.id);
     const before = await db.auditEvent.findMany({ where: { subjectId: created.id } });
+
+    expect((await records.get(workspaceId, created.id)).auditChainValid).toBe(true);
 
     const reviewed = await records.review(workspaceId, created.id, { action: 'submit' }, principal);
 
@@ -150,5 +176,47 @@ describe.skipIf(prisma === null)('audit actor identity (live PostgreSQL)', () =>
     expect(actor.kind).toBe('model');
     await expect(resolveActor(db, { ...model, kind: 'human' })).rejects.toThrow(/recorded as/);
     await db.actor.delete({ where: { subject: model.subject } });
+  });
+
+  describe('an actor row cannot be given another identity', () => {
+    const create = (subject: string | null) =>
+      db.actor.create({ data: { id: randomUUID(), kind: 'human', displayName, subject } });
+
+    it.each([
+      ['reassigning its subject', { subject: `user:${randomUUID()}` }],
+      ['clearing its subject', { subject: null }],
+      ['changing its kind', { kind: 'system' }],
+      ['changing its id', { id: randomUUID() }],
+    ])('ATTACK — %s is refused by the database', async (_name, data) => {
+      const actor = await create(`user:${randomUUID()}`);
+      await expect(db.actor.update({ where: { id: actor.id }, data })).rejects.toThrow(
+        /identity of audit actor/,
+      );
+      expect(await db.actor.findUnique({ where: { id: actor.id } })).toEqual(actor);
+    });
+
+    it('ATTACK — an ambiguous historical actor cannot be turned into a verified one', async () => {
+      const legacy = await create(null);
+      const subject = `user:${randomUUID()}`;
+      await expect(
+        db.actor.updateMany({ where: { id: legacy.id }, data: { subject } }),
+      ).rejects.toThrow(/identity of audit actor/);
+      await expect(
+        db.$executeRaw`UPDATE "actor" SET "subject" = ${subject} WHERE "id" = ${legacy.id}::uuid`,
+      ).rejects.toThrow(/identity of audit actor/);
+      expect((await db.actor.findUniqueOrThrow({ where: { id: legacy.id } })).subject).toBeNull();
+    });
+
+    it('still allows the upsert to write the same subject back', async () => {
+      const principal = person();
+      const first = await resolveActor(db, principal);
+      const { subject } = principal;
+      const again = await db.actor.upsert({
+        where: { subject },
+        create: { id: randomUUID(), subject, kind: 'human', displayName },
+        update: { subject },
+      });
+      expect(again.id).toBe(first.id);
+    });
   });
 });

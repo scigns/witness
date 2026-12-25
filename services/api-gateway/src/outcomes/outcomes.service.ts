@@ -83,6 +83,7 @@ import {
   type SessionStatus,
 } from '@witness/domain';
 import type {
+  ActorView,
   ActionItemDetail,
   ActionItemSummary,
   ActionItemTransitionRequest,
@@ -102,13 +103,13 @@ import type {
 } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
-import { resolveActor } from '../infrastructure/actor.helper.js';
+import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { OutcomeSupportService, toDomainSupport } from './outcome-support.service.js';
 
 type SessionRow = { id: string; organisationId: string; workspaceId: string; status: string };
-type ActorRow = { id: string; kind: string; displayName: string };
+type ActorRow = { id: string; kind: string; displayName: string; subject: string | null };
 
 /**
  * Rows carry their actor relations optionally: the read paths `include` them
@@ -912,12 +913,8 @@ function toDatePatch(value: string | null | undefined) {
  * the id rather than throwing — a view is never the place a missing join
  * becomes a 500.
  */
-function actorView(actorId: string, row: ActorRow | null | undefined) {
-  return {
-    id: actorId,
-    kind: (row?.kind ?? 'human') as 'human' | 'system',
-    displayName: row?.displayName ?? '',
-  };
+function actorView(actorId: string, row: ActorRow | null | undefined): ActorView {
+  return toActorView(row ?? { id: actorId, kind: 'human', displayName: '', subject: null });
 }
 
 // ─── Row → domain ─────────────────────────────────────────────────────────────

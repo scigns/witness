@@ -52,7 +52,7 @@ import type {
 } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
-import { resolveActor, toAttributedActorView } from '../infrastructure/actor.helper.js';
+import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import type { Principal } from '../authz/authorization.port.js';
 
@@ -156,14 +156,14 @@ export class RecordsService {
           label: row.source.label,
           occurredAt: row.source.occurredAt.toISOString(),
         },
-        capturedBy: toAttributedActorView(row.capturedBy),
+        capturedBy: toActorView(row.capturedBy),
         capturedAt: row.capturedAt.toISOString(),
         consentGrantId: row.consentGrantId,
       },
       auditTrail: auditEvents.map((event): AuditEventView => ({
         id: event.id,
         action: event.action,
-        actor: toAttributedActorView(event.actor),
+        actor: toActorView(event.actor),
         occurredAt: event.occurredAt.toISOString(),
         hash: event.hash,
         previousHash: event.previousHash,

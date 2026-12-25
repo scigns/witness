@@ -30,7 +30,11 @@ export interface Actor {
  * How far an actor's name can be relied on to say *who* acted.
  *
  * `verified_account`   — a signed-in Witness account, by its immutable id
- * `self_declared`      — a session participant; the name is whatever they typed
+ * `access_link`        — whoever held a participant or invitation link. The link
+ *                        proves possession, not identity, so this is never
+ *                        shown as an account even if the participant has one
+ * `self_declared`      — the name is whatever the person typed
+ * `anonymous`          — deliberately not distinguished from other participants
  * `automated`          — a model or a platform job, not a person
  * `unverified_history` — recorded when people were matched by display name, so
  *                        it may stand for anyone who had that name. This is
@@ -38,7 +42,9 @@ export interface Actor {
  */
 export const ACTOR_ATTRIBUTIONS = [
   'verified_account',
+  'access_link',
   'self_declared',
+  'anonymous',
   'automated',
   'unverified_history',
 ] as const;
@@ -50,7 +56,10 @@ export function actorAttribution(actor: {
 }): ActorAttribution {
   if (actor.kind !== 'human') return 'automated';
   if (actor.subject === null) return 'unverified_history';
-  return actor.subject.startsWith('user:') ? 'verified_account' : 'self_declared';
+  if (actor.subject.startsWith('user:')) return 'verified_account';
+  if (/^(participant_capture|invitation):/.test(actor.subject)) return 'access_link';
+  if (actor.subject === 'session_join:anonymous') return 'anonymous';
+  return 'self_declared';
 }
 
 export function isHuman(actor: Actor): boolean {

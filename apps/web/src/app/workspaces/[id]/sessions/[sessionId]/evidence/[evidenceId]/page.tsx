@@ -36,6 +36,7 @@ import {
   type TranscriptView,
 } from '@witness/contracts';
 
+import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { Button, Card, ErrorNotice, EvidenceReviewStatusBadge } from '@/components/ui';
@@ -1701,15 +1702,16 @@ export default function EvidenceDetailPage({
                   className="space-y-2 border-b border-[var(--color-line)] pb-3 last:border-none last:pb-0"
                 >
                   <p>
-                    <span className="font-medium">{clarification.requestedBy.displayName}</span>{' '}
-                    asked: {clarification.question}
+                    <span className="font-medium">{clarification.requestedBy.displayName}</span>
+                    {attributionNote(clarification.requestedBy)} asked: {clarification.question}
                   </p>
                   <p className="text-xs text-[var(--color-ink-muted)]">
                     Status: {clarification.status.replace(/_/g, ' ')}
                   </p>
                   {clarification.response !== null && (
                     <p>
-                      <span className="font-medium">{clarification.respondedBy?.displayName}</span>{' '}
+                      <span className="font-medium">{clarification.respondedBy?.displayName}</span>
+                      {clarification.respondedBy && attributionNote(clarification.respondedBy)}{' '}
                       answered: {clarification.response}
                     </p>
                   )}

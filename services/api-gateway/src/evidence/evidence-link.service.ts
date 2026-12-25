@@ -26,7 +26,7 @@ import {
 import type { CreateEvidenceLinkRequest, EvidenceLinkView } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
-import { resolveActor } from '../infrastructure/actor.helper.js';
+import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 import type { EvidenceRow } from './evidence.service.js';
@@ -116,7 +116,7 @@ export class EvidenceLinkService {
       toEvidenceId: outcome.link.toEvidenceId,
       note: outcome.link.note,
       createdAt: outcome.link.createdAt.toISOString(),
-      createdBy: { id: actor.id, kind: actor.kind, displayName: actor.displayName },
+      createdBy: toActorView({ ...actor, subject: principal.subject }),
     };
   }
 
@@ -197,7 +197,7 @@ function toRef(row: EvidenceRow): LinkableEvidenceRef {
 }
 
 type EvidenceLinkRow = Awaited<ReturnType<PrismaService['evidenceLink']['findFirstOrThrow']>> & {
-  createdBy: { id: string; kind: string; displayName: string };
+  createdBy: { id: string; kind: string; displayName: string; subject: string | null };
 };
 
 function toView(row: EvidenceLinkRow): EvidenceLinkView {
@@ -209,10 +209,6 @@ function toView(row: EvidenceLinkRow): EvidenceLinkView {
     toEvidenceId: row.toEvidenceId,
     note: row.note,
     createdAt: row.createdAt.toISOString(),
-    createdBy: {
-      id: row.createdBy.id,
-      kind: row.createdBy.kind as EvidenceLinkView['createdBy']['kind'],
-      displayName: row.createdBy.displayName,
-    },
+    createdBy: toActorView(row.createdBy),
   };
 }

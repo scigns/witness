@@ -49,7 +49,12 @@ function fakePrisma() {
     let actor = actors.find((a) => a['kind'] === kind && a['displayName'] === displayName);
     if (actor === undefined) {
       const n = String(actors.length + 1).padStart(12, '0');
-      actor = { id: `aaaaaaaa-aaaa-4aaa-8aaa-${n}`, kind, displayName };
+      actor = {
+        id: `aaaaaaaa-aaaa-4aaa-8aaa-${n}`,
+        kind,
+        displayName,
+        subject: `dev:${displayName}`,
+      };
       actors.push(actor);
     }
     return actor;
