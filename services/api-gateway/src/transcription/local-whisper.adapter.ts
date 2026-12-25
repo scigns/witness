@@ -99,7 +99,13 @@ export class LocalWhisperAdapter extends TranscriptionPort {
       }
 
       const raw = await readFile(`${outputPrefix}.json`, 'utf8');
-      const parsed = JSON.parse(raw) as WhisperCliJson;
+      let parsed: WhisperCliJson;
+      try {
+        parsed = JSON.parse(raw) as WhisperCliJson;
+      } catch {
+        // The parser's own message quotes what it could not read: someone's speech.
+        throw new Error('Local speech recognition returned output that could not be read.');
+      }
       const segments = (parsed.transcription ?? []).map((segment) => ({
         text: segment.text.trim(),
         startMs: segment.offsets?.from ?? null,

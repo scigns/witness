@@ -32,6 +32,15 @@ const SEVERITY: Record<LogLevel, string> = {
   verbose: 'trace',
 };
 
+/**
+ * PostgreSQL quotes the offending row or key when a constraint refuses it, and
+ * that row may be someone's words. The constraint's name, which comes before
+ * it, is what an operator needs.
+ */
+function withoutRowValues(text: string): string {
+  return text.replace(/(Failing row contains|Key \().*/gu, '$1 [withheld]');
+}
+
 export class StructuredLogger implements LoggerService {
   private readonly enabled: ReadonlySet<LogLevel>;
 
@@ -82,9 +91,9 @@ export class StructuredLogger implements LoggerService {
     const line = {
       timestamp: new Date().toISOString(),
       level: SEVERITY[level],
-      message: typeof message === 'string' ? message : String(message),
+      message: withoutRowValues(typeof message === 'string' ? message : String(message)),
       context: typeof context === 'string' ? context : undefined,
-      stack: typeof stack === 'string' && stack !== context ? stack : undefined,
+      stack: typeof stack === 'string' && stack !== context ? withoutRowValues(stack) : undefined,
       ...this.base,
     };
 

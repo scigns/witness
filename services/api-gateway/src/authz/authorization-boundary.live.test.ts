@@ -432,6 +432,20 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
       data: { ...failed, id: randomUUID(), evidenceId, attachmentId: randomUUID() },
     });
     await db.sessionSummary.create({ data: { ...failed, id: randomUUID(), sessionId } });
+    const { id: recordId } = own.body as { id: string };
+    const actor = await db.actor.findFirstOrThrow({
+      where: { capturedRecords: { some: { id: recordId } } },
+    });
+    const { id: reportId } = await db.report.create({
+      data: {
+        ...placed,
+        id: randomUUID(),
+        sessionId,
+        title: secret,
+        purpose: secret,
+        createdById: actor.id,
+      },
+    });
 
     const routes = scopedRoutes().map(({ method, path }) => ({
       method,
@@ -446,6 +460,25 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     // Billing and storage limits are the platform's to run, and hold no content.
     const platformOnly = /^\/organisations\/[^/]+\/(?:invoices\/|storage-quota$)/u;
     const everyoneElse = { employer: orgAdmin, stranger: outsider, platformAdmin };
+
+    // The same private things, asked for through a workspace the caller runs.
+    const borrowed: Record<string, string> = { sessionId, evidenceId, reportId, recordId };
+    const through = scopedRoutes().flatMap(({ method, path }) => {
+      const names = [...path.matchAll(/:(\w+)/gu)].map(([, name]) => name!);
+      if (path.includes('/records/:id')) names.push('recordId');
+      if (!names.some((name) => name in borrowed)) return [];
+      return [
+        {
+          method,
+          path: path
+            .replace('/records/:id', `/records/${recordId}`)
+            .replace(':organisationId', orgB)
+            .replace(':workspaceId', workspaceB)
+            .replace(/:(\w+)/gu, (_all, name: string) => borrowed[name] ?? randomUUID()),
+        },
+      ];
+    });
+    expect(through.length).toBeGreaterThan(80);
     const sweep = async () => {
       const reached: string[] = [];
       for (const [who, id] of Object.entries(everyoneElse)) {
@@ -465,6 +498,18 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
           }
         }
       }
+      for (const { method, path } of through) {
+        const { status: code, body } = await call(
+          outsider,
+          method,
+          path,
+          method === 'GET' ? undefined : {},
+        );
+        if (method !== 'GET' && code < 300) reached.push(`borrowed ${method} ${path} ${code}`);
+        if (JSON.stringify(body).includes(secret)) reached.push(`borrowed ${method} ${path}`);
+      }
+      // Nor does any of it reach the logs.
+      if (output.includes(secret)) reached.push('server log');
       return reached;
     };
     expect(await sweep()).toEqual([]);
@@ -485,10 +530,9 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
       }),
     ).toBeLessThan(300);
     expect(await sweep()).toEqual([]);
-    const { id: record } = own.body as { id: string };
-    expect(await status(owner, 'GET', `/workspaces/${personal}/records/${record}`)).toBe(200);
+    expect(await status(owner, 'GET', `/workspaces/${personal}/records/${recordId}`)).toBe(200);
     expect(await status(owner, 'GET', `/workspaces/${personal}/search?q=synthetic`)).toBe(200);
-    expect(await status(owner, 'GET', `/workspaces/${workspaceA1}/records/${record}`)).toBe(403);
+    expect(await status(owner, 'GET', `/workspaces/${workspaceA1}/records/${recordId}`)).toBe(403);
     expect(await visibleWorkspaces(owner)).toEqual({ me: [personal], list: [personal] });
   }, 60_000);
 

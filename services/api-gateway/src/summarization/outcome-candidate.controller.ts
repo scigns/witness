@@ -31,7 +31,11 @@ export class OutcomeCandidateController {
   @Get(':jobId')
   @HttpCode(200)
   @Requires('outcome:create')
-  getJob(@Param('jobId') jobId: string): OutcomeCandidateJobView {
-    return this.candidates.getJob(jobId);
+  getJob(
+    @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @Param('sessionId', ParseUUIDPipe) sessionId: string,
+    @Param('jobId') jobId: string,
+  ): OutcomeCandidateJobView {
+    return this.candidates.getJob(workspaceId, sessionId, jobId);
   }
 }
