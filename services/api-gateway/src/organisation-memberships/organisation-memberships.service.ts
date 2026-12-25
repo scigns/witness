@@ -18,16 +18,22 @@ import {
   type MembershipState,
   type OrganisationMembership,
 } from '@witness/domain';
-import type { MembershipAction, OrganisationMembershipView } from '@witness/contracts';
+import type {
+  MembershipAction,
+  OffboardingReview,
+  OrganisationMembershipView,
+} from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
+import { principalUserId } from '../infrastructure/institutional-authority.helper.js';
 import { lockOrganisationMembership } from '../infrastructure/membership-lock.helper.js';
 import {
   MEMBERSHIP_ACTION_TO_STATE,
   permittedMembershipActionNames,
 } from '../infrastructure/membership-actions.helper.js';
+import { reviewOffboarding, withdrawDerivedAuthority } from './offboarding.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 
 type MembershipRowWithUser = {
@@ -39,6 +45,12 @@ type MembershipRowWithUser = {
   updatedAt: Date;
   user: { email: string; displayName: string; bio: string | null };
 };
+
+/**
+ * Someone who ran many sessions leaves many rows to withdraw, all or nothing.
+ * On a busy server ending access waits for a connection rather than failing.
+ */
+const OFFBOARDING_TRANSACTION = { maxWait: 15_000, timeout: 30_000 } as const;
 
 @Injectable()
 export class OrganisationMembershipsService {
@@ -108,6 +120,25 @@ export class OrganisationMembershipsService {
         outcome.event,
         now,
       );
+
+      // Someone who has never signed in is in effect being invited, and is
+      // listed as such, so whoever added them answers for it.
+      if (user.accountState === 'invited') {
+        await tx.invitationNotification.create({
+          data: {
+            id: randomUUID(),
+            organisationId,
+            userId,
+            membershipId: outcome.membership.id,
+            recipientEmail: user.email,
+            accountableUserId: principalUserId(principal),
+            status: 'pending',
+            attemptCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+      }
     });
 
     return toView({ ...outcome.membership, user });
@@ -132,12 +163,7 @@ export class OrganisationMembershipsService {
       });
 
       if (row === null || row.organisationId !== organisationId) {
-        throw new NotFoundException({
-          error: {
-            code: 'MEMBERSHIP_NOT_FOUND',
-            message: `No membership '${membershipId}' in organisation '${organisationId}'.`,
-          },
-        });
+        throw membershipNotFound(organisationId, membershipId);
       }
 
       const current: OrganisationMembership = {
@@ -170,8 +196,24 @@ export class OrganisationMembershipsService {
         now,
       );
 
+      // Only on `revoked`, which is final. A suspended member's invitations and
+      // links are refused while it lasts and work again when it ends.
+      if (outcome.membership.state === 'revoked') {
+        await withdrawDerivedAuthority(tx, { organisationId, userId: row.userId }, actor, now);
+      }
+
       return toView({ ...outcome.membership, user: row.user });
+    }, OFFBOARDING_TRANSACTION);
+  }
+
+  /** What this member answers for, to hand over before or after they leave. */
+  async offboarding(organisationId: string, membershipId: string): Promise<OffboardingReview> {
+    const row = await this.prisma.organisationMembership.findUnique({
+      where: { id: membershipId },
     });
+    if (row === null || row.organisationId !== organisationId)
+      throw membershipNotFound(organisationId, membershipId);
+    return reviewOffboarding(this.prisma, row);
   }
 
   private async requireOrganisation(organisationId: string): Promise<void> {
@@ -192,10 +234,10 @@ export class OrganisationMembershipsService {
 
   private async requireUser(
     userId: string,
-  ): Promise<{ email: string; displayName: string; bio: string | null }> {
+  ): Promise<{ email: string; displayName: string; bio: string | null; accountState: string }> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { email: true, displayName: true, bio: true },
+      select: { email: true, displayName: true, bio: true, accountState: true },
     });
 
     if (user === null) {
@@ -206,6 +248,15 @@ export class OrganisationMembershipsService {
 
     return user;
   }
+}
+
+function membershipNotFound(organisationId: string, membershipId: string): NotFoundException {
+  return new NotFoundException({
+    error: {
+      code: 'MEMBERSHIP_NOT_FOUND',
+      message: `No membership '${membershipId}' in organisation '${organisationId}'.`,
+    },
+  });
 }
 
 function toView(membership: MembershipRowWithUser): OrganisationMembershipView {

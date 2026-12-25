@@ -31,6 +31,7 @@ import {
   MembershipStateBadge,
   RoleAssignmentControl,
 } from '@/components/ui';
+import { OffboardingPanel } from '@/components/offboarding-panel';
 import { OrganisationNav } from '@/components/organisation-nav';
 
 const ACTION_LABELS: Record<MembershipAction['action'], string> = {
@@ -53,6 +54,7 @@ export default function OrganisationPeoplePage({ params }: { params: Promise<{ i
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [leavingId, setLeavingId] = useState<string | null>(null);
 
   const load = useCallback(
     async (cancelledRef: { current: boolean }) => {
@@ -115,6 +117,7 @@ export default function OrganisationPeoplePage({ params }: { params: Promise<{ i
   }, [ready, load]);
 
   const memberUserIds = new Set(memberships.map((m) => m.userId));
+  const leaving = memberships.find((m) => m.id === leavingId);
   const eligibleUsers = users.filter((candidate) => !memberUserIds.has(candidate.id));
 
   const addMember = async () => {
@@ -320,11 +323,24 @@ export default function OrganisationPeoplePage({ params }: { params: Promise<{ i
                               key={action}
                               variant={action === 'revoke' ? 'danger' : 'secondary'}
                               disabled={busy}
-                              onClick={() => void applyAction(membership.id, action)}
+                              onClick={() =>
+                                action === 'revoke'
+                                  ? setLeavingId(membership.id)
+                                  : void applyAction(membership.id, action)
+                              }
                             >
                               {ACTION_LABELS[action]}
                             </Button>
                           ))}
+                          {membership.state === 'revoked' && (
+                            <Button
+                              variant="secondary"
+                              disabled={busy}
+                              onClick={() => setLeavingId(membership.id)}
+                            >
+                              Hand over
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -335,6 +351,22 @@ export default function OrganisationPeoplePage({ params }: { params: Promise<{ i
           </div>
         )}
       </section>
+
+      {leaving !== undefined && (
+        <OffboardingPanel
+          key={leaving.id}
+          organisationId={id}
+          membership={leaving}
+          colleagues={memberships.filter(
+            (m) => m.state !== 'suspended' && m.state !== 'revoked' && m.id !== leaving.id,
+          )}
+          onEndMembership={async () => {
+            await api.transitionOrganisationMembership(id, leaving.id, { action: 'revoke' }, user);
+            await load({ current: false });
+          }}
+          onClose={() => setLeavingId(null)}
+        />
+      )}
     </div>
   );
 }

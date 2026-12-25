@@ -42,6 +42,7 @@ import type {
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { sha256 } from '../infrastructure/hashing.js';
+import { workspaceStanding } from '../infrastructure/workspace-standing.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { EvidenceService } from '../evidence/evidence.service.js';
 import {
@@ -273,6 +274,22 @@ export class ParticipantCaptureService {
         error: {
           code: 'PARTICIPANT_WITHDRAWN',
           message: 'This participant has withdrawn from the session.',
+        },
+      });
+    }
+
+    // The token lives for a day; the access behind it may not. Only a signed-in
+    // join links an account. Pseudonymous and anonymous participants have none
+    // on purpose, so there is nothing to look up and nothing is revealed.
+    const { linkedUserId, workspaceId } = row.participant;
+    if (
+      linkedUserId !== null &&
+      (await workspaceStanding(this.prisma, workspaceId, linkedUserId)).ended
+    ) {
+      throw new ForbiddenException({
+        error: {
+          code: 'WORKSPACE_ACCESS_ENDED',
+          message: 'Your access to this workspace has ended, so this capture link no longer works.',
         },
       });
     }

@@ -9,6 +9,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   Param,
   Post,
   Req,
@@ -71,6 +72,17 @@ export class OrganisationInvitationsController {
     @Param('organisationId') organisationId: string,
   ): Promise<OrganisationInvitationView[]> {
     return this.invitations.listPending(organisationId);
+  }
+
+  @Post(':userId/invitation/take-over')
+  @HttpCode(204)
+  @Requires('user:create')
+  async takeOver(
+    @Param('organisationId') organisationId: string,
+    @Param('userId') userId: string,
+    @Req() request: RequestWithPrincipal,
+  ): Promise<void> {
+    await this.invitations.takeOver(organisationId, userId, request.principal!);
   }
 
   @Post(':userId/invitation/resend')

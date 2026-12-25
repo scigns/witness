@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Principal } from '../authz/authorization.port.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { WorkspaceMembershipsService } from '../workspace-memberships/workspace-memberships.service.js';
 import { WorkspaceInvitationsService } from './workspace-invitations.service.js';
 
 function optionalEnv(name: string): string | undefined {
@@ -123,6 +124,23 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
       data: { id: adminActorId, kind: 'human', displayName: 'Live Test Admin' },
     });
     await createUserWithId(adminUserId, 'admin@org-a.example');
+    await db.organisationMembership.create({
+      data: {
+        id: randomUUID(),
+        organisationId: organisationAId,
+        userId: adminUserId,
+        state: 'active',
+      },
+    });
+    await db.roleAssignment.create({
+      data: {
+        id: randomUUID(),
+        scopeType: 'organisation',
+        organisationId: organisationAId,
+        userId: adminUserId,
+        role: 'admin',
+      },
+    });
 
     // A real, ordinary internal member of Organisation B's own programme —
     // PART 23's isolation check needs something real on the other side of
@@ -174,6 +192,7 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
       where: { workspaceId: { in: [workspaceAId, workspaceA2Id, workspaceBId] } },
     });
     await db.authSession.deleteMany({ where: { userId: { in: createdUserIds } } });
+    await db.roleAssignment.deleteMany({ where: { organisationId: organisationAId } });
     await db.organisationMembership.deleteMany({
       where: { organisationId: { in: [organisationAId, organisationBId] } },
     });
@@ -295,6 +314,90 @@ describe.skipIf(prisma === null)('workspace invitations (live PostgreSQL) — AD
         where: { subjectType: 'role_assignment', subjectId: grantedRole.id },
       });
       expect(roleAudit.map((e) => e.action)).toContain('role_assignment.created');
+    });
+
+    it('someone who left the organisation returns only on the terms of a new invitation', async () => {
+      const email = `former-${randomUUID()}@org-a.example`;
+      const userId = await createUser(email);
+      const principal: Principal = {
+        subject: `user:${userId}`,
+        displayName: 'Former member',
+        kind: 'human',
+        roles: [],
+      };
+      const organisation = { organisationId: organisationAId, userId };
+      await db.organisationMembership.create({
+        data: { id: randomUUID(), ...organisation, state: 'active' },
+      });
+      const membershipId = randomUUID();
+      await db.workspaceMembership.create({
+        data: { id: membershipId, workspaceId: workspaceA2Id, userId, state: 'active' },
+      });
+      await db.roleAssignment.create({
+        data: {
+          id: randomUUID(),
+          scopeType: 'workspace',
+          workspaceId: workspaceA2Id,
+          userId,
+          role: 'facilitator',
+        },
+      });
+      const { svc, tokens } = spyingService();
+      await svc.create(
+        workspaceA2Id,
+        { invitedEmail: email, role: 'reader', affiliationType: 'independent' },
+        ADMIN_PRINCIPAL,
+      );
+      const accept = () => svc.accept(tokens[0] as string, userId, email, principal);
+      const tiers = () =>
+        new RoleResolutionService(db).scopedGrantTiers(userId, {
+          type: 'workspace',
+          workspaceId: workspaceA2Id,
+        });
+
+      // Still an internal member: an invitation must not rewrite that.
+      await expect(accept()).rejects.toMatchObject({
+        response: { error: { code: 'DUPLICATE_MEMBERSHIP' } },
+      });
+
+      await db.organisationMembership.update({
+        where: { organisationId_userId: organisation },
+        data: { state: 'revoked' },
+      });
+      expect(await tiers()).toEqual([]);
+
+      // An invitation is not authority to lift a restriction of its own.
+      const restrict = (data: { state?: string; expiresAt?: Date }) =>
+        db.workspaceMembership.update({ where: { id: membershipId }, data });
+      await restrict({ state: 'suspended' });
+      await expect(accept()).rejects.toMatchObject({
+        response: { error: { code: 'MEMBERSHIP_SUSPENDED' } },
+      });
+      await restrict({ state: 'active', expiresAt: new Date(Date.now() - 1_000) });
+      await expect(accept()).rejects.toMatchObject({
+        response: { error: { code: 'MEMBERSHIP_EXPIRED' } },
+      });
+      expect(await tiers()).toEqual([]);
+
+      // Lifting it is an administrator's own, audited act. A new end date holds.
+      const expiresAt = new Date(Date.now() + 3_600_000);
+      await new WorkspaceMembershipsService(db).setExpiry(
+        workspaceA2Id,
+        membershipId,
+        expiresAt,
+        ADMIN_PRINCIPAL,
+      );
+      await accept();
+      expect(
+        (await db.workspaceMembership.findUniqueOrThrow({ where: { id: membershipId } })).expiresAt,
+      ).toEqual(expiresAt);
+      expect(await tiers()).toEqual(['reader']);
+      expect(
+        await db.auditEvent.count({
+          where: { subjectId: membershipId, action: 'workspace_membership.became_external' },
+        }),
+      ).toBe(1);
+      await db.auditEvent.deleteMany({ where: { subjectId: membershipId } });
     });
 
     it('1: an expired invitation cannot be accepted, even while its stored status is still pending', async () => {

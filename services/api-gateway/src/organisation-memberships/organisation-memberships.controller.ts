@@ -19,6 +19,7 @@ import {
 import {
   addMembershipRequestSchema,
   membershipActionSchema,
+  type OffboardingReview,
   type OrganisationMembershipView,
 } from '@witness/contracts';
 import { DomainError } from '@witness/domain';
@@ -65,6 +66,15 @@ export class OrganisationMembershipsController {
     return this.translateDomainErrors(() =>
       this.memberships.add(organisationId, parsed.data.userId, request.principal!),
     );
+  }
+
+  @Get(':membershipId/offboarding')
+  @Requires('organisation_membership:update')
+  async offboarding(
+    @Param('organisationId') organisationId: string,
+    @Param('membershipId') membershipId: string,
+  ): Promise<OffboardingReview> {
+    return this.memberships.offboarding(organisationId, membershipId);
   }
 
   @Post(':membershipId/status')

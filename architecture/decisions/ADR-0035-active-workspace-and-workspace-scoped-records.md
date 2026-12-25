@@ -56,12 +56,58 @@ External collaborators also had no end date: access lasted until somebody rememb
    the workspace is not in that organisation.
 7. **Membership changes are serialised.** The row is locked, read, decided and written in one
    transaction, so nothing can write over a revocation.
-8. **Clients may remember the last workspace as a convenience only.** With several workspaces and
-   none remembered, the person chooses. The browser and the mobile app read the same `/api/v1/me`
-   contract.
+8. **Access derived from an organisation ends with it** (founder decision, 2026-12-25). An internal
+   workspace membership gives nothing once its holder's membership of that workspace's organisation
+   is revoked or suspended. External collaborators (ADR-0028) are judged on their own membership,
+   and other organisations are unaffected. It is evaluated on read, so there is no cascade to fail
+   part way. Someone who left may return only by accepting a new external invitation, on its
+   terms. That invitation cannot lift a suspension or a passed end date on the workspace
+   membership itself; an administrator must do so first, which is audited separately. A capture
+   token minted by a signed-in join is checked the same way on every use.
+9. **What a person issued for the institution stays the institution's** (founder decision,
+   2026-12-25). When an organisation membership is revoked, one transaction also:
+   - cancels the pending invitations that person answers for, unless an administrator of the
+     organisation took them over first;
+   - revokes a join link they issued or facilitated, unless its issuer still belongs or the
+     session's primary facilitator is a signed-in member who holds, at that moment, a role able to
+     run sessions in that workspace ("somebody at the organisation" is not accountable, a named
+     person is);
+   - revokes their own capture tokens, except in workspaces they hold on an external invitation.
 
-This amends ADR-0028 in one respect: role resolution now considers a restricting workspace
-membership before inherited roles. How memberships and roles come to exist is unchanged.
+   Each withdrawal has its own audit event with a reason. Sessions they facilitate are listed for
+   reassignment, never reassigned automatically. Evidence, decisions, knowledge and past audit events
+   are not touched. Suspension withdraws nothing: invitations and links that depend on the suspended
+   person are refused while it lasts, and lifting it revives nothing revoked or expired meanwhile.
+   Answering for something takes a working account and a role that could issue it today, not
+   membership alone. A session is handed over only to someone able to run it there, and once its
+   facilitator no longer could, only by an administrator of the organisation. The audit event of a
+   handover names both people, the administrator and the time. The preview is advisory: ending the
+   membership locks the affected rows and judges them again. Issuing takes a shared lock on the
+   issuer's membership and leaving an exclusive one, so nothing can be issued on authority that
+   has just ended. Closing a session revokes its join links too. Retrying a join mints a new
+   capture token, so it meets every condition of a first join except that it takes no further
+   place on the link.
+
+   **Activating an account admits nobody by itself.** Each organisation invitation is judged on its
+   own at sign-in. If nobody can answer for one while another institution's stands, its membership
+   goes `on_hold`: not good standing, so it gives nothing anywhere, and still found and cancelled
+   when its inviter leaves. It is taken up at a later sign-in once someone can answer for it, or when
+   an administrator activates it. Inviting an account that already exists, or inviting one again,
+   starts `on_hold` for the same reason: the account may be in use already.
+
+   **An invitation nobody is recorded as answering for admits no one.** That covers those sent
+   before responsibility was recorded. It is shown as such, never attributed, and waits until an
+   administrator of the organisation takes responsibility, which is audited. Two things are not
+   invitations and are unaffected: memberships of people who have already joined, and those an
+   administrator or operator made `active` directly, which is a recorded decision in itself.
+
+10. **Clients may remember the last workspace as a convenience only.** With several workspaces and
+    none remembered, the person chooses. The browser and the mobile app read the same `/api/v1/me`
+    contract.
+
+This amends ADR-0028 in two respects: role resolution considers a restricting workspace membership
+before inherited roles, and internal workspace access no longer outlives organisation membership.
+How memberships and roles come to exist is unchanged.
 
 ## Options considered
 
@@ -90,14 +136,17 @@ re-admitted to the same workspace, because membership is unique per person and w
 
 ### Not decided here
 
-- Whether losing organisation membership should also end an internal member's direct workspace
-  access. Today it does not (ADR-0028), so both must be revoked.
-- Whether a revoked person can be re-admitted, and whether an institutional override is wanted.
+- Whether a person revoked from a workspace itself can be re-admitted.
+- An institutional override, deferred to the delegated governance work. No administrator bypass is
+  to be added before then.
+- Handing an invitation to a named third person, or any delegation beyond an administrator taking it
+  over.
 - Personal workspaces, per-workspace profiles, end dates on organisation
   memberships, and database row-level security.
 
 ## Rollback
 
-Both columns are nullable and additive, so the previous application version runs against the migrated
-schema. Rolling the application back restores the unscoped records route, and with it the
-cross-organisation exposure; prefer a forward fix.
+All added columns are nullable and additive, so the previous application version runs against the migrated
+schema. It treats an `on_hold` membership as giving no access, but cannot list its organisation's
+members until that membership is activated or revoked. Rolling the application back restores the
+unscoped records route, and with it the cross-organisation exposure; prefer a forward fix.

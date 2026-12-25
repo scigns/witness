@@ -223,6 +223,23 @@ describe.skipIf(prisma === null)(
           accountState: 'active',
         },
       });
+      await db.organisationMembership.create({
+        data: {
+          id: randomUUID(),
+          organisationId: organisationId,
+          userId: facilitatorUserId,
+          state: 'active',
+        },
+      });
+      await db.roleAssignment.create({
+        data: {
+          id: randomUUID(),
+          scopeType: 'organisation',
+          organisationId: organisationId,
+          userId: facilitatorUserId,
+          role: 'facilitator',
+        },
+      });
     });
 
     afterAll(async () => {
@@ -244,6 +261,8 @@ describe.skipIf(prisma === null)(
       await db.storageReservation.deleteMany({ where: { organisationId } });
       await db.subscription.deleteMany({ where: { organisationId } });
       await db.billingAccount.deleteMany({ where: { organisationId } });
+      await db.roleAssignment.deleteMany({ where: { organisationId } });
+      await db.organisationMembership.deleteMany({ where: { organisationId } });
       await db.organisation.deleteMany({ where: { id: organisationId } });
       // Scoped to this file's own facilitator, never a shared `.example`
       // filter — that broad filter races other live-test files' fixtures
@@ -416,6 +435,71 @@ describe.skipIf(prisma === null)(
         expect(actor).toEqual([`participant_capture:${participantId}`, 'access_link']);
       }
     });
+
+    it.each([
+      ['the workspace', 'workspace'],
+      ['the organisation', 'organisation'],
+    ])(
+      'THREAT: a capture link stops working when its holder is removed from %s',
+      async (_name, from) => {
+        const userId = randomUUID();
+        await db.user.create({
+          data: {
+            id: userId,
+            email: `${userId}@test.example`,
+            displayName: 'Leaver',
+            accountState: 'active',
+          },
+        });
+        try {
+          await db.organisationMembership.create({
+            data: { id: randomUUID(), organisationId, userId, state: 'active' },
+          });
+          await db.workspaceMembership.create({
+            data: { id: randomUUID(), workspaceId, userId, state: 'active' },
+          });
+          const sessionId = await createOpenSessionWithConsent();
+          const link = await joinService.create(
+            workspaceId,
+            sessionId,
+            { governanceMode: 'invited_only', expiresInMinutes: 60 },
+            FACILITATOR,
+          );
+          const { token } = await new SessionService(db).issue(userId, 60);
+          const { captureToken } = await joinService.join(
+            link.token,
+            { clientRequestId: randomUUID() },
+            { ...fakeHttpRequest(), headers: { authorization: `Bearer ${token}` } } as never,
+          );
+          expect((await capture.context(captureToken)).sessionId).toBe(sessionId);
+
+          if (from === 'workspace') {
+            await db.workspaceMembership.updateMany({
+              where: { userId },
+              data: { state: 'revoked' },
+            });
+          } else {
+            await db.organisationMembership.updateMany({
+              where: { userId },
+              data: { state: 'revoked' },
+            });
+          }
+
+          await expect(capture.context(captureToken)).rejects.toMatchObject({
+            response: { error: { code: 'WORKSPACE_ACCESS_ENDED' } },
+          });
+        } finally {
+          await db.authSession.deleteMany({ where: { userId } });
+          await db.workspaceMembership.deleteMany({ where: { userId } });
+          await db.organisationMembership.deleteMany({ where: { userId } });
+          await db.sessionParticipant.updateMany({
+            where: { linkedUserId: userId },
+            data: { linkedUserId: null },
+          });
+          await db.user.delete({ where: { id: userId } });
+        }
+      },
+    );
 
     it('THREAT: an invalid capture token is rejected', async () => {
       await expect(

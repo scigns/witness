@@ -21,13 +21,25 @@ const WORKSPACE_2 = 'workspace-2';
 function fakePrisma(options: {
   roleAssignments?: { role: string; organisationId: string | null; workspaceId: string | null }[];
   organisationMemberships?: { organisationId: string; state: string }[];
-  workspaceMemberships?: { workspaceId: string; state: string; expiresAt?: Date }[];
+  workspaceMemberships?: {
+    workspaceId: string;
+    state: string;
+    expiresAt?: Date;
+    /** `null` for an internal member; external unless stated. */
+    affiliationType?: string | null;
+  }[];
   workspaces?: { id: string; organisationId: string }[];
 }) {
   const roleAssignments = options.roleAssignments ?? [];
   const organisationMemberships = options.organisationMemberships ?? [];
   const workspaceMemberships = options.workspaceMemberships ?? [];
   const workspaces = options.workspaces ?? [{ id: WORKSPACE_1, organisationId: ORG_1 }];
+
+  const directRow = (m: (typeof workspaceMemberships)[number]) => ({
+    state: m.state,
+    expiresAt: m.expiresAt ?? null,
+    affiliationType: m.affiliationType === undefined ? 'independent' : m.affiliationType,
+  });
 
   const prisma = {
     roleAssignment: {
@@ -69,7 +81,7 @@ function fakePrisma(options: {
         const m = workspaceMemberships.find(
           (wm) => wm.workspaceId === where.workspaceId_userId.workspaceId,
         );
-        return m === undefined ? null : { state: m.state, expiresAt: m.expiresAt ?? null };
+        return m === undefined ? null : directRow(m);
       },
       findMany: async ({ where }: { where: { workspaceId: { in: string[] } } }) =>
         workspaceMemberships
@@ -77,7 +89,16 @@ function fakePrisma(options: {
           .map((wm) => ({
             workspaceId: wm.workspaceId,
             state: wm.state,
-            expiresAt: wm.expiresAt ?? null,
+            ...directRow(wm),
+            workspace: {
+              organisation: {
+                memberships: organisationMemberships.filter(
+                  (om) =>
+                    om.organisationId ===
+                    workspaces.find((w) => w.id === wm.workspaceId)?.organisationId,
+                ),
+              },
+            },
           })),
     },
     workspace: {
@@ -393,4 +414,39 @@ describe('RoleResolutionService — a direct restriction overrides an inherited 
       await service.scopedGrantTiers(USER_1, { ...scope, withinOrganisationId: ORG_1 }),
     ).toEqual(['admin']);
   });
+});
+
+describe('RoleResolutionService — access derived from an organisation membership', () => {
+  const resolve = (organisationState: string | null, affiliationType: string | null) => {
+    const service = new RoleResolutionService(
+      fakePrisma({
+        roleAssignments: [{ role: 'contributor', organisationId: null, workspaceId: WORKSPACE_1 }],
+        workspaceMemberships: [{ workspaceId: WORKSPACE_1, state: 'active', affiliationType }],
+        organisationMemberships:
+          organisationState === null ? [] : [{ organisationId: ORG_1, state: organisationState }],
+      }),
+    );
+    return Promise.all([
+      service.scopedGrantTiers(USER_1, { type: 'workspace', workspaceId: WORKSPACE_1 }),
+      service.globalGrantTiers(USER_1),
+    ]);
+  };
+
+  it('an internal member has access while the organisation membership stands', async () => {
+    expect(await resolve('active', null)).toEqual([['contributor'], ['contributor']]);
+  });
+
+  it.each(['suspended', 'revoked', null])(
+    'ATTACK — an internal member reaches nothing once it is %s',
+    async (state) => {
+      expect(await resolve(state, null)).toEqual([[], []]);
+    },
+  );
+
+  it.each(['suspended', 'revoked', null])(
+    'an external collaborator is judged on their own membership when it is %s',
+    async (state) => {
+      expect(await resolve(state, 'independent')).toEqual([['contributor'], ['contributor']]);
+    },
+  );
 });

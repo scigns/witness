@@ -36,6 +36,7 @@
 
 import { InvariantViolation } from './errors.js';
 import type { Actor } from './actor.js';
+import type { WithdrawalReason } from './offboarding.js';
 import type { PendingAuditEvent } from './audit.js';
 import type {
   CoDesignSessionId,
@@ -175,10 +176,12 @@ export function createSessionJoinLink(input: CreateSessionJoinLinkInput): Sessio
   };
 }
 
+/** `reason` is given when a rule withdrew the link, not a person choosing to. */
 export function revokeSessionJoinLink(
   link: SessionJoinLink,
   actor: Actor,
   at: Date,
+  reason?: WithdrawalReason,
 ): SessionJoinLinkOutcome {
   if (link.status !== 'active') {
     throw new InvariantViolation(
@@ -194,7 +197,7 @@ export function revokeSessionJoinLink(
     event: {
       action: 'session_join_link.revoked',
       actor,
-      metadata: { sessionId: link.sessionId },
+      metadata: { sessionId: link.sessionId, ...(reason !== undefined ? { reason } : {}) },
     },
   };
 }
@@ -245,7 +248,12 @@ export function markSessionJoinLinkExpired(
  * which a token minted for one session could be presented "against"
  * another, so this module has nothing to compare it to.
  */
-export function assertSessionJoinLinkUsable(link: SessionJoinLink, at: Date): void {
+export function assertSessionJoinLinkUsable(
+  link: SessionJoinLink,
+  at: Date,
+  /** A retry by someone already admitted takes no further place. */
+  { isRetry = false }: { readonly isRetry?: boolean } = {},
+): void {
   if (link.status !== 'active') {
     throw new InvariantViolation(
       `This join link is ${link.status === 'revoked' ? 'no longer active' : link.status}.`,
@@ -255,7 +263,7 @@ export function assertSessionJoinLinkUsable(link: SessionJoinLink, at: Date): vo
   if (at.getTime() >= link.expiresAt.getTime()) {
     throw new InvariantViolation('This join link has expired.', 'JOIN_LINK_EXPIRED');
   }
-  if (link.maxUses != null && link.useCount >= link.maxUses) {
+  if (!isRetry && link.maxUses != null && link.useCount >= link.maxUses) {
     throw new InvariantViolation(
       'This join link has reached its maximum number of uses.',
       'JOIN_LINK_EXHAUSTED',

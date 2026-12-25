@@ -16,8 +16,9 @@ import { fileURLToPath } from 'node:url';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import type { CurrentUserView, WitnessRole } from '@witness/contracts';
+import type { CurrentUserView, OrganisationInvitationView, WitnessRole } from '@witness/contracts';
 
+import { AuthenticationService } from '../authn/authentication.service.js';
 import { SessionService } from '../authn/session.service.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 
@@ -112,9 +113,14 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     });
   }
 
-  async function workspaceRole(userId: string, workspaceId: string, role: WitnessRole) {
+  async function workspaceRole(
+    userId: string,
+    workspaceId: string,
+    role: WitnessRole,
+    affiliationType: string | null = null,
+  ) {
     await db.workspaceMembership.create({
-      data: { id: randomUUID(), workspaceId, userId, state: 'active' },
+      data: { id: randomUUID(), workspaceId, userId, state: 'active', affiliationType },
     });
     await db.roleAssignment.create({
       data: { id: randomUUID(), scopeType: 'workspace', workspaceId, userId, role },
@@ -178,8 +184,8 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     await organisationRole(both, orgA, 'facilitator');
     await organisationRole(outsider, orgB, 'admin');
     await workspaceRole(both, workspaceA1, 'reviewer');
-    await workspaceRole(workspaceAdmin, workspaceA1, 'admin');
-    await workspaceRole(steward, workspaceA1, 'steward');
+    await workspaceRole(workspaceAdmin, workspaceA1, 'admin', 'independent');
+    await workspaceRole(steward, workspaceA1, 'steward', 'independent');
 
     const port = await freePort();
     base = `http://127.0.0.1:${port}`;
@@ -212,6 +218,10 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     const memberships = await db.workspaceMembership.findMany({
       where: { workspaceId: { in: workspaceIds } },
     });
+    const actors = { subject: { in: userIds.map((id) => `user:${id}`) } };
+    await db.auditEvent.deleteMany({ where: { actor: actors } });
+    await db.invitationNotification.deleteMany({ where: { userId: { in: userIds } } });
+    await db.identityLink.deleteMany({ where: { userId: { in: userIds } } });
     await db.auditEvent.deleteMany({
       where: { subjectId: { in: [...records, ...memberships].map((row) => row.id) } },
     });
@@ -281,6 +291,45 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     ]) {
       expect([path, await status(steward, 'GET', path)]).toEqual([path, 404]);
     }
+  });
+
+  it('ATTACK — signing in through one organisation opens nothing in another whose invitation is on hold', async () => {
+    const invitee = await user('invitee');
+    await organisationRole(invitee, orgB, 'reader');
+    await organisationRole(invitee, orgA, 'admin');
+    await workspaceRole(invitee, workspaceA2, 'admin');
+    const membership = { organisationId_userId: { organisationId: orgA, userId: invitee } };
+    await db.organisationMembership.update({ where: membership, data: { state: 'on_hold' } });
+
+    for (const path of [
+      `/organisations/${orgA}/memberships`,
+      `/organisations/${orgA}/users/pending`,
+      `/workspaces/${workspaceA1}`,
+      `/workspaces/${workspaceA1}/records`,
+      `/workspaces/${workspaceA2}`,
+      `/workspaces/${workspaceA2}/records`,
+      `/workspaces/${workspaceA2}/memberships`,
+      `/organisations/${orgA}/workspaces/${workspaceA1}/knowledge/domains`,
+      `/organisations/${orgA}/workspaces/${workspaceA1}/knowledge/graph/search?q=a`,
+    ]) {
+      expect([path, await status(invitee, 'GET', path)]).toEqual([path, 403]);
+    }
+    const { id } = await db.organisationMembership.findUniqueOrThrow({ where: membership });
+    expect(
+      await status(invitee, 'POST', `/organisations/${orgA}/memberships/${id}/status`, {
+        action: 'activate',
+      }),
+    ).toBe(403);
+
+    // Everything about the organisation that does stand works, and only that.
+    expect(await status(invitee, 'GET', `/workspaces/${workspaceB}`)).toBe(200);
+    expect(await visibleWorkspaces(invitee)).toEqual({ me: [workspaceB], list: [workspaceB] });
+    const me = (await call(invitee, 'GET', '/me')).body as CurrentUserView;
+    expect(JSON.stringify(me)).not.toContain(orgA);
+    const organisations = (await call(invitee, 'GET', '/organisations')).body as {
+      organisations: { id: string }[];
+    };
+    expect(organisations.organisations.map((o) => o.id)).toEqual([orgB]);
   });
 
   it('a record is 404 through any workspace but its own, even one the caller may use', async () => {
@@ -362,6 +411,36 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     await db.source.deleteMany({ where: { label: run } });
   });
 
+  it('ending an organisation membership ends the access that came from it, and nothing else', async () => {
+    const member = await user('member-of-both');
+    await organisationRole(member, orgA, 'contributor');
+    await organisationRole(member, orgB, 'contributor');
+    await workspaceRole(member, workspaceA1, 'contributor');
+    await workspaceRole(member, workspaceA2, 'contributor', 'independent');
+    const records = (workspaceId: string) => `/workspaces/${workspaceId}/records`;
+    expect(await status(member, 'GET', records(workspaceA1))).toBe(200);
+
+    await db.organisationMembership.update({
+      where: { organisationId_userId: { organisationId: orgA, userId: member } },
+      data: { state: 'revoked' },
+    });
+
+    // The workspace membership row still says active: it is judged on read.
+    expect(await status(member, 'GET', records(workspaceA1))).toBe(403);
+    // Invited to A2 in their own right, and a member of unrelated B.
+    expect(await status(member, 'GET', records(workspaceA2))).toBe(200);
+    expect(await status(member, 'GET', records(workspaceB))).toBe(200);
+
+    const visible = await visibleWorkspaces(member);
+    expect(visible.me.sort()).toEqual([workspaceA2, workspaceB].sort());
+    expect(visible.list.sort()).toEqual([workspaceA2, workspaceB].sort());
+
+    const listed = (await call(orgAdmin, 'GET', `/workspaces/${workspaceA1}/memberships`)).body as {
+      memberships: { userId: string; organisationAccessEnded: boolean }[];
+    };
+    expect(listed.memberships.find((m) => m.userId === member)?.organisationAccessEnded).toBe(true);
+  });
+
   it('an organisation administrator still administers workspaces they were never added to', async () => {
     expect((await visibleWorkspaces(orgAdmin)).me.sort()).toEqual(
       [workspaceA1, workspaceA2].sort(),
@@ -398,5 +477,110 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     expect(await status(orgAdmin, 'POST', `${path}/status`, { action: 'activate' })).toBe(403);
     expect(await status(otherOrgAdmin, 'POST', `${path}/status`, { action: 'activate' })).toBe(200);
     expect(await status(orgAdmin, 'GET', `/workspaces/${workspaceA1}/records`)).toBe(200);
+  });
+
+  describe('an organisation invitation to an account already in use', () => {
+    /** Sign in as the identity provider's callback does, for a session the API accepts. */
+    async function signIn(userId: string, email: string): Promise<void> {
+      const authentication = new AuthenticationService(
+        db,
+        { provider: 'keycloak' } as never,
+        sessions,
+        'http://localhost/callback',
+        30,
+      ) as unknown as { resolveWitnessUser(identity: object): Promise<{ id: string }> };
+      await authentication.resolveWitnessUser({
+        subject: `kc-${userId}`,
+        email,
+        emailVerified: true,
+        name: null,
+      });
+      tokens.set(userId, (await sessions.issue(userId, 30)).token);
+    }
+
+    async function invite(by: string, organisationId: string, email: string) {
+      const response = await call(by, 'POST', `/organisations/${organisationId}/users`, {
+        email,
+        displayName: 'Invited twice',
+        role: 'admin',
+      });
+      expect(response.status).toBe(201);
+      return response.body as OrganisationInvitationView;
+    }
+
+    /** What the person can reach in A: their own lists, and A's guarded routes. */
+    async function reach(userId: string) {
+      const me = (await call(userId, 'GET', '/me')).body as CurrentUserView;
+      return {
+        listed: me.organisations.some((o) => o.id === orgA),
+        workspaces: (await visibleWorkspaces(userId)).list.filter((id) => id !== workspaceB),
+        routes: await Promise.all([
+          status(userId, 'GET', `/organisations/${orgA}/memberships`),
+          status(userId, 'GET', `/organisations/${orgA}/users/pending`),
+          status(userId, 'GET', `/workspaces/${workspaceA1}/records`),
+          status(userId, 'POST', `/workspaces/${workspaceA1}/records`, RECORD),
+        ]),
+      };
+    }
+    const NOTHING = { listed: false, workspaces: [], routes: [403, 403, 403, 403] };
+
+    it('ATTACK — a renewed invitation gives nothing until it is assessed at sign-in', async () => {
+      const email = `renewed-${randomUUID()}@test.example`;
+      const sender = await user('sender');
+      await organisationRole(sender, orgA, 'admin');
+      const { userId, membershipId: id } = await invite(sender, orgA, email);
+      userIds.push(userId);
+      await invite(outsider, orgB, email);
+      const standing = `/organisations/${orgA}/memberships/${id}/status`;
+
+      // Cancelled before it was taken up, then the account goes into use through B.
+      expect(await status(orgAdmin, 'POST', standing, { action: 'revoke' })).toBe(200);
+      await signIn(userId, email);
+      expect(await status(userId, 'GET', `/organisations/${orgB}/memberships`)).toBe(200);
+      expect(await reach(userId)).toEqual(NOTHING);
+
+      // Invited again with a live session open: nothing, on that session or any other.
+      const renewed = await invite(sender, orgA, email);
+      expect(await reach(userId)).toEqual(NOTHING);
+      expect(renewed).toMatchObject({ membershipId: id, onHold: true });
+
+      // Assessed at sign-in and still refused while its sender cannot answer for it.
+      const { id: senderMembership } = await db.organisationMembership.findUniqueOrThrow({
+        where: { organisationId_userId: { organisationId: orgA, userId: sender } },
+      });
+      const senderStanding = `/organisations/${orgA}/memberships/${senderMembership}/status`;
+      expect(await status(orgAdmin, 'POST', senderStanding, { action: 'suspend' })).toBe(200);
+      await signIn(userId, email);
+      expect(await reach(userId)).toEqual(NOTHING);
+
+      expect(await status(orgAdmin, 'POST', senderStanding, { action: 'activate' })).toBe(200);
+      expect(await reach(userId)).toEqual(NOTHING);
+      await signIn(userId, email);
+      expect(await reach(userId)).toMatchObject({ listed: true, routes: [200, 200, 200, 201] });
+    });
+
+    it('ATTACK — an older invitation gives nothing until an administrator ratifies it', async () => {
+      const email = `older-${randomUUID()}@test.example`;
+      const { userId } = await invite(orgAdmin, orgA, email);
+      userIds.push(userId);
+      await invite(outsider, orgB, email);
+      await db.invitationNotification.updateMany({
+        where: { userId, organisationId: orgA },
+        data: { accountableUserId: null },
+      });
+
+      await signIn(userId, email);
+      expect(await reach(userId)).toEqual(NOTHING);
+      const ratify = `/organisations/${orgA}/users/${userId}/invitation/take-over`;
+      expect(await status(userId, 'POST', ratify)).toBe(403);
+      expect(await status(outsider, 'POST', ratify)).toBe(403);
+      await signIn(userId, email);
+      expect(await reach(userId)).toEqual(NOTHING);
+
+      expect(await status(orgAdmin, 'POST', ratify)).toBeLessThan(300);
+      expect(await reach(userId)).toEqual(NOTHING);
+      await signIn(userId, email);
+      expect(await reach(userId)).toMatchObject({ listed: true, routes: [200, 200, 200, 201] });
+    });
   });
 });

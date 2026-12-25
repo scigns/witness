@@ -37,6 +37,7 @@ import {
   Requires,
   type RequestWithPrincipal,
 } from '../authz/authorization.guard.js';
+import { translateDomainErrors } from '../infrastructure/domain-errors.helper.js';
 import { SessionJoinService } from './session-join.service.js';
 
 @Controller('api/v1/workspaces/:workspaceId/sessions/:sessionId/join-links')
@@ -82,7 +83,9 @@ export class SessionJoinLinksController {
     @Param('linkId') linkId: string,
     @Req() request: RequestWithPrincipal,
   ): Promise<SessionJoinLinkView> {
-    return this.sessionJoin.revoke(workspaceId, sessionId, linkId, request.principal!);
+    return translateDomainErrors(() =>
+      this.sessionJoin.revoke(workspaceId, sessionId, linkId, request.principal!),
+    );
   }
 }
 
@@ -119,6 +122,6 @@ export class SessionJoinController {
         },
       });
     }
-    return this.sessionJoin.join(token, parsed.data, request);
+    return translateDomainErrors(() => this.sessionJoin.join(token, parsed.data, request));
   }
 }

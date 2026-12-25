@@ -24,20 +24,26 @@ import {
   acceptWorkspaceInvitation,
   addExternalWorkspaceCollaborator,
   assignExternalWorkspaceRole,
+  continueAsExternalCollaborator,
   createWorkspaceInvitation,
   declineWorkspaceInvitation,
+  InvariantViolation,
   markWorkspaceInvitationExpired,
   permittedActionsForRole,
   recordWorkspaceInvitationDelivery,
   resendWorkspaceInvitation,
   revokeWorkspaceInvitation,
+  takeOverWorkspaceInvitation,
   toOrganisationId,
   toRoleAssignmentId,
   toUserId,
   toWorkspaceId,
   toWorkspaceInvitationId,
   toWorkspaceMembershipId,
+  type MembershipState,
   type WitnessRole,
+  type WorkspaceMembership,
+  type WorkspaceMembershipOutcome,
 } from '@witness/domain';
 import type { Actor } from '@witness/domain';
 import type {
@@ -46,6 +52,14 @@ import type {
   WorkspaceInvitationView,
 } from '@witness/contracts';
 
+import type { Prisma } from '@prisma/client';
+
+import {
+  assertHasNotLeft,
+  canAnswerForInvitation,
+  requireInstitutionalAdministrator,
+} from '../infrastructure/institutional-authority.helper.js';
+import { lockWorkspaceMembership } from '../infrastructure/membership-lock.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
@@ -56,6 +70,11 @@ import type { Principal } from '../authz/authorization.port.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 import type { WitnessConfig } from '@witness/config';
 import { Inject } from '@nestjs/common';
+
+const INVITATION_NAMES = {
+  inviter: { select: { displayName: true } },
+  accountableUser: { select: { displayName: true } },
+} as const;
 
 const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -120,6 +139,7 @@ export class WorkspaceInvitationsService {
     });
 
     await this.prisma.$transaction(async (tx) => {
+      await assertHasNotLeft(tx, workspace.organisationId, inviterUserId);
       await tx.workspaceInvitation.create({ data: toRow(outcome.invitation) });
       await appendAuditEvent(tx, 'workspace_invitation', outcome.invitation.id, outcome.event, now);
     });
@@ -133,7 +153,7 @@ export class WorkspaceInvitationsService {
     await this.requireWorkspace(workspaceId);
     const rows = await this.prisma.workspaceInvitation.findMany({
       where: { workspaceId },
-      include: { inviter: { select: { displayName: true } } },
+      include: INVITATION_NAMES,
       orderBy: { createdAt: 'desc' },
     });
     return rows.map(toViewFromRow);
@@ -144,20 +164,24 @@ export class WorkspaceInvitationsService {
     invitationId: string,
     principal: Principal,
   ): Promise<WorkspaceInvitationView> {
-    const invitation = await this.requireInvitation(workspaceId, invitationId);
+    await this.requireInvitation(workspaceId, invitationId);
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
     const token = newToken();
 
-    const outcome = resendWorkspaceInvitation(
-      fromRow(invitation),
-      token.hash,
-      new Date(now.getTime() + INVITATION_TTL_MS),
-      actor,
-      now,
-    );
-
     await this.prisma.$transaction(async (tx) => {
+      // Decided from the locked row: a resend must not revive an invitation
+      // that was cancelled a moment earlier.
+      await lockInvitation(tx, invitationId);
+      const outcome = resendWorkspaceInvitation(
+        toDomainInvitation(
+          await tx.workspaceInvitation.findUniqueOrThrow({ where: { id: invitationId } }),
+        ),
+        token.hash,
+        new Date(now.getTime() + INVITATION_TTL_MS),
+        actor,
+        now,
+      );
       await tx.workspaceInvitation.update({
         where: { id: invitationId },
         data: {
@@ -181,13 +205,19 @@ export class WorkspaceInvitationsService {
     invitationId: string,
     principal: Principal,
   ): Promise<WorkspaceInvitationView> {
-    const invitation = await this.requireInvitation(workspaceId, invitationId);
+    await this.requireInvitation(workspaceId, invitationId);
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
 
-    const outcome = revokeWorkspaceInvitation(fromRow(invitation), actor, now);
-
     await this.prisma.$transaction(async (tx) => {
+      await lockInvitation(tx, invitationId);
+      const outcome = revokeWorkspaceInvitation(
+        toDomainInvitation(
+          await tx.workspaceInvitation.findUniqueOrThrow({ where: { id: invitationId } }),
+        ),
+        actor,
+        now,
+      );
       await tx.workspaceInvitation.update({
         where: { id: invitationId },
         data: {
@@ -197,6 +227,38 @@ export class WorkspaceInvitationsService {
         },
       });
       await appendAuditEvent(tx, 'workspace_invitation', invitationId, outcome.event, now);
+    });
+
+    return this.toView(invitationId);
+  }
+
+  /** An organisation administrator answers for this invitation from now on. */
+  async takeOver(
+    workspaceId: string,
+    invitationId: string,
+    principal: Principal,
+  ): Promise<WorkspaceInvitationView> {
+    const { organisationId } = await this.requireInvitation(workspaceId, invitationId);
+    const actor = await resolveActor(this.prisma, principal);
+    const now = new Date();
+
+    await this.prisma.$transaction(async (tx) => {
+      const administrator = await requireInstitutionalAdministrator(tx, organisationId, principal);
+      // Read under the row lock, so it cannot revive one being cancelled.
+      await lockInvitation(tx, invitationId);
+      const row = await tx.workspaceInvitation.findUniqueOrThrow({ where: { id: invitationId } });
+
+      const { invitation, event } = takeOverWorkspaceInvitation(
+        toDomainInvitation(row),
+        toUserId(administrator),
+        actor,
+        now,
+      );
+      await tx.workspaceInvitation.update({
+        where: { id: invitationId },
+        data: { accountableUserId: invitation.accountableUserId, updatedAt: now },
+      });
+      await appendAuditEvent(tx, 'workspace_invitation', invitationId, event, now);
     });
 
     return this.toView(invitationId);
@@ -266,7 +328,7 @@ export class WorkspaceInvitationsService {
     let outcome;
     try {
       outcome = acceptWorkspaceInvitation(
-        fromRow(invitation),
+        toDomainInvitation(invitation),
         toUserId(sessionUserId),
         emailMatches,
         actor,
@@ -292,7 +354,7 @@ export class WorkspaceInvitationsService {
       });
     }
 
-    const membershipOutcome = addExternalWorkspaceCollaborator({
+    const collaboration = addExternalWorkspaceCollaborator({
       id: toWorkspaceMembershipId(randomUUID()),
       workspaceId: toWorkspaceId(invitation.workspaceId),
       userId: toUserId(sessionUserId),
@@ -314,12 +376,30 @@ export class WorkspaceInvitationsService {
     });
 
     await this.prisma.$transaction(async (tx) => {
+      // Leaving cancels what a person issued; this refuses it as well while
+      // they are suspended or no longer hold a role that could have sent it.
+      const answeredForBy = invitation.accountableUserId ?? invitation.inviterId;
+      if (!(await canAnswerForInvitation(tx, invitation, answeredForBy))) {
+        throw new ConflictException({
+          error: {
+            code: 'INVITATION_ISSUER_LEFT',
+            message:
+              'The person responsible for this invitation cannot act for the organisation at present. ' +
+              'Ask one of its administrators for a new one.',
+          },
+        });
+      }
+
       // Idempotency / no-replay under concurrency: this conditional update
       // only succeeds if the row is still 'pending' at the moment of the
       // write, closing the race a plain read-then-write would leave open
       // between two simultaneous accept requests for the same token.
       const updated = await tx.workspaceInvitation.updateMany({
-        where: { id: invitation.id, status: 'pending' },
+        where: {
+          id: invitation.id,
+          status: 'pending',
+          accountableUserId: invitation.accountableUserId,
+        },
         data: {
           status: outcome.invitation.status,
           acceptedAt: outcome.invitation.acceptedAt,
@@ -338,19 +418,7 @@ export class WorkspaceInvitationsService {
 
       await appendAuditEvent(tx, 'workspace_invitation', invitation.id, outcome.event, now);
 
-      await tx.workspaceMembership.create({
-        data: {
-          id: membershipOutcome.membership.id,
-          workspaceId: membershipOutcome.membership.workspaceId,
-          userId: membershipOutcome.membership.userId,
-          state: membershipOutcome.membership.state,
-          affiliationType: membershipOutcome.membership.affiliationType,
-          affiliationLabel: membershipOutcome.membership.affiliationLabel,
-          viaInvitationId: membershipOutcome.membership.viaInvitationId,
-          createdAt: membershipOutcome.membership.createdAt,
-          updatedAt: membershipOutcome.membership.updatedAt,
-        },
-      });
+      const membershipOutcome = await this.admit(tx, collaboration);
       await appendAuditEvent(
         tx,
         'workspace_membership',
@@ -359,28 +427,135 @@ export class WorkspaceInvitationsService {
         now,
       );
 
-      await tx.roleAssignment.create({
-        data: {
-          id: roleOutcome.assignment.id,
-          scopeType: 'workspace',
-          workspaceId: invitation.workspaceId,
-          userId: roleOutcome.assignment.userId,
-          role: roleOutcome.assignment.role,
-          viaInvitationId: roleOutcome.assignment.viaInvitationId,
-          createdAt: roleOutcome.assignment.createdAt,
-          updatedAt: roleOutcome.assignment.updatedAt,
+      // One role per person and workspace: the invitation's replaces whatever
+      // an ended institutional membership left behind.
+      const previousRole = await tx.roleAssignment.findUnique({
+        where: {
+          workspaceId_userId: { workspaceId: invitation.workspaceId, userId: sessionUserId },
         },
+        select: { id: true, role: true },
       });
+      const assignmentId = previousRole?.id ?? roleOutcome.assignment.id;
+      if (previousRole === null) {
+        await tx.roleAssignment.create({
+          data: {
+            id: assignmentId,
+            scopeType: 'workspace',
+            workspaceId: invitation.workspaceId,
+            userId: roleOutcome.assignment.userId,
+            role: roleOutcome.assignment.role,
+            viaInvitationId: roleOutcome.assignment.viaInvitationId,
+            createdAt: roleOutcome.assignment.createdAt,
+            updatedAt: roleOutcome.assignment.updatedAt,
+          },
+        });
+      } else {
+        await tx.roleAssignment.update({
+          where: { id: assignmentId },
+          data: {
+            role: roleOutcome.assignment.role,
+            viaInvitationId: roleOutcome.assignment.viaInvitationId,
+            updatedAt: now,
+          },
+        });
+      }
       await appendAuditEvent(
         tx,
         'role_assignment',
-        roleOutcome.assignment.id,
-        roleOutcome.event,
+        assignmentId,
+        previousRole === null
+          ? roleOutcome.event
+          : {
+              ...roleOutcome.event,
+              action: 'role_assignment.changed',
+              metadata: { ...roleOutcome.event.metadata, from: previousRole.role },
+            },
         now,
       );
     });
 
     return { workspaceId: invitation.workspaceId, role: invitation.role as WitnessRole };
+  }
+
+  /** Create the collaborator's membership, or take over one whose institutional basis ended. */
+  private async admit(
+    tx: Prisma.TransactionClient,
+    collaboration: WorkspaceMembershipOutcome,
+  ): Promise<WorkspaceMembershipOutcome> {
+    const { workspaceId, userId } = collaboration.membership;
+    const found = await tx.workspaceMembership.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId } },
+      select: { id: true },
+    });
+
+    if (found === null) {
+      const { membership } = collaboration;
+      await tx.workspaceMembership.create({
+        data: {
+          id: membership.id,
+          workspaceId,
+          userId,
+          state: membership.state,
+          affiliationType: membership.affiliationType,
+          affiliationLabel: membership.affiliationLabel,
+          viaInvitationId: membership.viaInvitationId,
+          createdAt: membership.createdAt,
+          updatedAt: membership.updatedAt,
+        },
+      });
+      return collaboration;
+    }
+
+    // Decided from the locked row, so it cannot write over a revocation.
+    await lockWorkspaceMembership(tx, found.id);
+    const row = await tx.workspaceMembership.findUniqueOrThrow({
+      where: { id: found.id },
+      include: {
+        workspace: {
+          select: {
+            organisation: {
+              select: { memberships: { where: { userId }, select: { state: true } } },
+            },
+          },
+        },
+      },
+    });
+
+    let outcome: WorkspaceMembershipOutcome;
+    try {
+      outcome = continueAsExternalCollaborator(
+        {
+          ...collaboration.membership,
+          id: toWorkspaceMembershipId(row.id),
+          state: row.state as MembershipState,
+          affiliationType: row.affiliationType as WorkspaceMembership['affiliationType'],
+          affiliationLabel: row.affiliationLabel,
+          viaInvitationId:
+            row.viaInvitationId === null ? null : toWorkspaceInvitationId(row.viaInvitationId),
+          expiresAt: row.expiresAt,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+        },
+        (row.workspace.organisation.memberships[0]?.state ?? null) as MembershipState | null,
+        collaboration,
+      );
+    } catch (error) {
+      if (!(error instanceof InvariantViolation)) throw error;
+      throw new ConflictException({ error: { code: error.code, message: error.message } });
+    }
+
+    await tx.workspaceMembership.update({
+      where: { id: row.id },
+      data: {
+        state: outcome.membership.state,
+        affiliationType: outcome.membership.affiliationType,
+        affiliationLabel: outcome.membership.affiliationLabel,
+        viaInvitationId: outcome.membership.viaInvitationId,
+        expiresAt: outcome.membership.expiresAt,
+        updatedAt: outcome.membership.updatedAt,
+      },
+    });
+    return outcome;
   }
 
   async decline(rawToken: string): Promise<void> {
@@ -393,7 +568,7 @@ export class WorkspaceInvitationsService {
     });
     const now = new Date();
 
-    const outcome = declineWorkspaceInvitation(fromRow(invitation), actor, now);
+    const outcome = declineWorkspaceInvitation(toDomainInvitation(invitation), actor, now);
 
     await this.prisma.$transaction(async (tx) => {
       const updated = await tx.workspaceInvitation.updateMany({
@@ -448,7 +623,7 @@ export class WorkspaceInvitationsService {
       const message =
         error instanceof Error ? error.message.slice(0, 500) : 'SMTP delivery failed.';
       const outcome = recordWorkspaceInvitationDelivery(
-        fromRow(invitation),
+        toDomainInvitation(invitation),
         { status: 'failed', error: message },
         actor,
         now,
@@ -469,7 +644,7 @@ export class WorkspaceInvitationsService {
     }
 
     const outcome = recordWorkspaceInvitationDelivery(
-      fromRow(invitation),
+      toDomainInvitation(invitation),
       { status: 'sent' },
       actor,
       now,
@@ -519,7 +694,7 @@ export class WorkspaceInvitationsService {
         roles: [],
       });
       const now = new Date();
-      const outcome = markWorkspaceInvitationExpired(fromRow(invitation), actor, now);
+      const outcome = markWorkspaceInvitationExpired(toDomainInvitation(invitation), actor, now);
       await this.prisma.$transaction(async (tx) => {
         const updated = await tx.workspaceInvitation.updateMany({
           where: { id: invitation.id, status: 'pending' },
@@ -537,7 +712,7 @@ export class WorkspaceInvitationsService {
   private async toView(invitationId: string): Promise<WorkspaceInvitationView> {
     const row = await this.prisma.workspaceInvitation.findUniqueOrThrow({
       where: { id: invitationId },
-      include: { inviter: { select: { displayName: true } } },
+      include: INVITATION_NAMES,
     });
     return toViewFromRow(row);
   }
@@ -576,6 +751,10 @@ export class WorkspaceInvitationsService {
   }
 }
 
+async function lockInvitation(tx: Prisma.TransactionClient, id: string): Promise<void> {
+  await tx.$executeRaw`SELECT 1 FROM "workspace_invitation" WHERE "id" = ${id}::uuid FOR UPDATE`;
+}
+
 // ─── Row <-> domain mapping ──────────────────────────────────────────────
 
 interface InvitationRow {
@@ -585,6 +764,7 @@ interface InvitationRow {
   invitedEmail: string;
   invitedName: string | null;
   inviterId: string;
+  accountableUserId: string | null;
   role: string;
   affiliationType: string;
   affiliationLabel: string | null;
@@ -612,6 +792,7 @@ function toRow(invitation: ReturnType<typeof createWorkspaceInvitation>['invitat
     invitedEmail: invitation.invitedEmail,
     invitedName: invitation.invitedName,
     inviterId: invitation.inviterId,
+    accountableUserId: invitation.accountableUserId,
     role: invitation.role,
     affiliationType: invitation.affiliationType,
     affiliationLabel: invitation.affiliationLabel,
@@ -632,7 +813,7 @@ function toRow(invitation: ReturnType<typeof createWorkspaceInvitation>['invitat
   };
 }
 
-function fromRow(row: InvitationRow) {
+export function toDomainInvitation(row: InvitationRow) {
   return {
     id: toWorkspaceInvitationId(row.id),
     organisationId: toOrganisationId(row.organisationId),
@@ -640,6 +821,7 @@ function fromRow(row: InvitationRow) {
     invitedEmail: row.invitedEmail,
     invitedName: row.invitedName,
     inviterId: toUserId(row.inviterId),
+    accountableUserId: row.accountableUserId === null ? null : toUserId(row.accountableUserId),
     role: row.role as WitnessRole,
     affiliationType: row.affiliationType as ReturnType<
       typeof createWorkspaceInvitation
@@ -665,7 +847,10 @@ function fromRow(row: InvitationRow) {
 }
 
 function toViewFromRow(
-  row: InvitationRow & { inviter: { displayName: string } },
+  row: InvitationRow & {
+    inviter: { displayName: string };
+    accountableUser: { displayName: string } | null;
+  },
 ): WorkspaceInvitationView {
   return {
     id: row.id,
@@ -673,6 +858,7 @@ function toViewFromRow(
     invitedEmail: row.invitedEmail,
     invitedName: row.invitedName,
     inviterDisplayName: row.inviter.displayName,
+    takenOverByDisplayName: row.accountableUser?.displayName ?? null,
     role: row.role as WitnessRole,
     affiliationType: row.affiliationType as WorkspaceInvitationView['affiliationType'],
     affiliationLabel: row.affiliationLabel,

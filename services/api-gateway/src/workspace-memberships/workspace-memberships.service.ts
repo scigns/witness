@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import {
   addWorkspaceMember,
   isMembershipUsable,
+  hasLostInstitutionalStanding,
   isInGoodStanding,
   setWorkspaceMembershipExpiry,
   toUserId,
@@ -46,6 +47,7 @@ import type { Principal } from '../authz/authorization.port.js';
 type PrismaTransaction = Parameters<Parameters<PrismaService['$transaction']>[0]>[0];
 
 type MembershipRowWithUser = {
+  affiliationType: string | null;
   id: string;
   workspaceId: string;
   userId: string;
@@ -61,16 +63,16 @@ export class WorkspaceMembershipsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list(workspaceId: string): Promise<WorkspaceMembershipView[]> {
-    await this.requireWorkspace(workspaceId);
+    const { organisationId } = await this.requireWorkspace(workspaceId);
 
     const rows = await this.prisma.workspaceMembership.findMany({
       where: { workspaceId },
       orderBy: { createdAt: 'desc' },
-      include: { user: { select: { email: true, displayName: true, bio: true } } },
+      include: { user: { select: memberUserSelect(organisationId) } },
       take: 200,
     });
 
-    return rows.map(toView);
+    return rows.map((row) => toView(row, organisationStateOf(row.user)));
   }
 
   async add(
@@ -132,7 +134,10 @@ export class WorkspaceMembershipsService {
       await appendAuditEvent(tx, 'workspace_membership', outcome.membership.id, outcome.event, now);
     });
 
-    return toView({ ...outcome.membership, user });
+    return toView(
+      { ...outcome.membership, user },
+      (organisationMembership?.state ?? null) as MembershipState | null,
+    );
   }
 
   async transition(
@@ -182,7 +187,7 @@ export class WorkspaceMembershipsService {
 
       const row = await tx.workspaceMembership.findUnique({
         where: { id: membershipId },
-        include: { user: { select: { email: true, displayName: true, bio: true } } },
+        include: { user: { select: memberUserSelect(organisationId) } },
       });
 
       if (row === null || row.workspaceId !== workspaceId) {
@@ -230,7 +235,7 @@ export class WorkspaceMembershipsService {
 
       await appendAuditEvent(tx, 'workspace_membership', outcome.membership.id, outcome.event, now);
 
-      return toView({ ...outcome.membership, user: row.user });
+      return toView({ ...outcome.membership, user: row.user }, organisationStateOf(row.user));
     });
   }
 
@@ -322,7 +327,26 @@ function narrowsAccess(before: WorkspaceMembership, after: WorkspaceMembership):
   return before.expiresAt === null || after.expiresAt.getTime() < before.expiresAt.getTime();
 }
 
-function toView(membership: MembershipRowWithUser): WorkspaceMembershipView {
+/** The member, with their standing in the workspace's own organisation only. */
+function memberUserSelect(organisationId: string) {
+  return {
+    email: true,
+    displayName: true,
+    bio: true,
+    organisationMemberships: { where: { organisationId }, select: { state: true } },
+  } as const;
+}
+
+function organisationStateOf(user: {
+  organisationMemberships: { state: string }[];
+}): MembershipState | null {
+  return (user.organisationMemberships[0]?.state ?? null) as MembershipState | null;
+}
+
+function toView(
+  membership: MembershipRowWithUser,
+  organisationState: MembershipState | null,
+): WorkspaceMembershipView {
   const state = membership.state as MembershipState;
   const expiresAt = membership.expiresAt ?? null;
 
@@ -336,6 +360,12 @@ function toView(membership: MembershipRowWithUser): WorkspaceMembershipView {
     state,
     expiresAt: expiresAt?.toISOString() ?? null,
     expired: isInGoodStanding(state) && !isMembershipUsable({ state, expiresAt }, new Date()),
+    organisationAccessEnded: hasLostInstitutionalStanding({
+      state,
+      expiresAt,
+      affiliationType: membership.affiliationType,
+      organisationState,
+    }),
     permittedActions: permittedMembershipActionNames(state),
     createdAt: membership.createdAt.toISOString(),
     updatedAt: membership.updatedAt.toISOString(),
