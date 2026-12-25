@@ -8,6 +8,7 @@
  */
 
 import type { Prisma } from '@prisma/client';
+import type { AuditAction } from '@witness/domain';
 
 export type ExportTransaction = Prisma.TransactionClient;
 
@@ -45,24 +46,26 @@ export const WORKSPACE_SECTIONS: Readonly<Record<string, Load>> = {
     (await tx.participantConsentRecord.findMany({ where: { workspaceId } })).map(
       ({ categoryDecisions: _decisions, withdrawalReason: _reason, ...row }) => row,
     ),
-  Evidence: (tx, workspaceId) =>
-    tx.evidence.findMany({
-      where: { workspaceId },
-      include: {
-        transcript: true,
-        attachment: {
-          select: {
-            id: true,
-            kind: true,
-            originalFilename: true,
-            contentType: true,
-            sizeBytes: true,
-            checksumSha256: true,
-            createdAt: true,
+  Evidence: async (tx, workspaceId) =>
+    (
+      await tx.evidence.findMany({
+        where: { workspaceId },
+        include: {
+          transcript: true,
+          attachment: {
+            select: {
+              id: true,
+              kind: true,
+              originalFilename: true,
+              contentType: true,
+              sizeBytes: true,
+              checksumSha256: true,
+              createdAt: true,
+            },
           },
         },
-      },
-    }),
+      })
+    ).map(withheldEvidence),
   EvidenceLink: (tx, workspaceId) => tx.evidenceLink.findMany({ where: { workspaceId } }),
   ReviewAssignment: (tx, workspaceId) => tx.reviewAssignment.findMany({ where: { workspaceId } }),
   Clarification: (tx, workspaceId) => tx.clarification.findMany({ where: { workspaceId } }),
@@ -170,6 +173,50 @@ export function idsIn(value: unknown, found = new Set<string>()): Set<string> {
     }
   }
   return found;
+}
+
+/** Only evidence a participant agreed to have attributed says which participant it came from. */
+function withheldEvidence<
+  T extends Row & { attributionMode: string; sourceParticipantId: string | null },
+>({
+  sourceParticipantId,
+  consentBasis: _basis,
+  withdrawalReason: _reason,
+  ...row
+}: T & Record<string, unknown>): Row {
+  const source = row['attributionMode'] === 'attributed' ? { sourceParticipantId } : {};
+  return { ...row, ...source } as Row;
+}
+
+/**
+ * An audit event's detail without what its item withholds. The history of a
+ * piece of evidence names its participant however it is attributed.
+ */
+export function exportedMetadata(event: { action: string; metadata: unknown }): unknown {
+  // The one event that says which account a participant is.
+  if (event.action === 'session_participant.linked_user_changed') return {};
+  const {
+    sourceParticipantId: _participant,
+    consentBasis: _basis,
+    ...metadata
+  } = (event.metadata ?? {}) as Record<string, unknown>;
+  if (WITHDRAWALS.has(event.action)) delete metadata['reason'];
+  return metadata;
+}
+
+const WITHDRAWALS: ReadonlySet<string> = new Set<AuditAction>([
+  'evidence.withdrawn',
+  'session_participant.withdrawn',
+  'participant_consent_record.withdrawn',
+]);
+
+/**
+ * Whether an actor is a participant acting for themselves. The same actor
+ * captures their evidence and records their consent, so its id would join
+ * anonymous evidence to the person it came from.
+ */
+export function isParticipantActor(subject: string | null): boolean {
+  return /^(?:participant_capture|session_join):/u.test(subject ?? '');
 }
 
 /** Notes are the facilitators' own; the rest is what "facilitators only" withholds. */

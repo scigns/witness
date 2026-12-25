@@ -18,7 +18,9 @@ import type { Writable } from 'node:stream';
 import { ZipDownload } from '../exports/zip-download.js';
 import {
   collectWorkspace,
+  exportedMetadata,
   idsIn,
+  isParticipantActor,
   type ExportFile,
   type ExportTransaction,
   type WorkspaceContent,
@@ -55,8 +57,9 @@ Records, sessions and other content in an organisation's workspaces, including
 what you contributed. It belongs to the organisation: ask them for it.
 
 Other people's names in the audit trails, the identity of participants
-restricted to facilitators, notes about participants, and the detail of their
-consent decisions.
+restricted to facilitators, which participant gave evidence that is not
+attributed to them, notes about participants, and the detail of their consent
+decisions.
 
 The history of items you have since deleted. Witness still holds it, but
 cannot yet tell which workspace it came from. This copy is incomplete in that
@@ -328,8 +331,7 @@ async function history(
     action: event.action,
     actor: exportedActor(event.actor, ownerId),
     occurredAt: event.occurredAt,
-    // The one event that says which account a participant is.
-    metadata: event.action === 'session_participant.linked_user_changed' ? {} : event.metadata,
+    metadata: exportedMetadata(event),
     previousHash: event.previousHash,
     hash: event.hash,
   }));
@@ -340,6 +342,7 @@ function exportedActor(
   actor: { id: string; kind: string; displayName: string; subject: string | null },
   ownerId: string,
 ): unknown {
+  if (isParticipantActor(actor.subject)) return { kind: actor.kind, displayName: 'A participant' };
   const named = actor.kind !== 'human' || actor.subject === `user:${ownerId}`;
   return {
     id: actor.id,

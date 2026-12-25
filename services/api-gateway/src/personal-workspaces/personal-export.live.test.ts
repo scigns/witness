@@ -65,6 +65,7 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
   const withheld = `withheld-${randomUUID()}`;
   const users = [owner, colleague];
   const containers: string[] = [];
+  const participantSubjects: string[] = [];
 
   const personal = async (userId: string) => {
     const container = await db.organisation.findUniqueOrThrow({
@@ -169,7 +170,9 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
   afterAll(async () => {
     const organisations = { in: [employerId, ...containers] };
     const userId = { in: users.map((user) => user.id) };
-    const subject = { in: users.map((user) => `user:${user.id}`) };
+    const subject = {
+      in: [...users.map((user) => `user:${user.id}`), ...participantSubjects],
+    };
     await db.auditEvent.deleteMany({ where: { actor: { subject } } });
     await db.record.deleteMany({ where: { sourceId } });
     await db.source.deleteMany({ where: { id: sourceId } });
@@ -307,6 +310,102 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
     expect(raw).not.toContain(withheld);
     expect(raw).not.toContain(colleague.id);
     expect(raw).not.toContain(colleague.displayName);
+  });
+
+  it('does not say who gave evidence that is not attributed to them', async () => {
+    const mine = await personal(owner.id);
+    const sessionId = randomUUID();
+    const participantId = randomUUID();
+    const now = new Date();
+    await db.coDesignSession.create({
+      data: {
+        ...mine,
+        id: sessionId,
+        title: 'Listening session',
+        purpose: 'Listening',
+        sessionType: 'interview',
+        deliveryMode: 'in_person',
+        status: 'open',
+        participantVisibility: 'visible',
+        primaryFacilitatorId: owner.id,
+      },
+    });
+    await db.sessionParticipant.create({
+      data: {
+        ...mine,
+        id: participantId,
+        sessionId,
+        displayName: 'Named participant',
+        participantType: 'community_member',
+        participationMode: 'in_person',
+        identityMode: 'named',
+        identityVisibility: 'visible',
+        invitationStatus: 'accepted',
+        attendanceStatus: 'present',
+      },
+    });
+    const subject = `participant_capture:${participantId}`;
+    const actor = await resolveActor(db, {
+      subject,
+      displayName: 'Named participant',
+      kind: 'human',
+    });
+    participantSubjects.push(subject);
+    const capture = async (attributionMode: string) => {
+      const id = randomUUID();
+      await db.evidence.create({
+        data: {
+          ...mine,
+          id,
+          sessionId,
+          evidenceType: 'statement',
+          title: attributionMode,
+          content: 'What was said',
+          capturedAt: now,
+          sourceParticipantId: participantId,
+          attributionMode,
+          identityVisibility: 'visible',
+          consentBasis: [attributionMode],
+          withdrawalReason: withheld,
+        },
+      });
+      for (const action of ['evidence.captured', 'evidence.withdrawn'] as const) {
+        await db.$transaction((tx) =>
+          appendAuditEvent(
+            tx,
+            'evidence',
+            id,
+            {
+              action,
+              actor,
+              metadata: {
+                sourceParticipantId: participantId,
+                ...(action === 'evidence.withdrawn' ? { reason: withheld } : {}),
+              },
+            },
+            now,
+          ),
+        );
+      }
+      return id;
+    };
+    const anonymous = await capture('anonymous');
+    const attributed = await capture('attributed');
+
+    const { read, raw } = await download(owner);
+
+    const evidence = new Map(read('workspace/evidence.json').map((row) => [row['id'], row]));
+    expect(evidence.get(attributed)).toMatchObject({ sourceParticipantId: participantId });
+    expect(evidence.get(anonymous)).toMatchObject({ content: 'What was said' });
+    expect(JSON.stringify(evidence.get(anonymous))).not.toContain(participantId);
+    const events = read('workspace/history.json').filter((e) => e['subjectId'] === anonymous);
+    expect(events.map((event) => event['actor'])).toEqual([
+      { kind: 'human', displayName: 'A participant' },
+      { kind: 'human', displayName: 'A participant' },
+    ]);
+    expect(JSON.stringify(events)).not.toContain(participantId);
+    expect(raw).not.toContain(actor.id);
+    expect(raw).not.toContain(withheld);
   });
 
   it('includes uploads wherever they are kept, and says when one cannot be read', async () => {
