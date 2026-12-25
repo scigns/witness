@@ -220,13 +220,25 @@ export function referencedBy(sections: WorkspaceContent['sections']): Referenced
   };
 }
 
-/** Clears these actors from the rows: the same id twice says the same person did both. */
-export function hideActors(sections: WorkspaceContent['sections'], ids: ReadonlySet<string>) {
-  eachRow(sections, (_model, row, actorColumns) => {
+/**
+ * Clears actors from the rows: the same id twice says the same person did both.
+ * Returns the ones still shown somewhere.
+ */
+export function hideActors(
+  sections: WorkspaceContent['sections'],
+  isHidden: (actorId: string, about: AuditSubjectType | undefined) => boolean,
+): ReadonlySet<string> {
+  const shown = new Set<string>();
+  eachRow(sections, (model, row, actorColumns) => {
+    const about = auditSubjectOf(model) ?? undefined;
     for (const column of actorColumns) {
-      if (ids.has(row[column] as string)) (row as Record<string, unknown>)[column] = null;
+      const id = row[column];
+      if (typeof id !== 'string') continue;
+      if (isHidden(id, about)) (row as Record<string, unknown>)[column] = null;
+      else shown.add(id);
     }
   });
+  return shown;
 }
 
 function eachRow(

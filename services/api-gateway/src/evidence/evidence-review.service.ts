@@ -96,6 +96,7 @@ import { resolveActor, toActorView } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
 import type { Action, Principal } from '../authz/authorization.port.js';
+import { accountsEverLinked, identityIsProtected } from '../participants/linked-accounts.js';
 import { toDetail, toDomainEvidence, type EvidenceRow } from './evidence.service.js';
 
 const SESSION_SUBJECT_PREFIX = 'user:';
@@ -447,6 +448,7 @@ export class EvidenceReviewService {
     workspaceId: string,
     sessionId: string,
     evidenceId: string,
+    principal: Principal,
   ): Promise<ClarificationView[]> {
     await this.requireEvidenceRow(workspaceId, sessionId, evidenceId);
     const rows = await this.prisma.clarification.findMany({
@@ -454,7 +456,7 @@ export class EvidenceReviewService {
       include: { requestedBy: true, respondedBy: true },
       orderBy: { requestedAt: 'asc' },
     });
-    return rows.map(toClarificationView);
+    return this.clarificationViews(rows, principal);
   }
 
   /**
@@ -527,9 +529,7 @@ export class EvidenceReviewService {
       );
     });
 
-    return toClarificationView(
-      await this.requireClarificationRowWithActors(clarificationOutcome.clarification.id),
-    );
+    return this.clarificationView(clarificationOutcome.clarification.id, principal);
   }
 
   async respondToClarification(
@@ -553,7 +553,7 @@ export class EvidenceReviewService {
     const outcome = respondToClarification(clarification, actor, request.response, now);
 
     await this.applyClarificationOutcome(clarificationId, row.version, outcome, now);
-    return toClarificationView(await this.requireClarificationRowWithActors(clarificationId));
+    return this.clarificationView(clarificationId, principal);
   }
 
   async withdrawClarification(
@@ -583,7 +583,7 @@ export class EvidenceReviewService {
     const outcome = withdrawClarification(clarification, actor, request.reason ?? null, now);
 
     await this.applyClarificationOutcome(clarificationId, row.version, outcome, now);
-    return toClarificationView(await this.requireClarificationRowWithActors(clarificationId));
+    return this.clarificationView(clarificationId, principal);
   }
 
   /**
@@ -653,7 +653,7 @@ export class EvidenceReviewService {
       await appendAuditEvent(tx, 'evidence', evidenceId, evidenceOutcome.event, now);
     });
 
-    return toClarificationView(await this.requireClarificationRowWithActors(clarificationId));
+    return this.clarificationView(clarificationId, principal);
   }
 
   // ─── Internals ────────────────────────────────────────────────────────────
@@ -910,6 +910,47 @@ export class EvidenceReviewService {
       });
     }
     return row;
+  }
+
+  private async clarificationView(id: string, principal: Principal): Promise<ClarificationView> {
+    const row = await this.requireClarificationRowWithActors(id);
+    return (await this.clarificationViews([row], principal))[0]!;
+  }
+
+  /**
+   * Whoever answers is named, as anyone's work is, unless the evidence came
+   * from a protected participant and the answer from an account of theirs:
+   * their name beside it would say whose evidence this is.
+   */
+  private async clarificationViews(
+    rows: readonly ClarificationRowWithActors[],
+    principal: Principal,
+  ): Promise<ClarificationView[]> {
+    const [first] = rows;
+    if (first === undefined) return [];
+    const theirs = (await this.canSeeRestricted(principal, first.workspaceId))
+      ? new Set<string>()
+      : await this.accountsOfProtectedSource(first.evidenceId);
+    return rows.map((row) => {
+      const view = toClarificationView(row);
+      return row.respondedBy !== null && theirs.has(row.respondedBy.subject ?? '')
+        ? { ...view, respondedBy: { ...view.respondedBy!, id: row.id, displayName: 'Participant' } }
+        : view;
+    });
+  }
+
+  private async accountsOfProtectedSource(evidenceId: string): Promise<ReadonlySet<string>> {
+    const evidence = await this.prisma.evidence.findUnique({ where: { id: evidenceId } });
+    if (evidence === null || evidence.sourceParticipantId === null) return new Set();
+    const source = await this.prisma.sessionParticipant.findUnique({
+      where: { id: evidence.sourceParticipantId },
+    });
+    if (source === null) return new Set();
+    const named =
+      evidence.attributionMode === 'attributed' &&
+      evidence.identityVisibility !== 'facilitators_only' &&
+      !identityIsProtected(source);
+    return named ? new Set() : accountsEverLinked(this.prisma, [source]);
   }
 
   private async requireClarificationRowWithActors(

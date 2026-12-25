@@ -32,6 +32,7 @@ const WORKSPACE_2 = '33333333-3333-4333-8333-333333333333';
 const SESSION_1 = '44444444-4444-4444-8444-444444444444';
 const SESSION_2 = '55555555-5555-4555-8555-555555555555';
 const USER_1 = '66666666-6666-4666-8666-666666666666';
+const USER_2 = '77777777-7777-4777-8777-777777777777';
 
 function fakePolicyEnforcement(allowed: boolean): PolicyEnforcementService {
   return {
@@ -101,13 +102,19 @@ function fakePrisma(sessionStatus = 'draft') {
       findMany: async ({
         where,
       }: {
-        where: { subjectType: string; subjectId: string; action?: { in: readonly string[] } };
+        where: {
+          subjectType: string;
+          subjectId: string | { in: readonly string[] };
+          action?: { in: readonly string[] };
+        };
       }) =>
         auditEvents
           .filter(
             (e) =>
               e['subjectType'] === where.subjectType &&
-              e['subjectId'] === where.subjectId &&
+              (typeof where.subjectId === 'string'
+                ? e['subjectId'] === where.subjectId
+                : where.subjectId.in.includes(e['subjectId'] as string)) &&
               (where.action === undefined || where.action.in.includes(e['action'] as string)),
           )
           .map((e) => ({ ...e, actor: actors.find((a) => a['id'] === e['actorId']) })),
@@ -623,4 +630,106 @@ describe('ParticipantsService.history', () => {
       expect(history[0]!.actor.id === historical['id']).toBe(shown !== 'Not verified');
     },
   );
+
+  const person = (id: string): Principal => ({
+    subject: `user:${id}`,
+    displayName: `Account of ${id}`,
+    kind: 'human',
+    roles: ['contributor'],
+  });
+
+  it.each([
+    ['unlinked', 'pseudonymous', 'visible_to_all_participants', null],
+    ['unlinked', 'named', 'facilitators_only', null],
+    ['reassigned', 'pseudonymous', 'visible_to_all_participants', USER_2],
+    ['reassigned', 'named', 'facilitators_only', USER_2],
+  ] as const)(
+    'keeps every account a protected participant had out of sight once %s (%s, %s)',
+    async (_what, identityMode, identityVisibility, replacement) => {
+      const { prisma, actors } = fakePrisma('open');
+      const managing = new ParticipantsService(prisma, fakePolicyEnforcement(true));
+      const act = async (
+        version: number,
+        action: Record<string, unknown>,
+        by: Principal,
+      ): Promise<void> => {
+        await managing.transition(
+          WORKSPACE_1,
+          SESSION_1,
+          created.id,
+          { ...action, expectedVersion: version } as never,
+          by,
+        );
+      };
+      const created = await managing.add(
+        WORKSPACE_1,
+        SESSION_1,
+        addRequest({ identityMode, identityVisibility, linkedUserId: USER_1 }),
+        person(USER_1),
+      );
+      const v = created.version;
+      await act(
+        v,
+        replacement === null
+          ? { action: 'unlink_user' }
+          : { action: 'link_user', linkedUserId: replacement },
+        FACILITATOR,
+      );
+      await act(v + 1, { action: 'withdraw' }, person(replacement ?? USER_1));
+      await act(v + 2, { action: 'restore' }, FACILITATOR);
+
+      const read = async (mayManage: boolean) =>
+        new ParticipantsService(prisma, fakePolicyEnforcement(mayManage)).history(
+          WORKSPACE_1,
+          SESSION_1,
+          created.id,
+          FACILITATOR,
+        );
+
+      const history = await read(false);
+      expect(history.map((event) => event.actor.displayName)).toEqual([
+        'Participant',
+        FACILITATOR.displayName,
+        'Participant',
+        FACILITATOR.displayName,
+      ]);
+      const text = JSON.stringify(history);
+      for (const id of [USER_1, USER_2]) {
+        expect(text).not.toContain(id);
+        const actor = actors.find((row) => row['subject'] === `user:${id}`);
+        if (actor !== undefined) expect(text).not.toContain(actor['id'] as string);
+      }
+
+      // Whoever manages participants still sees who did what.
+      const managed = await read(true);
+      expect(managed[0]!.actor.displayName).toBe(person(USER_1).displayName);
+      expect(managed[1]!.metadata).toEqual({ from: USER_1, to: replacement ?? '' });
+    },
+  );
+
+  it('keeps the account that joined through a link out of sight, however the link was lost', async () => {
+    const { prisma, participants, auditEvents } = fakePrisma('open');
+    const managing = new ParticipantsService(prisma, fakePolicyEnforcement(true));
+    const created = await managing.add(
+      WORKSPACE_1,
+      SESSION_1,
+      addRequest({ identityMode: 'named', identityVisibility: 'facilitators_only' }),
+      person(USER_1),
+    );
+    // Removing an account clears the link, and no event says that it did.
+    auditEvents[0]!['action'] = 'session_participant.joined_via_link';
+    expect(participants[0]!['linkedUserId']).toBeNull();
+    await managing.transition(
+      WORKSPACE_1,
+      SESSION_1,
+      created.id,
+      { action: 'withdraw', expectedVersion: created.version },
+      person(USER_1),
+    );
+
+    const service = new ParticipantsService(prisma, fakePolicyEnforcement(false));
+    const history = await service.history(WORKSPACE_1, SESSION_1, created.id, FACILITATOR);
+
+    expect(history.map((event) => event.actor.displayName)).toEqual(['Participant']);
+  });
 });
