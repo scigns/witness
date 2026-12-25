@@ -341,6 +341,8 @@ const ABOUT_PARTICIPANTS: ReadonlySet<string | undefined> = new Set<AuditSubject
   'evidence',
   'evidence_attachment',
   'transcript',
+  // Its answer can be the participant's own, about what they said.
+  'clarification',
 ]);
 
 async function nameColleagues(tx: ExportTransaction, workspaceId: string): Promise<NamePerson> {
@@ -349,8 +351,9 @@ async function nameColleagues(tx: ExportTransaction, workspaceId: string): Promi
     select: { linkedUserId: true },
   });
   const subjects = new Set(tookPart.map(({ linkedUserId }) => `user:${linkedUserId}`));
-  return (actor, subjectType) =>
-    ABOUT_PARTICIPANTS.has(subjectType) && subjects.has(actor.subject ?? '')
+  // Once a session is erased, nothing says whose accounts its participants had.
+  return (actor, subjectType, erased = false) =>
+    ABOUT_PARTICIPANTS.has(subjectType) && (erased || subjects.has(actor.subject ?? ''))
       ? { displayName: 'A participant or colleague', known: false }
       : nameStaff(actor);
 }

@@ -80,11 +80,13 @@ export interface ExportedActorRow {
 
 /**
  * What to call a person. Where they are not `known`, their id is left out as
- * well, because it would tie together everything they did.
+ * well, because it would tie together everything they did. `erased` says that
+ * the event's own detail, and the item it was about, are gone from Witness.
  */
 export type NamePerson = (
   actor: ExportedActorRow,
   subjectType?: AuditSubjects['type'],
+  erased?: boolean,
 ) => { readonly displayName: string; readonly known: boolean };
 
 export interface WorkspaceArchive {
@@ -197,8 +199,8 @@ export class ExportsService {
         for (const event of events) {
           const original = event.metadata as Record<string, string>;
           const metadata = mentions(original, withheldIds) ? {} : visibleDetail(event);
-          const { shown, known } = exportedActor(event.actor, name, type);
           const erased = event.erasureId !== null;
+          const { shown, known } = exportedActor(event.actor, name, type, erased);
           const redacted = !known || Object.keys(metadata).length !== Object.keys(original).length;
           found.push({
             ...(redacted || erased ? {} : { id: event.id }),
@@ -274,6 +276,7 @@ function exportedActor(
   { id, kind, displayName, subject }: ExportedActorRow,
   name: NamePerson,
   subjectType?: AuditSubjects['type'],
+  erased = false,
 ): { shown: unknown; known: boolean } {
   // Machines are not people, and are always named.
   const person =
@@ -281,7 +284,7 @@ function exportedActor(
       ? { displayName, known: true }
       : isParticipantActor(subject)
         ? { displayName: 'A participant', known: false }
-        : name({ id, kind, displayName, subject }, subjectType);
+        : name({ id, kind, displayName, subject }, subjectType, erased);
   return {
     known: person.known,
     shown: { ...(person.known ? { id } : {}), kind, displayName: person.displayName },

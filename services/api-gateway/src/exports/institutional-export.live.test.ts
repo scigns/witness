@@ -681,8 +681,14 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
         completedAt: now,
       },
     });
+    // Its participants are gone too, and with them whose accounts were theirs.
+    const aboutParticipants = [
+      await deleted('session_participant', removeResource({} as never, actor)),
+      await deleted('evidence', removeResource({} as never, actor)),
+      await deleted('clarification', removeResource({} as never, actor)),
+    ];
     await db.auditEvent.updateMany({
-      where: { subjectId: erased },
+      where: { subjectId: { in: [erased, ...aboutParticipants] } },
       data: { metadata: {}, erasureId },
     });
 
@@ -695,6 +701,19 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       expect(event).toMatchObject({ erased: true, erasureId, redacted: false, metadata: {} });
       expect(event).not.toHaveProperty('id');
     }
+    const unnamed = history.filter((event) =>
+      aboutParticipants.includes(event['subjectId'] as string),
+    );
+    expect(unnamed).toHaveLength(6);
+    for (const event of unnamed) {
+      expect(event).toMatchObject({ erased: true, redacted: true });
+      expect(event['actor']).toEqual({
+        kind: 'human',
+        displayName: 'A participant or colleague',
+      });
+    }
+    // A colleague's work on the session itself is still theirs.
+    expect(emptied[0]).toMatchObject({ actor: { id: actor.id } });
     for (const id of here) {
       const events = history.filter((event) => event['subjectId'] === id);
       expect(events).toHaveLength(2);
