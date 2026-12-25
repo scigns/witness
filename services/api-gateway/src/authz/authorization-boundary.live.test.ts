@@ -719,6 +719,47 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     },
   );
 
+  it('a personal export goes only to the person signed in, and is never cached', async () => {
+    const download = async (id: string | null, query = '') => {
+      const response = await fetch(`${base}/api/v1/me/export${query}`, {
+        headers: id === null ? {} : { authorization: `Bearer ${tokens.get(id) ?? id}` },
+      });
+      return { response, text: await response.text() };
+    };
+    const [first, second] = [await user('first'), await user('second')];
+    for (const id of [first, second]) {
+      await call(id, 'POST', '/me/personal-workspace');
+      const container = await db.organisation.findUniqueOrThrow({
+        where: { personalOwnerId: id },
+        include: { workspaces: true },
+      });
+      personalContainers.push(container.id);
+      workspaceIds.push(container.workspaces[0]!.id);
+    }
+
+    for (const [id, other] of [
+      [first, second],
+      [second, first],
+      // Asking for someone else's changes nothing: nobody can be named.
+    ] as const) {
+      const { response, text } = await download(id, `?userId=${other}&id=${other}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('application/zip');
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect(response.headers.get('content-disposition')).toMatch(/^attachment;/u);
+      expect(text).toContain(id);
+      expect(text).not.toContain(other);
+    }
+
+    for (const nobody of [null, 'not-a-token']) {
+      const { response, text } = await download(nobody);
+      expect(response.status).toBe(401);
+      expect(text).not.toContain('PK');
+    }
+    await db.user.update({ where: { id: first }, data: { accountState: 'suspended' } });
+    expect((await download(first)).response.status).toBe(403);
+  });
+
   it('an account keeps one audit identity across a rename, organisations and workspaces', async () => {
     const person = await user('renamed');
     await organisationRole(person, orgA, 'contributor');

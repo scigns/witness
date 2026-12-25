@@ -42,6 +42,8 @@ tells us the risk is materialising, so we act on evidence rather than on anxiety
 | **R-18** | Entity resolution re-identifies a pseudonymous subject by merging them with a named entity | 2 | 4 | 🟡 8 | Security Lead |
 | **R-19** | Platform administrators see institutional session and evidence titles, failure reasons and invitation addresses on the operator health page, and recipient addresses in mail logs. Resolve in delegated governance, before commercial release | 4 | 3 | 🟠 12 | Security Lead |
 | **R-20** | Someone with database, storage, server or backup access reads personal or institutional content without a trace. Before commercial release: backup encryption, access auditing, key management, backup retention and controlled restoration (ADR-0036) | 3 | 5 | 🟠 15 | Security Lead |
+| **R-21** | Start-up and sign-in failures still log an error's own message, which could carry configuration or identity details. Review what each can contain before commercial release | 2 | 3 | 🟡 6 | Security Lead |
+| **R-22** | Audit actors from before accounts were identified carry only a name, so Witness cannot tell which was a participant, and showing one could identify who gave anonymous evidence. Before processing real participant data: a regression test that no history or export names one or gives its id | 2 | 4 | 🟡 8 | Security Lead |
 
 ---
 

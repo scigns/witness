@@ -49,6 +49,43 @@ membership cannot affect one.
 
 Anything that enumerates organisations must leave personal ones out.
 
+### Taking a copy out
+
+The owner can download their account, memberships, profiles and everything in the workspace, with
+provenance and audit history, as one ZIP archive. It holds no institutional content. It is not yet
+complete: see the outstanding requirements. The archive is streamed to its owner, not stored by
+Witness, and not encrypted.
+
+**Permission basis.** The copy is an archive for the owner's own use, so what a participant gave is
+in it only while they agree to participation and `internal_use`, asked of `ConsentPolicyService`
+when the copy is made. Recordings, other uploads, transcripts, AI processing and knowledge also need
+the category that governs that use. It is not external reporting or publication: those categories
+are neither needed for the copy nor implied by it, and the README says so.
+
+- Without that consent, the item is left out with whatever refers to it: transcripts, uploads, links,
+  summaries, knowledge, and reports that list it as a source. The participant is redacted. The
+  manifest counts what was left out by kind, and identifies none of it.
+- A participant's account appears only if they are named, visible to all and consenting. Evidence
+  says who gave it only if it is attributed, not restricted, and they still agree to attributed
+  quotation.
+- Evidence that was itself withdrawn is left out in the same way, whatever its participant still
+  agrees to. So is evidence that came from a participant and no longer records which, read from its
+  own history as well as its attribution. Evidence that never had a participant is included.
+- Restricted knowledge is left out with everything that states it and the evidence it was drawn
+  from, whoever exports it: entities with a community restriction, assertions tagged
+  `community_restricted`, and either where its sensitivity is `restricted`.
+- **Known limitation:** evidence once attributed to a participant and later corrected to have none is
+  always left out, even if the first attribution was a mistake. Nothing recorded tells a mistake
+  from a lost link, so the export assumes the link was lost.
+- **Accepted limitation:** text a person wrote, such as a decision, is included as written, even if
+  it repeats what a participant said. Witness does not record what such text drew on, so this is
+  left to later governance and provenance work. The README says so.
+
+**Provenance.** Audit hashes are of the original records and the manifest's checksums are of the
+files. An event that lost details is marked `redacted` and cannot be rehashed. Its id is omitted,
+because the id and the hash together would confirm a guess at the participant removed. History is
+selected by the kind and id of each exported item, never by ids found in text or JSON.
+
 ### What the isolation covers
 
 - **Through Witness:** no other account can open a personal workspace. That includes an employer, a
@@ -71,7 +108,8 @@ The founder requires these. They are not built, so no test covers them, and pass
 say nothing about them:
 
 - **Record retention:** how long personal content is kept, and how it is deleted.
-- **Personal data export:** the owner taking out everything in the workspace in a usable form.
+- **History of deleted items:** audit events do not record their workspace, so an export cannot find
+  those of an item that is gone. Part of the retention work.
 - **Ownership continuity:** what happens to the workspace when its owner loses their sign-in, or
   their account is suspended or closed.
 

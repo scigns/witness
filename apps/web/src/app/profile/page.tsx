@@ -101,6 +101,73 @@ export default function ProfilePage() {
           {saved && <span className="text-sm text-emerald-700 dark:text-emerald-400">Saved.</span>}
         </div>
       </Card>
+
+      <PersonalDataExport hasPersonalWorkspace={currentUser.workspaces.some((w) => w.personal)} />
     </div>
+  );
+}
+
+function PersonalDataExport({ hasPersonalWorkspace }: { hasPersonalWorkspace: boolean }) {
+  const [state, setState] = useState<'idle' | 'preparing' | 'done'>('idle');
+  const [error, setError] = useState<string | null>(null);
+
+  const download = async () => {
+    setState('preparing');
+    setError(null);
+    try {
+      const url = URL.createObjectURL(await authApi.exportPersonalData());
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `witness-my-data-${new Date().toISOString().slice(0, 10)}.zip`;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      // Chromium reads the URL after this task, so it must outlive it.
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setState('done');
+    } catch (caught) {
+      setError(
+        caught instanceof ApiError
+          ? caught.message
+          : 'The download stopped before it finished. Nothing was saved. Try again.',
+      );
+      setState('idle');
+    }
+  };
+
+  return (
+    <Card className="space-y-3">
+      <h2 className="text-lg font-semibold">Download my data</h2>
+      <p className="text-sm text-[var(--color-ink-muted)]">
+        One ZIP file with your account, memberships and workspace profiles
+        {hasPersonalWorkspace
+          ? ', and everything in your personal workspace with its files and history'
+          : ''}
+        . Your organisations’ content is not included, even what you contributed. Ask them for that.
+        Nor, for now, is the history of items you have deleted.
+      </p>
+      {hasPersonalWorkspace && (
+        <p className="text-sm text-[var(--color-ink-muted)]">
+          What participants told you is included only while they agree to its use. This copy is for
+          your own records: quoting or publishing from it needs their consent for that.
+        </p>
+      )}
+      <p className="text-sm text-[var(--color-ink-muted)]">
+        The file is not encrypted. Keep it somewhere only you can open.
+      </p>
+      {error !== null && <ErrorNotice message={error} />}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          variant="secondary"
+          disabled={state === 'preparing'}
+          onClick={() => void download()}
+        >
+          {state === 'preparing' ? 'Preparing…' : 'Download my data'}
+        </Button>
+        <span role="status" className="text-sm text-[var(--color-ink-muted)]">
+          {state === 'done' && 'Your copy has been downloaded.'}
+        </span>
+      </div>
+    </Card>
   );
 }
