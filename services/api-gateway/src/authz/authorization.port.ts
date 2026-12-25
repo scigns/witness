@@ -48,6 +48,9 @@ export type Action =
   | 'workspace:create'
   | 'workspace:update'
   | 'workspace:transition'
+  // A copy of a whole workspace or organisation, to take away: administrators only.
+  | 'workspace:export'
+  | 'organisation:export'
   | 'user:read'
   | 'user:create'
   | 'organisation_membership:read'

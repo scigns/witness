@@ -19,6 +19,11 @@ export type ExportTransaction = Prisma.TransactionClient;
 export interface WorkspaceScope {
   readonly workspaceId: string;
   readonly organisationId: string;
+  /**
+   * The copy goes to an institution, not to the one person who made it, so
+   * confidential knowledge is left out as well as restricted.
+   */
+  readonly institutional?: boolean;
 }
 
 /** An uploaded file, to be read when its turn comes rather than all at once. */
@@ -42,7 +47,11 @@ export const WORKSPACE_SECTIONS: Readonly<Record<string, Load>> = {
   Workspace: (tx, id) => tx.workspace.findMany({ where: { id } }),
   Record: (tx, workspaceId) =>
     tx.record.findMany({ where: { workspaceId }, include: { source: true } }),
-  ConsentTemplate: (tx, workspaceId) => tx.consentTemplate.findMany({ where: { workspaceId } }),
+  // An organisation's own templates too, where a session here relies on one.
+  ConsentTemplate: (tx, workspaceId) =>
+    tx.consentTemplate.findMany({
+      where: { OR: [{ workspaceId }, { sessionConsentConfigurations: { some: { workspaceId } } }] },
+    }),
   CoDesignSession: (tx, workspaceId) => tx.coDesignSession.findMany({ where: { workspaceId } }),
   SessionConsentConfiguration: (tx, workspaceId) =>
     tx.sessionConsentConfiguration.findMany({ where: { workspaceId } }),
@@ -145,13 +154,17 @@ export interface WorkspaceContent {
 
 export async function collectWorkspace(
   tx: ExportTransaction,
-  { workspaceId }: WorkspaceScope,
+  { workspaceId, institutional = false }: WorkspaceScope,
 ): Promise<WorkspaceContent> {
   const sections: Sections = {};
   for (const [model, load] of Object.entries(WORKSPACE_SECTIONS)) {
     sections[model] = await load(tx, workspaceId);
   }
-  const withheld = await withholdByConsent(tx, sections);
+  const withheld = await withholdByConsent(
+    tx,
+    sections,
+    institutional ? ['confidential', 'restricted'] : ['restricted'],
+  );
 
   const files: ExportFile[] = [];
   for (const row of sections['Evidence'] ?? []) {

@@ -21,8 +21,10 @@ import type {
 } from '@witness/contracts';
 
 import { api, ApiError } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { useSession } from '@/lib/session';
 import { Card, ErrorNotice, LinkButton } from '@/components/ui';
+import { DataDownload, InstitutionalCopyLimits } from '@/components/data-download';
 import { OrganisationNav } from '@/components/organisation-nav';
 
 /** `null` (no completed cycle yet) reads as "—", never a misleading "0h". */
@@ -35,6 +37,8 @@ function formatHours(hours: number | null): string {
 export default function OrganisationPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { user, ready } = useSession();
+  const { currentUser } = useAuth();
+  const role = currentUser?.organisations.find((item) => item.id === id)?.role ?? null;
 
   const [organisation, setOrganisation] = useState<OrganisationSummary | null>(null);
   const [storage, setStorage] = useState<OrganisationStorageUsage | null>(null);
@@ -286,6 +290,21 @@ export default function OrganisationPage({ params }: { params: Promise<{ id: str
       <div className="flex flex-wrap gap-3">
         <LinkButton href={`/organisations/${id}/consent-templates`}>Consent templates →</LinkButton>
       </div>
+
+      {role === 'admin' && (
+        <DataDownload
+          title="Download this organisation’s data"
+          filename="witness-organisation"
+          fetchCopy={() => api.exportOrganisation(id, user)}
+        >
+          <p>
+            One ZIP file with the organisation, its members, consent templates and audit history,
+            and a folder for each program you administer. Programs you have been barred from are
+            left out, and the file says how many.
+          </p>
+          <InstitutionalCopyLimits />
+        </DataDownload>
+      )}
     </div>
   );
 }

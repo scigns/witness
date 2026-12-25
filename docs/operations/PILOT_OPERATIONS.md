@@ -286,8 +286,20 @@ and not to the institution
 ([ADR-0036](../../architecture/decisions/ADR-0036-personal-workspaces.md)).
 
 Each person can download their own data from My profile. That copy contains no institution's content.
-An export of a workspace or an institution, limited to what the person asking may read, is not built
-yet. Until it is, Witness has no way to produce an institution's export.
+An organisation's administrator can download the organisation's data from its Overview page, and an
+administrator of one workspace can download that workspace from its Manage page. Each download is
+recorded in the audit history. The copy leaves out:
+
+- workspaces the administrator has been barred from, which it counts;
+- words from participants who have withdrawn, or whose consent does not now cover internal use, and
+  anything drawn from them;
+- knowledge a community has restricted, or that is marked confidential or restricted, with the
+  evidence behind it. An administrator's role overrides neither this nor participant consent;
+- personal workspaces;
+- the history of items since deleted, which Witness cannot yet attribute to a workspace. Until the
+  retention work solves that, do not describe an export as complete.
+
+The file is not encrypted and holds names and email addresses. Hand it over accordingly.
 
 Backups remain for recovery, by the operator of the deployment. On 2026-08-13 a pilot dump was
 restored into an isolated instance sharing nothing with its source, and that instance returned the

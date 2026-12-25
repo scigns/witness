@@ -46,10 +46,11 @@ export interface Withheld {
   readonly ids: ReadonlySet<string>;
 }
 
-/** Edits `sections` in place. */
+/** Edits `sections` in place. `sensitivities` are the ones left out. */
 export async function withholdByConsent(
   tx: ExportTransaction,
   sections: Sections,
+  sensitivities: readonly SensitivityClass[] = ['restricted'],
 ): Promise<Withheld> {
   const counts: Record<string, number> = {};
   const count: Count = (kind) => {
@@ -105,7 +106,7 @@ export async function withholdByConsent(
     return evidence;
   });
 
-  for (const id of withheldKnowledge(sections, count)) ids.add(id);
+  for (const id of withheldKnowledge(sections, sensitivities, count)) ids.add(id);
   for (const row of sections['KnowledgeCandidateAssertion'] ?? []) {
     if (row['extractionMethod'] === 'ai_model' && refersTo(row, notForAi)) ids.add(row.id);
   }
@@ -125,11 +126,11 @@ export async function withholdByConsent(
 }
 
 /** Set by a community, or by whoever curated it: no role lifts either in an export. */
-function isRestricted(row: Row): boolean {
+function isRestricted(row: Row, sensitivities: readonly SensitivityClass[]): boolean {
   const tags = (row['perspectiveTags'] ?? []) as readonly PerspectiveTag[];
   return (
     (row['communityRestrictionId'] ?? null) !== null ||
-    row['sensitivityClass'] === ('restricted' satisfies SensitivityClass) ||
+    sensitivities.includes(row['sensitivityClass'] as SensitivityClass) ||
     tags.includes('community_restricted')
   );
 }
@@ -138,10 +139,16 @@ function isRestricted(row: Row): boolean {
  * Restricted knowledge, everything that states it, and the evidence it was
  * drawn from, which says the same in other words.
  */
-function withheldKnowledge(sections: Sections, count: Count): Set<string> {
+function withheldKnowledge(
+  sections: Sections,
+  sensitivities: readonly SensitivityClass[],
+  count: Count,
+): Set<string> {
   const rows = (model: string) => sections[model] ?? [];
   const ids = new Set<string>();
-  for (const row of rows('KnowledgeEntity').filter(isRestricted)) {
+  for (const row of rows('KnowledgeEntity').filter((entity) =>
+    isRestricted(entity, sensitivities),
+  )) {
     ids.add(row.id);
     for (const attribute of (row['attributes'] ?? []) as Row[]) {
       ids.add(attribute['assertionId'] as string);
@@ -151,7 +158,7 @@ function withheldKnowledge(sections: Sections, count: Count): Set<string> {
     if (refersTo(row, ids)) ids.add(row['assertionId'] as string);
   }
   for (const row of rows('KnowledgeAssertion')) {
-    if (!isRestricted(row) && !refersTo(row, ids)) continue;
+    if (!isRestricted(row, sensitivities) && !refersTo(row, ids)) continue;
     ids.add(row.id);
     if (typeof row['candidateId'] === 'string') ids.add(row['candidateId']);
   }

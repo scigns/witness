@@ -45,7 +45,7 @@ import { DevelopmentIdentityProviderAdapter } from './development-identity-provi
 import { IdentityProviderPort } from './identity-provider.port.js';
 import { PersonalExportService } from '../personal-workspaces/personal-export.service.js';
 import { PersonalWorkspacesService } from '../personal-workspaces/personal-workspaces.service.js';
-import { downloadDisposition } from '../storage/upload-metadata.js';
+import { startDownload } from '../exports/zip-download.js';
 import { SessionService } from './session.service.js';
 import { BROWSER_SESSION_COOKIE, sessionToken } from './browser-session.js';
 
@@ -265,16 +265,7 @@ export class CurrentUserController {
   async exportPersonalData(@Req() request: Request, @Res() response: Response): Promise<void> {
     const userId = await this.requireSessionUserId(request);
     const owner = toCurrentUserView(await this.authentication.getCurrentUser(userId));
-    await this.personalExport.write(owner, () =>
-      response.set({
-        'Content-Type': 'application/zip',
-        'Content-Disposition': downloadDisposition(
-          `witness-my-data-${new Date().toISOString().slice(0, 10)}.zip`,
-        ),
-        'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff',
-      }),
-    );
+    await this.personalExport.write(owner, () => startDownload(response, 'witness-my-data'));
   }
 
   private async requireSessionUserId(request: Request): Promise<string> {

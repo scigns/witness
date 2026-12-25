@@ -9,7 +9,23 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import type { Writable } from 'node:stream';
 
+import type { Response } from 'express';
+
 import { Zip, ZipPassThrough } from 'fflate';
+
+import { downloadDisposition } from '../storage/upload-metadata.js';
+
+/** A private copy: saved rather than opened, and never kept by a cache on the way. */
+export function startDownload(response: Response, name: string): Response {
+  return response.set({
+    'Content-Type': 'application/zip',
+    'Content-Disposition': downloadDisposition(
+      `${name}-${new Date().toISOString().slice(0, 10)}.zip`,
+    ),
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+}
 
 export interface ZipEntry {
   readonly path: string;

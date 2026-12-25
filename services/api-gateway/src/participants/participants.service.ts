@@ -144,10 +144,14 @@ export class ParticipantsService {
     return events.map((event) => ({
       id: event.id,
       action: event.action,
-      actor:
-        identityHidden && isThemselves(event.actor.subject)
+      actor: !identityHidden
+        ? toActorView(event.actor)
+        : isThemselves(event.actor.subject)
           ? { ...toActorView(event.actor), id: row.id, displayName: 'Participant' }
-          : toActorView(event.actor),
+          : event.actor.kind === 'human' && event.actor.subject === null
+            ? // From before accounts were identified. It may be the participant.
+              { ...toActorView(event.actor), id: row.id, displayName: 'Not verified' }
+            : toActorView(event.actor),
       occurredAt: event.occurredAt.toISOString(),
       metadata: visibleDetail(event, includeRestricted),
     }));

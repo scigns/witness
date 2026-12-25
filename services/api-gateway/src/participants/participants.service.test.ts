@@ -138,6 +138,7 @@ function fakePrisma(sessionStatus = 'draft') {
     prisma: prisma as unknown as PrismaService,
     sessions,
     participants,
+    actors,
     auditEvents,
   };
 }
@@ -595,4 +596,31 @@ describe('ParticipantsService.history', () => {
       'session_participant.withdrawn',
     ]);
   });
+
+  it.each([
+    ['pseudonymous', false, 'Not verified'],
+    ['pseudonymous', true, 'A name from before'],
+    ['named', false, 'A name from before'],
+  ] as const)(
+    'for a %s participant, shown to someone who may manage them (%s), calls an actor of unknown identity "%s"',
+    async (identityMode, mayManage, shown) => {
+      const { prisma, actors } = fakePrisma('open');
+      const adding = new ParticipantsService(prisma, fakePolicyEnforcement(true));
+      const created = await adding.add(
+        WORKSPACE_1,
+        SESSION_1,
+        addRequest({ identityMode, identityVisibility: 'visible_to_all_participants' }),
+        FACILITATOR,
+      );
+      // Written before accounts were identified, so it may be the participant.
+      const historical = actors.find((actor) => actor['subject'] === FACILITATOR.subject)!;
+      Object.assign(historical, { subject: null, displayName: 'A name from before' });
+
+      const service = new ParticipantsService(prisma, fakePolicyEnforcement(mayManage));
+      const history = await service.history(WORKSPACE_1, SESSION_1, created.id, FACILITATOR);
+
+      expect(history.map((event) => event.actor.displayName)).toEqual([shown]);
+      expect(history[0]!.actor.id === historical['id']).toBe(shown !== 'Not verified');
+    },
+  );
 });

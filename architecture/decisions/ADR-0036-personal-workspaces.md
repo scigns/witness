@@ -74,6 +74,8 @@ are neither needed for the copy nor implied by it, and the README says so.
 - Restricted knowledge is left out with everything that states it and the evidence it was drawn
   from, whoever exports it: entities with a community restriction, assertions tagged
   `community_restricted`, and either where its sensitivity is `restricted`.
+- An institution's export follows the same rules, and leaves out `confidential` knowledge too. Being
+  an administrator is permission to take the copy, never to see past consent or a restriction.
 - **Known limitation:** evidence once attributed to a participant and later corrected to have none is
   always left out, even if the first attribution was a mistake. Nothing recorded tells a mistake
   from a lost link, so the export assumes the link was lost.

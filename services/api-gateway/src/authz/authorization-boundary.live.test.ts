@@ -674,6 +674,71 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     },
   );
 
+  it('only an administrator takes away a workspace or an organisation, and only their own', async () => {
+    const [workspaceAdmin, contributor, reviewer, barred, platformAdmin] = [
+      await user('export-workspace-admin'),
+      await user('export-contributor'),
+      await user('export-reviewer'),
+      await user('export-barred'),
+      await user('export-platform-admin'),
+    ];
+    await workspaceRole(workspaceAdmin, workspaceA1, 'admin', 'independent');
+    await organisationRole(contributor, orgA, 'contributor');
+    await organisationRole(reviewer, orgA, 'reviewer');
+    await organisationRole(barred, orgA, 'admin');
+    await db.workspaceMembership.create({
+      data: { id: randomUUID(), workspaceId: workspaceA1, userId: barred, state: 'revoked' },
+    });
+    await db.roleAssignment.create({
+      data: { id: randomUUID(), scopeType: 'platform', userId: platformAdmin, role: 'admin' },
+    });
+    const download = async (id: string | null, path: string) => {
+      const response = await fetch(`${base}/api/v1${path}/export`, {
+        headers: id === null ? {} : { authorization: `Bearer ${tokens.get(id)}` },
+      });
+      return { response, text: await response.text() };
+    };
+
+    const [a1, a2, a] = [
+      `/workspaces/${workspaceA1}`,
+      `/workspaces/${workspaceA2}`,
+      `/organisations/${orgA}`,
+    ];
+    for (const [who, path, expected] of [
+      [workspaceAdmin, a1, 200],
+      [orgAdmin, a2, 200],
+      [orgAdmin, a, 200],
+      [workspaceAdmin, a2, 403],
+      [workspaceAdmin, a, 403],
+      [contributor, a1, 403],
+      [contributor, a, 403],
+      [reviewer, a1, 403],
+      [reviewer, a, 403],
+      [barred, a1, 403],
+      [outsider, a1, 403],
+      [outsider, a, 403],
+      [platformAdmin, a1, 403],
+      [platformAdmin, a, 403],
+      [null, a1, 401],
+      [null, a, 401],
+    ] as const) {
+      const { response, text } = await download(who, path);
+      expect(response.status, `${who} ${path}`).toBe(expected);
+      expect(text.startsWith('PK')).toBe(expected === 200);
+      if (expected !== 200) continue;
+      expect(response.headers.get('content-type')).toBe('application/zip');
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect(response.headers.get('content-disposition')).toMatch(/^attachment;/u);
+      expect(text).not.toContain(workspaceB);
+    }
+
+    // Barred from one workspace: the organisation's copy goes without it, and says so.
+    const { text } = await download(barred, a);
+    expect(text).toContain(workspaceA2);
+    expect(text).not.toContain(`workspaces/${workspaceA1}/`);
+    expect(text).toContain('"workspacesNotIncluded": 1');
+  });
+
   it('a record is 404 through any workspace but its own, even one the caller may use', async () => {
     const created = await call(both, 'POST', `/workspaces/${workspaceA1}/records`, RECORD);
     expect(created.status).toBe(201);
