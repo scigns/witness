@@ -147,6 +147,7 @@ export function createResource(input: {
       actor: input.uploadedBy,
       metadata: {
         workspaceId: resource.workspaceId,
+        ...placeOf(resource),
         title: resource.title,
         resourceType: resource.resourceType,
       },
@@ -158,6 +159,15 @@ export function removeResource(resource: Resource, removedBy: Actor): PendingAud
   return {
     action: 'resource.removed',
     actor: removedBy,
-    metadata: { workspaceId: resource.workspaceId, title: resource.title },
+    metadata: { workspaceId: resource.workspaceId, ...placeOf(resource), title: resource.title },
   };
+}
+
+/**
+ * Where it was attached, so that its history can be erased along with the
+ * session even if it was removed before. Empty where it was attached to
+ * neither, which is not the same as nobody having recorded it.
+ */
+function placeOf({ sessionId, agendaItemId }: Resource): Record<string, string> {
+  return { sessionId: sessionId ?? '', agendaItemId: agendaItemId ?? '' };
 }

@@ -286,14 +286,33 @@ each item, or puts it on hold with a reason, for example while it is under appea
 period lists nothing, so set one that meets your statutory obligations.
 
 Deleting a session cannot be undone. It removes everything in it, its files, and knowledge drawn only
-from it. The graph follows when its worker next runs, and shows the old knowledge until then. Who did
-what and when stays in the audit history, without what it said. These are not reached:
+from it. Knowledge that other sessions also support is hidden, and goes to the review queue until a
+reviewer confirms it on the evidence that is left. Who did what and when stays in the audit history,
+without what it said. An administrator confirms exactly what they were shown: if anything has changed
+since, nothing is deleted and they look again.
+
+The database is cleared first, in one step. Files are removed only after that, and the graph follows
+when its worker next runs; erased knowledge is not shown in the meantime. If a file cannot be removed,
+Witness tries again, less and less often up to every six hours, and never gives up. The Manage page
+lists what is still being removed, and `erasure.completed` appears in the audit history once every file
+has been checked to be gone. To see all that is unfinished:
+
+```sql
+SELECT id, confirmed_at, attempts, next_attempt_at FROM erasure WHERE completed_at IS NULL;
+```
+
+A growing `attempts` means storage is refusing; the kind of failure is in the API's log, by erasure id.
+**Turn object versioning and object lock off for the uploads bucket**, or make old versions expire.
+With either on, storage says a deleted file is gone while keeping an earlier version of it.
+
+These are not reached:
 
 - **Backups.** A backup made earlier still holds the item, and restoring it brings the item back. After
   a restore, find what had been deleted since in the later audit history (`co_design_session.erased`,
   `record.erased`) and delete it again. Witness does not do this for you.
 - Copies people have already downloaded.
-- The titles of uploads that someone had removed from the session earlier, in the audit history.
+- The titles of uploads removed before Witness recorded which session an upload was in. The preview
+  says how many there are in the program.
 - What people wrote elsewhere in their own words, even if it repeats something from the session.
 
 ## Data portability (tenant export)

@@ -7,14 +7,23 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { type Actor } from '@witness/domain';
+import { type Actor, type AuditAction } from '@witness/domain';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { Principal } from '../authz/authorization.port.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
+import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
+import { PolicyEngineService } from '../authz/policy-engine.service.js';
+import { RoleResolutionService } from '../authz/role-resolution.service.js';
+import { sha256 } from '../infrastructure/hashing.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { ConsentPolicyService } from '../consent/consent-policy.service.js';
+import { KnowledgeCandidatesService } from '../knowledge/knowledge-candidates.service.js';
+import { KnowledgeEntitiesService } from '../knowledge/knowledge-entities.service.js';
+import { KnowledgeGraphQueryService } from '../knowledge/knowledge-graph-query.service.js';
 import type { StoragePort } from '../storage/storage.port.js';
+import { ErasureCleanupService } from './erasure-cleanup.service.js';
 import { ErasureService } from './erasure.service.js';
 import { RetentionService } from './retention.service.js';
 
@@ -40,17 +49,30 @@ const prisma = await connect();
 
 describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
   const db = prisma as PrismaService;
+  /** What file storage holds, and what it will not delete. */
+  const files = new Set<string>();
+  const stuck = new Set<string>();
   const deletedFiles: string[] = [];
-  let storageWorks = true;
   const storage = {
     delete: (key: string) => {
-      if (!storageWorks) return Promise.reject(new Error('unreachable'));
+      if (stuck.has(key)) return Promise.reject(new Error('unreachable'));
       deletedFiles.push(key);
+      files.delete(key);
       return Promise.resolve();
     },
+    head: (key: string) => Promise.resolve(files.has(key) ? { key, sizeBytes: 1 } : null),
   } as unknown as StoragePort;
-  const service = new ErasureService(db, storage);
+  const policy = new PolicyEnforcementService(
+    // Only for callers without a session, of whom there are none here.
+    null as never,
+    new RoleResolutionService(db),
+    new PolicyEngineService(),
+  );
+  const graph = { isConfigured: () => false } as KnowledgeGraphQueryService;
+  const cleanup = new ErasureCleanupService(db, storage, graph);
+  const service = new ErasureService(db, storage, policy, cleanup);
   const retention = new RetentionService(db);
+  const candidates = new KnowledgeCandidatesService(db, new ConsentPolicyService(db));
 
   const organisationId = randomUUID();
   const workspaceId = randomUUID();
@@ -80,25 +102,45 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
         data: { id, organisationId, name: 'Program', status: 'active', retentionMonths: 12 },
       });
     }
+    await db.organisationMembership.create({
+      data: { id: randomUUID(), organisationId, userId: user.id, state: 'active' },
+    });
+    await db.roleAssignment.create({
+      data: {
+        id: randomUUID(),
+        scopeType: 'organisation',
+        organisationId,
+        userId: user.id,
+        role: 'admin',
+      },
+    });
     admin = await resolveActor(db, principal);
     by = { createdById: admin.id };
   });
   beforeEach(() => {
     secret = `secret-${randomUUID()}`;
-    storageWorks = true;
+    files.clear();
+    stuck.clear();
     deletedFiles.length = 0;
   });
 
   afterAll(async () => {
     const inside = { organisationId };
     const actors = { id: { in: [admin.id, ...participantActors] } };
-    await db.auditEvent.deleteMany({ where: { actorId: actors.id } });
+    const erasures = await db.erasure.findMany({ where: inside, select: { id: true } });
+    await db.auditEvent.deleteMany({
+      where: {
+        OR: [{ actorId: actors.id }, { subjectId: { in: erasures.map(({ id }) => id) } }],
+      },
+    });
+    await db.erasure.deleteMany({ where: inside });
     await db.outbox.deleteMany({ where: { event: inside } });
     await db.eventLogEntry.deleteMany({ where: inside });
     await db.knowledgeRelationship.deleteMany({ where: { workspaceId } });
     await db.knowledgeEntityAttribute.deleteMany({ where: { entity: { workspaceId } } });
     await db.knowledgeAssertion.deleteMany({ where: { workspaceId } });
     await db.knowledgeProvenanceChain.deleteMany({ where: { confirmedByActorId: admin.id } });
+    await db.knowledgeReviewDecision.deleteMany({ where: { candidate: { workspaceId } } });
     await db.knowledgeCandidateAssertion.deleteMany({ where: { workspaceId } });
     await db.entityAlias.deleteMany({ where: { entity: { workspaceId } } });
     await db.knowledgeEntity.deleteMany({ where: { workspaceId } });
@@ -108,6 +150,8 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     const records = await db.record.findMany({ where: { workspaceId } });
     await db.record.deleteMany({ where: { workspaceId } });
     await db.source.deleteMany({ where: { id: { in: records.map((row) => row.sourceId) } } });
+    await db.roleAssignment.deleteMany({ where: inside });
+    await db.organisationMembership.deleteMany({ where: inside });
     await db.workspace.deleteMany({ where: inside });
     await db.organisation.deleteMany({ where: { id: organisationId } });
     await db.user.deleteMany({ where: { id: user.id } });
@@ -215,13 +259,60 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     });
     return id;
   };
-  const said = (type: 'co_design_session' | 'report' | 'record', id: string, actor = admin) =>
+  /** In the session itself, with a file in storage. */
+  const upload = async (sessionId: string) => {
+    const id = randomUUID();
+    const storageKey = `${organisationId}/resource/${id}`;
+    await db.resource.create({
+      data: {
+        id,
+        workspaceId,
+        sessionId,
+        title: secret,
+        resourceType: 'file',
+        storageKey,
+        uploadedById: user.id,
+      },
+    });
+    files.add(storageKey);
+    return storageKey;
+  };
+  /** As an administrator does it: look, then confirm what was shown. */
+  const confirm = async (
+    type: 'co_design_session' | 'record',
+    id: string,
+    using = service,
+    place = workspaceId,
+  ) => {
+    const { plan } = await using.preview(place, type, id, principal);
+    await using.erase(place, type, id, plan, principal);
+  };
+  const erasureOf = (itemId: string) =>
+    db.erasure.findFirstOrThrow({ where: { itemId }, include: { files: true } });
+  /** The next attempt, without waiting for it. */
+  const tryAgain = async (id: string) => {
+    await db.erasure.update({ where: { id }, data: { nextAttemptAt: old } });
+    await cleanup.runDue();
+  };
+  /** The same database, except for these. */
+  const dbWith = (changed: Record<string, unknown>) =>
+    new Proxy(db, {
+      get: (target, key) =>
+        typeof key === 'string' && key in changed
+          ? changed[key]
+          : (Reflect.get(target, key) as unknown),
+    });
+  const said = (
+    type: 'co_design_session' | 'report' | 'record' | 'resource',
+    id: string,
+    { actor = admin, action = 'report.revised' as AuditAction, metadata = {} } = {},
+  ) =>
     db.$transaction((tx) =>
       appendAuditEvent(
         tx,
         type,
         id,
-        { action: 'report.revised', actor, metadata: { reason: secret } },
+        { action, actor, metadata: { reason: secret, ...metadata } },
         old,
       ),
     );
@@ -349,7 +440,12 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     const report = randomUUID();
     await db.report.create({ data: { ...scope, ...by, id: report, sessionId: id, title: secret } });
     await said('co_design_session', id);
-    await said('report', report, participant);
+    await said('report', report, { actor: participant });
+    // Uploaded here, and removed by someone before the period ended.
+    const removed = randomUUID();
+    const place = { workspaceId, sessionId: '', agendaItemId: agendaItem };
+    await said('resource', removed, { action: 'resource.uploaded', metadata: place });
+    await said('resource', removed, { action: 'resource.removed', metadata: place });
 
     const water = await entity('Water');
     const onlyHere = await entity(secret);
@@ -369,14 +465,19 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     await db.evidence.update({ where: { id: there }, data: { title: 'x', content: 'x' } });
     await db.coDesignSession.update({ where: { id: other }, data: { title: 'x', purpose: 'x' } });
 
-    const preview = await service.preview(workspaceId, 'co_design_session', id);
+    const preview = await service.preview(workspaceId, 'co_design_session', id, principal);
     expect(preview).toMatchObject({
       erased: { Evidence: 1, Transcript: 1, Resource: 2, Report: 1, KnowledgeAssertion: 2 },
-      keptKnowledge: 1,
+      quarantinedKnowledge: 1,
+      untraceableUploads: 0,
     });
     expect(deletedFiles).toEqual([]);
 
-    await service.erase(workspaceId, 'co_design_session', id, principal);
+    const hashes = await db.auditEvent.findMany({
+      where: { subjectId: { in: [id, report, removed] } },
+      select: { hash: true },
+    });
+    await service.erase(workspaceId, 'co_design_session', id, preview.plan, principal);
 
     expect(await whereIs(secret)).toEqual([]);
     expect(deletedFiles.sort()).toEqual(
@@ -394,7 +495,8 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
       include: { provenanceChain: true, candidate: true },
     });
     expect(kept.provenanceChain.sourceEvidenceIds).toEqual([there]);
-    expect(kept.candidate?.sourceEvidenceIds).toEqual([there]);
+    expect(kept.candidate).toMatchObject({ sourceEvidenceIds: [there], status: 'pending' });
+    expect(kept.quarantinedAt).not.toBeNull();
     expect(await db.knowledgeEntity.count({ where: { id: { in: [water, onlyHere] } } })).toBe(1);
 
     // Who did what and when is still there, and says so where detail is gone.
@@ -411,12 +513,48 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
         action: 'co_design_session.erased',
         metadata: { workspaceId, Evidence: '1' },
         actor: { displayName: user.displayName },
-        detailErasedAt: null,
+        erasureId: null,
         previousHash: events[0]?.hash,
       },
     ]);
-    expect(events[0]?.detailErasedAt).not.toBeNull();
-    expect(events[1]?.detailErasedAt).not.toBeNull();
+    const erasure = await erasureOf(id);
+    expect(events.map((event) => event.erasureId)).toEqual([erasure.id, erasure.id, null]);
+    expect(await db.auditEvent.findMany({ where: { subjectId: removed } })).toMatchObject([
+      { action: 'resource.uploaded', metadata: {}, erasureId: erasure.id },
+      { action: 'resource.removed', metadata: {}, erasureId: erasure.id },
+    ]);
+
+    // A separate attestation says which events were emptied, by the hashes they keep.
+    const [attested, completed] = await db.auditEvent.findMany({
+      where: { subjectType: 'erasure', subjectId: erasure.id },
+      include: { actor: true },
+      orderBy: { sequence: 'asc' },
+    });
+    const emptied = await db.auditEvent.findMany({ where: { erasureId: erasure.id } });
+    expect(emptied.map(({ hash }) => hash)).toEqual(
+      expect.arrayContaining(hashes.map(({ hash }) => hash)),
+    );
+    expect(attested).toMatchObject({
+      action: 'erasure.confirmed',
+      actor: { id: admin.id },
+      metadata: {
+        itemId: id,
+        planDigest: preview.plan,
+        auditEvents: String(emptied.length),
+        auditHashesDigest: sha256(
+          emptied
+            .map(({ hash }) => hash)
+            .sort()
+            .join('\n'),
+        ),
+      },
+    });
+    expect(completed).toMatchObject({
+      action: 'erasure.completed',
+      actor: { kind: 'system' },
+      metadata: { files: '3', graph: 'not_in_use' },
+    });
+    expect(erasure.completedAt).not.toBeNull();
 
     // The graph's worker is told what to take out and what to copy again.
     const [told] = await db.eventLogEntry.findMany({
@@ -428,9 +566,8 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
       outbox: { status: 'pending', destination: 'graph-projector' },
     });
     const payload = told?.payload as Record<string, string[]>;
-    expect(payload['assertionIds']?.sort()).toEqual([gone, alsoGone].sort());
+    expect(payload['assertionIds']?.sort()).toEqual([gone, alsoGone, shared].sort());
     expect(payload['entityIds']?.sort()).toEqual([water, onlyHere].sort());
-    expect(payload['changedAssertionIds']).toEqual([shared]);
   });
 
   it('erases a record and where it came from, unless another came from there too', async () => {
@@ -453,11 +590,11 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
       });
       await said('record', id);
     }
-    await service.erase(workspaceId, 'record', first, principal);
+    await confirm('record', first);
     expect(await db.record.count({ where: { id: { in: [first, second] } } })).toBe(1);
     expect(await db.source.count({ where: { id: sourceId } })).toBe(1);
 
-    await service.erase(workspaceId, 'record', second, principal);
+    await confirm('record', second);
     expect(await db.source.count({ where: { id: sourceId } })).toBe(0);
     expect(await whereIs(secret)).toEqual([]);
     expect(await actionsOf(second)).toEqual(['report.revised', 'record.erased']);
@@ -474,10 +611,9 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     ] as const;
     for (const [place, id, status, code] of cases) {
       const refusal = { status, response: { error: { code } } };
-      await expect(service.preview(place, 'co_design_session', id)).rejects.toMatchObject(refusal);
-      await expect(service.erase(place, 'co_design_session', id, principal)).rejects.toMatchObject(
-        refusal,
-      );
+      const item = [place, 'co_design_session', id] as const;
+      await expect(service.preview(...item, principal)).rejects.toMatchObject(refusal);
+      await expect(service.erase(...item, 'x', principal)).rejects.toMatchObject(refusal);
       expect(await db.coDesignSession.count({ where: { id } })).toBe(1);
     }
   });
@@ -493,9 +629,7 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
       where: { id: tagged },
       data: { perspectiveTags: ['community_restricted'] },
     });
-    await expect(
-      service.erase(workspaceId, 'co_design_session', id, principal),
-    ).rejects.toMatchObject(refusal);
+    await expect(confirm('co_design_session', id)).rejects.toMatchObject(refusal);
 
     await db.knowledgeAssertion.update({ where: { id: tagged }, data: { perspectiveTags: [] } });
     // Only proposed so far, about something restricted.
@@ -510,44 +644,368 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
         proposedById: admin.id,
       },
     });
-    await expect(
-      service.erase(workspaceId, 'co_design_session', id, principal),
-    ).rejects.toMatchObject(refusal);
+    await expect(confirm('co_design_session', id)).rejects.toMatchObject(refusal);
     expect(await db.evidence.count({ where: { id: here } })).toBe(1);
   });
 
-  it('erases nothing if the files cannot be deleted, and can then be tried again', async () => {
-    const id = await session();
-    const resourceId = randomUUID();
-    await db.resource.create({
-      data: {
-        id: resourceId,
-        workspaceId,
-        sessionId: id,
-        title: secret,
-        resourceType: 'file',
-        storageKey: `${organisationId}/resource/${resourceId}`,
-        uploadedById: user.id,
-      },
+  it('refuses where an expression from the session belongs to something restricted', async () => {
+    const refusal = { status: 409, response: { error: { code: 'COMMUNITY_RESTRICTED' } } };
+    const community = await entity('Community of the alias');
+    const restricted = await entity('Restricted', community);
+    const [merged, tagged] = [await entity('Merged into it'), await entity('Tagged')];
+    await db.knowledgeEntity.update({
+      where: { id: merged },
+      data: { status: 'merged', mergedIntoId: restricted },
     });
-    const erase = (using = service) => using.erase(workspaceId, 'co_design_session', id, principal);
+    const elsewhereEvidence = await evidence(await session({ closedAt: new Date() }));
+    const about = await assertion([elsewhereEvidence], tagged, 'Said elsewhere');
+    await db.knowledgeAssertion.update({
+      where: { id: about },
+      data: { perspectiveTags: ['community_restricted'] },
+    });
+    for (const entityId of [restricted, merged, tagged]) {
+      const id = await session();
+      const sourceEvidenceId = await evidence(id);
+      await db.entityAlias.create({
+        data: {
+          id: randomUUID(),
+          entityId,
+          aliasText: 'What they call it',
+          sourceEvidenceId,
+          contributedById: admin.id,
+        },
+      });
+      await expect(confirm('co_design_session', id)).rejects.toMatchObject(refusal);
+      expect(await db.entityAlias.count({ where: { sourceEvidenceId } })).toBe(1);
+    }
+  });
 
-    storageWorks = false;
-    await expect(erase()).rejects.toThrow();
-    await expect(erase(new ErasureService(db, null))).rejects.toMatchObject({ status: 503 });
-    expect(await db.resource.count({ where: { id: resourceId } })).toBe(1);
-    expect(await actionsOf(id)).toEqual([]);
+  it('deletes only what was reviewed, by someone who still may', async () => {
+    const id = await session();
+    const { plan } = await service.preview(workspaceId, 'co_design_session', id, principal);
+    const erase = (who = principal) =>
+      service.erase(workspaceId, 'co_design_session', id, plan, who);
+    const refusal = (code: string) => ({ response: { error: { code } } });
+    const months = (retentionMonths: number) =>
+      db.workspace.update({ where: { id: workspaceId }, data: { retentionMonths } });
 
-    storageWorks = true;
+    // Added since.
+    const added = await evidence(id);
+    await expect(erase()).rejects.toMatchObject(refusal('PLAN_CHANGED'));
+    await db.evidence.delete({ where: { id: added } });
+    // The policy changed since, though this is past it either way.
+    await months(24);
+    await expect(erase()).rejects.toMatchObject(refusal('PLAN_CHANGED'));
+    await months(1200);
+    await expect(erase()).rejects.toMatchObject(refusal('ITEM_NOT_DUE'));
+    await months(12);
+    // Put on hold since.
+    await retention.setHold(workspaceId, 'co_design_session', id, 'Under appeal', principal);
+    await expect(erase()).rejects.toMatchObject(refusal('ITEM_ON_HOLD'));
+    await retention.setHold(workspaceId, 'co_design_session', id, null, principal);
+    // Reviewed by someone else.
+    await expect(erase({ ...principal, subject: `user:${randomUUID()}` })).rejects.toMatchObject(
+      refusal('PLAN_CHANGED'),
+    );
+    // No longer an administrator, or no longer here at all.
+    await db.roleAssignment.updateMany({ where: { organisationId }, data: { role: 'viewer' } });
+    await expect(erase()).rejects.toMatchObject(refusal('FORBIDDEN'));
+    await db.roleAssignment.updateMany({
+      where: { organisationId },
+      data: { role: 'admin' },
+    });
+    await db.user.update({ where: { id: user.id }, data: { accountState: 'suspended' } });
+    await expect(erase()).rejects.toMatchObject(refusal('FORBIDDEN'));
+    await db.user.update({ where: { id: user.id }, data: { accountState: 'active' } });
+    expect(await db.coDesignSession.count({ where: { id } })).toBe(1);
+
     await erase();
     expect(await db.coDesignSession.count({ where: { id } })).toBe(0);
-    expect(deletedFiles).toEqual([`${organisationId}/resource/${resourceId}`]);
+  });
+
+  it('keeps trying a file that could not be deleted, and is complete only once it is gone', async () => {
+    const id = await session();
+    const [first, second] = [await upload(id), await upload(id)];
+    const nowhere = new ErasureService(db, null, policy, cleanup);
+    await expect(confirm('co_design_session', id, nowhere)).rejects.toMatchObject({ status: 503 });
+    expect(await actionsOf(id)).toEqual([]);
+
+    stuck.add(second);
+    await confirm('co_design_session', id);
+    // Erased here, and one file with it. The other is known to be left.
+    expect(await db.coDesignSession.count({ where: { id } })).toBe(0);
+    expect([...files]).toEqual([second]);
+    const after = await erasureOf(id);
+    expect(after).toMatchObject({ completedAt: null, attempts: 1 });
+    expect(after.nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
+    expect(await actionsOf(after.id)).toEqual(['erasure.confirmed']);
+    expect((await retention.view(workspaceId)).unfinished).toMatchObject([
+      { id: after.id, type: 'co_design_session', filesLeft: 1 },
+    ]);
+
+    await tryAgain(after.id);
+    expect(await erasureOf(id)).toMatchObject({ completedAt: null, attempts: 2 });
+
+    stuck.clear();
+    await tryAgain(after.id);
+    expect(files.size).toBe(0);
+    // The one that was already gone was not asked for again.
+    expect(deletedFiles).toEqual([first, second]);
+    expect((await erasureOf(id)).completedAt).not.toBeNull();
+    expect(await actionsOf(after.id)).toEqual(['erasure.confirmed', 'erasure.completed']);
+    expect((await retention.view(workspaceId)).unfinished).toEqual([]);
+  });
+
+  it('does not take a storage service at its word that a file is gone', async () => {
+    const id = await session();
+    const key = await upload(id);
+    const lying = { ...storage, delete: () => Promise.resolve() } as unknown as StoragePort;
+    const trusting = new ErasureCleanupService(db, lying, graph);
+    await confirm('co_design_session', id, new ErasureService(db, storage, policy, trusting));
+    expect(await erasureOf(id)).toMatchObject({ completedAt: null, files: [{ removedAt: null }] });
+    expect(files.has(key)).toBe(true);
+    await tryAgain((await erasureOf(id)).id);
+    expect((await erasureOf(id)).completedAt).not.toBeNull();
+  });
+
+  it('touches no file unless the database has committed', async () => {
+    const id = await session();
+    const key = await upload(id);
+    // Whatever stops the transaction at its very end.
+    const $transaction = (work: (tx: unknown) => Promise<unknown>, options: object) =>
+      db.$transaction(async (tx) => {
+        await work(tx);
+        if ((await tx.erasure.count({ where: { itemId: id } })) > 0) throw new Error('commit');
+      }, options);
+    const { plan } = await service.preview(workspaceId, 'co_design_session', id, principal);
+    await expect(
+      new ErasureService(dbWith({ $transaction }), storage, policy, cleanup).erase(
+        workspaceId,
+        'co_design_session',
+        id,
+        plan,
+        principal,
+      ),
+    ).rejects.toThrow('commit');
+    expect(deletedFiles).toEqual([]);
+    expect(files.has(key)).toBe(true);
+    expect(await db.coDesignSession.count({ where: { id } })).toBe(1);
+    expect(await db.erasure.count({ where: { itemId: id } })).toBe(0);
+    await confirm('co_design_session', id);
+    expect(files.size).toBe(0);
+  });
+
+  it('recovers when the database fails after files have been deleted', async () => {
+    const id = await session();
+    const keys = [await upload(id), await upload(id)];
+    // The database goes away once the first file is gone, before that is noted.
+    const down = dbWith({
+      erasureFile: {
+        findMany: (query: object) => db.erasureFile.findMany(query),
+        update: () => Promise.reject(new Error('connection lost')),
+      },
+    });
+    const interrupted = new ErasureCleanupService(down, storage, graph);
+    await confirm('co_design_session', id, new ErasureService(db, storage, policy, interrupted));
+    expect(files.size).toBe(0);
+    const between = await erasureOf(id);
+    expect(between.completedAt).toBeNull();
+    expect(between.files.map(({ removedAt }) => removedAt)).toEqual([null, null]);
+
+    // Then only the last step fails. It is not half recorded.
+    const last = dbWith({ $transaction: () => Promise.reject(new Error('connection lost')) });
+    await db.erasure.update({ where: { id: between.id }, data: { nextAttemptAt: old } });
+    await new ErasureCleanupService(last, storage, graph).attempt(between.id);
+    expect((await erasureOf(id)).completedAt).toBeNull();
+
+    await tryAgain(between.id);
+    expect((await erasureOf(id)).completedAt).not.toBeNull();
+    expect(deletedFiles.sort()).toEqual([...keys, ...keys].sort());
+    expect(await actionsOf(between.id)).toEqual(['erasure.confirmed', 'erasure.completed']);
+  });
+
+  it('waits for the graph, and until then shows nothing of what was erased', async () => {
+    const id = await session();
+    const here = await evidence(id);
+    const there = await evidence(await session({ closedAt: new Date() }));
+    const [kept, gone] = [await entity('Kept'), await entity('Gone')];
+    const erased = await assertion([here], gone, 'x');
+    const mixed = await assertion([here, there], kept, 'x');
+    const fine = await assertion([there], kept, 'x');
+    const node = (nodeId: string) => ({ id: nodeId });
+    const edge = (assertionId: string, toEntityId: string) => ({
+      assertionId,
+      fromEntityId: kept,
+      toEntityId,
+    });
+    const other = await entity('Reached only through what is hidden');
+    const close = await entity('Close by');
+    const stale = {
+      neighbourhood: () =>
+        Promise.resolve({
+          nodes: [kept, gone, other, close].map(node),
+          edges: [edge(erased, gone), edge(mixed, other), edge(fine, close)],
+        }),
+      search: () => Promise.resolve([node(kept), node(gone)]),
+      provenanceForNode: () =>
+        Promise.resolve(
+          [erased, mixed, fine].map((assertionId) => ({
+            assertionId,
+            provenanceChainId: randomUUID(),
+            sourceEvidenceIds: [here, there],
+          })),
+        ),
+    };
+    const reads = new KnowledgeGraphQueryService(db);
+    Object.assign(reads, { repository: stale });
+    const inUse = { isConfigured: () => true } as KnowledgeGraphQueryService;
+    const waiting = new ErasureCleanupService(db, storage, inUse);
+    await confirm('co_design_session', id, new ErasureService(db, storage, policy, waiting));
+
+    const shown = await reads.neighbourhood(organisationId, workspaceId, kept, true);
+    expect(shown.nodes.map((row) => row.id)).toEqual([kept, close]);
+    expect(shown.edges.map((row) => row.assertionId)).toEqual([fine]);
+    expect(await reads.search(organisationId, workspaceId, 'x')).toEqual([node(kept)]);
+    expect(await reads.provenanceForNode(organisationId, workspaceId, kept)).toMatchObject([
+      { assertionId: fine, sourceEvidenceIds: [there] },
+    ]);
+    await expect(
+      reads.neighbourhood(organisationId, workspaceId, gone, true),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // Complete only once the graph's worker has been.
+    const erasure = await erasureOf(id);
+    expect(erasure).toMatchObject({ completedAt: null, attempts: 0 });
+    await db.outbox.update({
+      where: { eventId: erasure.graphEventId ?? '' },
+      data: { status: 'dispatched' },
+    });
+    await db.erasure.update({ where: { id: erasure.id }, data: { nextAttemptAt: old } });
+    await waiting.runDue();
+    expect((await erasureOf(id)).completedAt).not.toBeNull();
+  });
+
+  it('shows knowledge that lost a source again only once a reviewer confirms it', async () => {
+    const id = await session();
+    const here = await evidence(id);
+    const there = await evidence(await session({ closedAt: new Date() }));
+    const about = await entity('Reviewed again');
+    const [supported, unsupported] = [
+      await assertion([here, there], about, 'Still true'),
+      await assertion([here, there], about, 'No longer true'),
+    ];
+    const candidateOf = async (assertionId: string) =>
+      (await db.knowledgeAssertion.findUniqueOrThrow({ where: { id: assertionId } }))
+        .candidateId as string;
+    // A reviewer had corrected what this one says.
+    await db.knowledgeReviewDecision.create({
+      data: {
+        id: randomUUID(),
+        candidateId: await candidateOf(supported),
+        reviewerActorId: admin.id,
+        decision: 'approved',
+        correctedPayload: { text: 'Corrected', entityId: about },
+        decidedAt: old,
+        reviewDurationMs: 1,
+      },
+    });
+    await confirm('co_design_session', id);
+
+    const review = async (assertionId: string, decision: 'approved' | 'rejected', more = {}) =>
+      candidates.review(
+        organisationId,
+        workspaceId,
+        await candidateOf(assertionId),
+        { decision, reviewStartedAt: new Date().toISOString(), ...more },
+        principal,
+      );
+    const waiting = (await candidates.list(workspaceId, 'pending')).filter(
+      ({ evidenceErased }) => evidenceErased,
+    );
+    expect(waiting.find((row) => row.payload['text'] === 'Corrected')).toMatchObject({
+      sourceEvidenceIds: [there],
+    });
+    await expect(
+      review(supported, 'approved', { sensitivityClass: 'public' }),
+    ).rejects.toMatchObject({ response: { error: { code: 'CONFIRM_AS_IT_IS' } } });
+
+    await review(supported, 'approved');
+    await review(unsupported, 'rejected', { rationale: 'Nothing left says so' });
+    const after = (assertionId: string) =>
+      db.knowledgeAssertion.findUniqueOrThrow({ where: { id: assertionId } });
+    expect(await after(supported)).toMatchObject({ quarantinedAt: null, retractedAt: null });
+    const refused = await after(unsupported);
+    expect(refused.quarantinedAt).not.toBeNull();
+    expect(refused.retractedAt).not.toBeNull();
+    expect(await actionsOf(supported)).toEqual([
+      'knowledge_assertion.quarantined',
+      'knowledge_assertion.revalidated',
+    ]);
+    // The same assertion, not another one like it, and the graph is told.
+    expect(
+      await db.knowledgeAssertion.count({ where: { candidateId: await candidateOf(supported) } }),
+    ).toBe(1);
+    expect(await db.eventLogEntry.count({ where: { aggregateId: supported } })).toBe(1);
+  });
+
+  it('says how many uploads were removed before their session was recorded', async () => {
+    const id = await session();
+    const metadata = { workspaceId };
+    await db.coDesignSession.update({ where: { id }, data: { createdAt: old } });
+    await said('resource', randomUUID(), { action: 'resource.removed', metadata });
+    const preview = await service.preview(workspaceId, 'co_design_session', id, principal);
+    expect(preview.untraceableUploads).toBe(1);
+  });
+
+  it('lets nothing but a recorded erasure change an audit event, and only its detail', async () => {
+    const id = await session();
+    await said('co_design_session', id);
+    const event = await db.auditEvent.findFirstOrThrow({ where: { subjectId: id } });
+    await confirm('co_design_session', id);
+    const erasureId = (await erasureOf(id)).id;
+    const intact = await session();
+    await said('co_design_session', intact);
+    const other = await db.auditEvent.findFirstOrThrow({ where: { subjectId: intact } });
+    const changes = [
+      [other.id, { metadata: {} }],
+      [other.id, { action: 'report.approved' }],
+      [other.id, { metadata: {}, erasureId, hash: 'x' }],
+      [other.id, { metadata: { reason: 'Something else' }, erasureId }],
+      [event.id, { metadata: { reason: 'Put back' }, erasureId: null }],
+    ] as const;
+    for (const [where, data] of changes) {
+      await expect(db.auditEvent.update({ where: { id: where }, data })).rejects.toThrow();
+    }
+    expect(await db.auditEvent.findUniqueOrThrow({ where: { id: event.id } })).toMatchObject({
+      hash: event.hash,
+      previousHash: event.previousHash,
+      action: event.action,
+      actorId: event.actorId,
+    });
+  });
+
+  it('takes no new knowledge from evidence that is being erased', async () => {
+    const id = await session();
+    const here = await evidence(id);
+    const about = await entity('Named meanwhile');
+    const { plan } = await service.preview(workspaceId, 'co_design_session', id, principal);
+    const alias = new KnowledgeEntitiesService(db).addAlias(
+      workspaceId,
+      about,
+      { aliasText: secret, sourceEvidenceId: here } as never,
+      principal,
+    );
+    const erase = service.erase(workspaceId, 'co_design_session', id, plan, principal);
+    const [added, erased] = await Promise.allSettled([alias, erase]);
+    // Either order is right. Both succeeding is not.
+    expect([added.status, erased.status].sort()).toEqual(['fulfilled', 'rejected']);
   });
 
   it('happens once, however many people confirm it', async () => {
     const id = await session();
+    const { plan } = await service.preview(workspaceId, 'co_design_session', id, principal);
     const results = await Promise.allSettled(
-      [1, 2].map(() => service.erase(workspaceId, 'co_design_session', id, principal)),
+      [1, 2].map(() => service.erase(workspaceId, 'co_design_session', id, plan, principal)),
     );
     expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
     expect(await actionsOf(id)).toEqual(['co_design_session.erased']);

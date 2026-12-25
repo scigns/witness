@@ -59,6 +59,8 @@ export const AUDIT_ACTIONS = [
   'record.retention_hold_released',
   'co_design_session.erased',
   'record.erased',
+  'erasure.confirmed',
+  'erasure.completed',
   'organisation.data_exported',
   'user.created',
   'user.invited',
@@ -225,6 +227,8 @@ export const AUDIT_ACTIONS = [
   'knowledge_assertion.transitioned',
   'knowledge_assertion.published',
   'knowledge_assertion.retracted',
+  'knowledge_assertion.quarantined',
+  'knowledge_assertion.revalidated',
   'knowledge_assertion.perspective_tag_unchanged',
   'knowledge_assertion.perspective_tag_added',
   'knowledge_relationship.created',
@@ -287,6 +291,7 @@ export const AUDIT_SUBJECT_TYPES = [
   'knowledge_relationship',
   'knowledge_entity_attribute',
   'knowledge_provenance_chain',
+  'erasure',
 ] as const;
 export type AuditSubjectType = (typeof AUDIT_SUBJECT_TYPES)[number];
 

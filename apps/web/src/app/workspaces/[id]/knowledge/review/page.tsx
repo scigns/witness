@@ -223,6 +223,13 @@ export default function ReviewQueuePage({ params }: { params: Promise<{ id: stri
                   </span>
                 </div>
 
+                {candidate.evidenceErased && (
+                  <p className="text-sm">
+                    Some of the evidence for this was deleted. Confirm it only if the evidence that
+                    is left still supports it.
+                  </p>
+                )}
+
                 {candidate.status === 'pending' && (
                   <div className="flex flex-wrap gap-2">
                     <Button

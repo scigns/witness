@@ -17,6 +17,7 @@ import {
 
 import {
   RETAINED_TYPES,
+  confirmErasureRequestSchema,
   setRetentionHoldRequestSchema,
   setRetentionPeriodRequestSchema,
   type ErasurePreviewView,
@@ -89,11 +90,12 @@ export class RetentionController {
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
     @Param('type', new ParseEnumPipe(TYPES)) type: RetainedType,
     @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Req() request: RequestWithPrincipal,
   ): Promise<ErasurePreviewView> {
-    return this.erasure.preview(workspaceId, type, itemId);
+    return this.erasure.preview(workspaceId, type, itemId, request.principal!);
   }
 
-  /** The confirmation. It cannot be undone. */
+  /** Confirms the plan that was previewed, and no other. It cannot be undone. */
   @Post(':type/:itemId/erasure')
   @HttpCode(200)
   @Requires('workspace:erase')
@@ -101,9 +103,12 @@ export class RetentionController {
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
     @Param('type', new ParseEnumPipe(TYPES)) type: RetainedType,
     @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Body() body: unknown,
     @Req() request: RequestWithPrincipal,
   ): Promise<RetentionView> {
-    await this.erasure.erase(workspaceId, type, itemId, request.principal!);
+    const parsed = confirmErasureRequestSchema.safeParse(body);
+    if (!parsed.success) throw invalid('Look at what will be deleted before you confirm it.');
+    await this.erasure.erase(workspaceId, type, itemId, parsed.data.plan, request.principal!);
     return this.retention.view(workspaceId);
   }
 }

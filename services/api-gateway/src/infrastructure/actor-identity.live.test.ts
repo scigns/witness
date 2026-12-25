@@ -74,7 +74,11 @@ describe.skipIf(prisma === null)('audit actor identity (live PostgreSQL)', () =>
       },
       sha256,
     );
-    await db.auditEvent.update({ where: { id: row.id }, data: { actorId, hash: event.hash } });
+    // An event on record cannot be changed, so the old one is put in its place.
+    await db.auditEvent.delete({ where: { id: row.id } });
+    await db.auditEvent.create({
+      data: { ...row, metadata: row.metadata as object, actorId, hash: event.hash },
+    });
   }
 
   beforeAll(async () => {

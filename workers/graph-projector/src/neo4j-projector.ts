@@ -103,6 +103,7 @@ const PROJECTABLE_LIFECYCLE_STATES = new Set([
 export function isProjectable(projection: AssertionProjection): boolean {
   return (
     projection.assertion.retractedAt === null &&
+    projection.assertion.quarantinedAt === null &&
     PROJECTABLE_LIFECYCLE_STATES.has(projection.assertion.lifecycleState)
   );
 }
@@ -140,6 +141,23 @@ export async function removeErased(
     await tx.run(`MATCH (n:KnowledgeEntity) WHERE n.id IN $ids DETACH DELETE n`, {
       ids: entityIds,
     });
+  });
+}
+
+/** Asked of the graph once everything is written, before the event is marked as done. */
+export async function countErased(
+  session: Session,
+  assertionIds: readonly string[],
+): Promise<number> {
+  return session.executeRead(async (tx) => {
+    const { records } = await tx.run(
+      `OPTIONAL MATCH (a:Assertion) WHERE a.id IN $ids
+       WITH count(a) AS nodes
+       OPTIONAL MATCH ()-[r]->() WHERE r.assertionId IN $ids
+       RETURN nodes + count(r) AS left`,
+      { ids: assertionIds },
+    );
+    return Number(records[0]?.get('left') ?? 0);
   });
 }
 

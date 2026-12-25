@@ -19,6 +19,7 @@ const ENTITY = {
 function assertionProjection(overrides: {
   lifecycleState?: string;
   retractedAt?: string | null;
+  quarantinedAt?: string | null;
 }): AssertionProjection {
   return {
     kind: 'entity_attribute',
@@ -31,6 +32,7 @@ function assertionProjection(overrides: {
       lifecycleState: overrides.lifecycleState ?? 'approved',
       perspectiveTags: [],
       retractedAt: overrides.retractedAt ?? null,
+      quarantinedAt: overrides.quarantinedAt ?? null,
       provenanceChainId: 'pc1',
       sourceEvidenceIds: ['ev1'],
       extractionMethod: 'human_manual',
@@ -62,6 +64,12 @@ describe('isProjectable', () => {
       expect(isProjectable(assertionProjection({ lifecycleState }))).toBe(false);
     },
   );
+
+  it('does not project knowledge that lost some of its evidence, until it is confirmed again', () => {
+    expect(isProjectable(assertionProjection({ quarantinedAt: '2026-12-25T00:00:00Z' }))).toBe(
+      false,
+    );
+  });
 
   it('does not project a retracted assertion, even in an otherwise-projectable lifecycle state', () => {
     expect(

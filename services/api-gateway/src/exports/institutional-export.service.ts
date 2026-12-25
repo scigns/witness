@@ -56,8 +56,8 @@ Personal workspaces, which belong to their owners. Profiles, which belong to the
 people who wrote them. Invitations, join links and other credentials. Billing.
 
 Items since deleted. Only their history is here.
-For a session erased at the end of its retention period, that is the history of
-the session itself, without what it said.
+What was erased at the end of its retention period keeps who did what and when,
+without what it said.
 `;
 
 const WORKSPACE_README = `A Witness workspace

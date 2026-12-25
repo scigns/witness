@@ -19,6 +19,7 @@ import pg from 'pg';
 
 import { loadConfig } from './config.js';
 import {
+  countErased,
   isProjectable,
   projectAssertion,
   removeErased,
@@ -102,7 +103,7 @@ export async function projectErasure(
   const entityIds = [
     ...new Set([...list('entityIds'), ...(await fetchCanonicalEntityIds(pool, list('entityIds')))]),
   ];
-  const remaining = new Set(list('changedAssertionIds'));
+  const remaining = new Set<string>();
   for (const entityId of entityIds) {
     const subtreeIds = await fetchMergeSubtreeIds(pool, entityId);
     for (const id of await fetchAssertionIdsReferencingEntity(pool, subtreeIds)) remaining.add(id);
@@ -113,6 +114,11 @@ export async function projectErasure(
     for (const assertionId of remaining) {
       const projection = await loadAssertionProjection(pool, assertionId);
       if (projection !== null) await projectAssertion(session, projection);
+    }
+    // One of these may have been confirmed again since, and so belongs there.
+    const gone = list('assertionIds').filter((id) => !remaining.has(id));
+    if ((await countErased(session, gone)) > 0) {
+      throw new Error('The graph still holds what was erased.');
     }
   } finally {
     await session.close();

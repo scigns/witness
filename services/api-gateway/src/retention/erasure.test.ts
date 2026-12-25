@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
 
-import { IN_A_SESSION } from './erasure.service.js';
+import { IN_A_SESSION } from './erasure-plan.js';
 
 describe('erasing a session', () => {
   it('decides about every model that belongs to one, so a new one cannot be left behind', () => {

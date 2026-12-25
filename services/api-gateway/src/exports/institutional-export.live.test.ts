@@ -294,6 +294,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     const inside = { workspace: { organisationId } };
     const actors = { OR: [{ subject }, { id: historicalActor }] };
     await db.auditEvent.deleteMany({ where: { actor: actors } });
+    await db.erasure.deleteMany({ where: { organisationId } });
     await db.knowledgeRelationship.deleteMany({ where: inside });
     await db.knowledgeEntityAttribute.deleteMany({ where: { entity: inside } });
     await db.knowledgeAssertion.deleteMany({ where: inside });
@@ -468,6 +469,12 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       where: { id: curated },
       data: { perspectiveTags: ['community_restricted'] },
     });
+    // Lost some of its evidence to a deletion. What is left is not withheld with it.
+    const quarantined = await assertion(agreed, water, secret);
+    await db.knowledgeAssertion.update({
+      where: { id: quarantined },
+      data: { quarantinedAt: now },
+    });
     // The institution's own administrator marked this one, and may not lift it here either.
     for (const sensitivityClass of ['confidential', 'restricted']) {
       const id = await entity(secret);
@@ -480,7 +487,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     const { read, raw } = await exportWorkspace();
 
     expect(raw).not.toContain(secret);
-    for (const id of [refused, gone, sacred, tagged, restricted, curated, retracted])
+    for (const id of [refused, gone, sacred, tagged, restricted, curated, quarantined, retracted])
       expect(raw).not.toContain(id);
     const ids = (path: string) => read(path).map((row) => row['id']);
     expect(ids('workspace/evidence.json').sort()).toEqual([agreed, observed].sort());
@@ -497,7 +504,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       SessionSummary: 1,
       Report: 1,
       KnowledgeEntity: 3,
-      KnowledgeAssertion: 3,
+      KnowledgeAssertion: 4,
     });
   });
 
@@ -658,8 +665,36 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
       await deleted('role_assignment', role({ type: 'organisation', organisationId: orgB })),
     ];
 
+    // In a session that was erased, so no event of its own says where it was.
+    const erasureId = randomUUID();
+    const erased = await deleted('agenda_item', removeResource({} as never, actor));
+    await db.erasure.create({
+      data: {
+        ...scope,
+        id: erasureId,
+        itemType: 'co_design_session',
+        itemId: randomUUID(),
+        planDigest: 'x',
+        confirmedById: actor.id,
+        confirmedAt: now,
+        nextAttemptAt: now,
+        completedAt: now,
+      },
+    });
+    await db.auditEvent.updateMany({
+      where: { subjectId: erased },
+      data: { metadata: {}, erasureId },
+    });
+
     const one = await exportWorkspace();
     const history = one.read('workspace/history.json');
+    // Gone from Witness, which is not the same as left out of this copy.
+    const emptied = history.filter((event) => event['subjectId'] === erased);
+    expect(emptied).toHaveLength(2);
+    for (const event of emptied) {
+      expect(event).toMatchObject({ erased: true, erasureId, redacted: false, metadata: {} });
+      expect(event).not.toHaveProperty('id');
+    }
     for (const id of here) {
       const events = history.filter((event) => event['subjectId'] === id);
       expect(events).toHaveLength(2);
@@ -669,6 +704,7 @@ describe.skipIf(prisma === null)('institutional data export (live PostgreSQL)', 
     // That a link was removed is said. What it linked is not.
     expect(history.filter((event) => event['subjectId'] === linkedToWithheld)[1]).toMatchObject({
       redacted: true,
+      erased: false,
       metadata: {},
     });
 

@@ -35,11 +35,16 @@ own subsection, regardless of size — those changes carry obligations for opera
   only. Migration `20261225100000_workspace_retention` is additive.
 - Deletion at the end of a retention period, which an administrator confirms for each item. A session
   goes with everything in it, its files and the knowledge drawn only from it, also in the graph. It is
-  refused for anything on hold, not yet due, or behind knowledge a community has restricted. **What the
-  item's audit events said is erased too**: who did what and when is kept, but those events no longer
-  match their hashes, and are marked with `detail_erased_at`. New action `workspace:erase`. Migration
-  `20261225110000_audit_detail_erased` is additive. Update the graph worker with the API: an older one
-  leaves erased knowledge in the graph.
+  refused for anything on hold, not yet due, or behind knowledge a community has restricted, and if
+  anything has changed since the administrator reviewed it. Files are removed only after the database
+  has committed, and are retried until each is checked to be gone; that cannot be rolled back.
+  Knowledge that other sessions also support is hidden until a reviewer confirms it again. **What the
+  item's audit events said is erased too**: who did what and when is kept, with the original hashes and
+  links, but those events no longer match their hashes. They name the erasure in `erasure_id`, which
+  has an attestation of its own. The database now refuses any other change to an audit event. New
+  action `workspace:erase`. Migration `20261225110000_erasure` is additive. Update the graph worker
+  with the API: an older one leaves erased knowledge in the graph. Every API process needs its file
+  storage settings, because each of them finishes deletions.
 - Optional last day of access on a workspace membership, set from the program's Manage page.
 - Ending an organisation membership first shows what the person answers for. Their sessions can be
   given to a colleague, and an administrator can take over their pending invitations.

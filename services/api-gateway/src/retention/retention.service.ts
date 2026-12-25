@@ -69,7 +69,28 @@ export class RetentionService {
         holdReason: row.retentionHoldReason,
       })),
     ].sort((a, b) => a.since.localeCompare(b.since));
-    return { months, items: items.slice(0, LISTED), more: items.length > LISTED };
+    const unfinished = await this.prisma.erasure.findMany({
+      where: { workspaceId, completedAt: null },
+      select: {
+        id: true,
+        itemType: true,
+        confirmedAt: true,
+        _count: { select: { files: { where: { removedAt: null } } } },
+      },
+      orderBy: { confirmedAt: 'asc' },
+      take: LISTED,
+    });
+    return {
+      months,
+      items: items.slice(0, LISTED),
+      more: items.length > LISTED,
+      unfinished: unfinished.map((row) => ({
+        id: row.id,
+        type: row.itemType as RetainedType,
+        confirmedAt: row.confirmedAt.toISOString(),
+        filesLeft: row._count.files,
+      })),
+    };
   }
 
   async setPeriod(

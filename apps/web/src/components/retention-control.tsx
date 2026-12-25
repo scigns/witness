@@ -2,13 +2,20 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 
-import type { ErasurePreviewView, RetentionItemView, RetentionView } from '@witness/contracts';
+import type {
+  ErasurePreviewView,
+  RetentionItemView,
+  RetentionView,
+  UnfinishedErasureView,
+} from '@witness/contracts';
 
 import { api, ApiError, type ActingUser } from '@/lib/api';
 import { Button, Card, ErrorNotice } from './ui';
 
 const INPUT = 'rounded border border-[var(--color-line)] bg-[var(--color-paper)] px-2 py-1';
 const MESSAGE = 'Something went wrong. Nothing was changed.';
+/** The answer never came, so it may well have been deleted. */
+const UNKNOWN = 'Something went wrong. Reload the page to see whether it was deleted.';
 
 /** Lets an administrator say how long a program keeps things, and see what is past that. */
 export function RetentionControl({ workspaceId, user }: { workspaceId: string; user: ActingUser }) {
@@ -39,14 +46,17 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
     };
   }, [workspaceId, user]);
 
-  const change = async (request: () => Promise<RetentionView>): Promise<boolean> => {
+  const change = async (
+    request: () => Promise<RetentionView>,
+    otherwise = MESSAGE,
+  ): Promise<boolean> => {
     setBusy(true);
     setError(null);
     try {
       show(await request());
       return true;
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : MESSAGE);
+      setError(caught instanceof ApiError ? caught.message : otherwise);
       return false;
     } finally {
       setBusy(false);
@@ -123,7 +133,9 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
                       change(() => api.setRetentionHold(workspaceId, item, { reason }, user))
                     }
                     onPreview={() => preview(item)}
-                    onErase={() => change(() => api.eraseItem(workspaceId, item, user))}
+                    onErase={(plan) =>
+                      change(() => api.eraseItem(workspaceId, item, { plan }, user), UNKNOWN)
+                    }
                   />
                 ))}
               </ul>
@@ -132,6 +144,16 @@ export function RetentionControl({ workspaceId, user }: { workspaceId: string; u
               <p className="text-sm text-[var(--color-ink-muted)]">
                 Only the oldest {retention.items.length} are listed.
               </p>
+            )}
+            {retention.unfinished.length > 0 && (
+              <div role="status" className="space-y-1 text-sm">
+                <p className="font-medium">Still being removed</p>
+                <ul className="space-y-1">
+                  {retention.unfinished.map((erasure) => (
+                    <li key={erasure.id}>{whatIsLeft(erasure)}</li>
+                  ))}
+                </ul>
+              </div>
             )}
           </>
         )}
@@ -151,11 +173,16 @@ function RetentionItem({
   busy: boolean;
   onHold: (reason: string | null) => Promise<boolean>;
   onPreview: () => Promise<ErasurePreviewView | null>;
-  onErase: () => Promise<boolean>;
+  onErase: (plan: string) => Promise<boolean>;
 }) {
   const [reason, setReason] = useState<string | null>(null);
   const [erasing, setErasing] = useState<ErasurePreviewView | null>(null);
   const day = new Date(item.since).toLocaleDateString(undefined, { dateStyle: 'medium' });
+
+  // Whatever refused it, the plan has to be looked at again.
+  const erase = async (plan: string) => {
+    if (!(await onErase(plan))) setErasing(null);
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -206,7 +233,7 @@ function RetentionItem({
             said. Copies already downloaded, and backups, are not changed.
           </p>
           <div className="flex flex-wrap gap-2">
-            <Button variant="danger" disabled={busy} onClick={() => void onErase()}>
+            <Button variant="danger" disabled={busy} onClick={() => void erase(erasing.plan)}>
               Delete for good
             </Button>
             <Button onClick={() => setErasing(null)}>Cancel</Button>
@@ -247,7 +274,15 @@ const KINDS: readonly (readonly [string, string, string])[] = [
   ['KnowledgeAssertion', 'piece of knowledge', 'pieces of knowledge'],
 ];
 
-function whatGoes(item: RetentionItemView, { erased, keptKnowledge }: ErasurePreviewView): string {
+function whatIsLeft({ type, confirmedAt, filesLeft }: UnfinishedErasureView): string {
+  const day = new Date(confirmedAt).toLocaleDateString(undefined, { dateStyle: 'medium' });
+  const files = filesLeft === 1 ? 'one file' : `${filesLeft} files`;
+  const what = filesLeft === 0 ? 'its copy in the knowledge graph' : files;
+  return `A ${type === 'record' ? 'record' : 'session'} deleted on ${day}: Witness is still removing ${what}, and keeps trying until it is gone.`;
+}
+
+function whatGoes(item: RetentionItemView, preview: ErasurePreviewView): string {
+  const { erased, quarantinedKnowledge, untraceableUploads } = preview;
   if (item.type === 'record') return 'This deletes the record.';
   const parts = KINDS.flatMap(([kind, one, many]) => {
     const count = erased[kind] ?? 0;
@@ -258,8 +293,11 @@ function whatGoes(item: RetentionItemView, { erased, keptKnowledge }: ErasurePre
     parts.length === 0
       ? 'This deletes the session and everything in it.'
       : `This deletes the session and everything in it: ${list}.`,
-    keptKnowledge > 0
-      ? 'Knowledge that other sessions also support is kept, without this session as a source.'
+    quarantinedKnowledge > 0
+      ? 'Knowledge that other sessions also support is hidden until a reviewer confirms it again.'
+      : '',
+    untraceableUploads > 0
+      ? 'Uploads removed from this program earlier may have been part of it. Their titles stay in the audit history.'
       : '',
   ]
     .join(' ')

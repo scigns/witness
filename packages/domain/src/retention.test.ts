@@ -5,6 +5,7 @@ import { toActorId } from './ids.js';
 import {
   changeRetentionPeriod,
   eraseRetainedItem,
+  nextCleanupAttempt,
   placeRetentionHold,
   releaseRetentionHold,
   retentionCutoff,
@@ -15,6 +16,7 @@ const person: Actor = {
   kind: 'human',
   displayName: 'Ana',
 };
+const place = { workspaceId: 'w', erasureId: 'e' };
 const machine: Actor = { ...person, kind: 'ai_model' };
 
 describe('retention period', () => {
@@ -56,15 +58,23 @@ describe('retention hold', () => {
     expect(() => changeRetentionPeriod(null, 24, machine)).toThrow();
     expect(() => placeRetentionHold('record', 'Why', machine)).toThrow();
     expect(() => releaseRetentionHold('record', machine)).toThrow();
-    expect(() => eraseRetainedItem('record', 'w', {}, machine)).toThrow();
+    expect(() => eraseRetainedItem('record', place, {}, machine)).toThrow();
   });
 });
 
 describe('erasing an item', () => {
   it('leaves where it was and how much went with it', () => {
-    expect(eraseRetainedItem('co_design_session', 'w', { Evidence: 3 }, person)).toMatchObject({
+    expect(eraseRetainedItem('co_design_session', place, { Evidence: 3 }, person)).toMatchObject({
       action: 'co_design_session.erased',
-      metadata: { workspaceId: 'w', Evidence: '3' },
+      metadata: { ...place, Evidence: '3' },
     });
+  });
+
+  it('tries what is left again, less often each time, and never stops', () => {
+    const now = new Date('2026-12-25T00:00:00.000Z');
+    const minutes = [0, 1, 5, 9, 1000].map(
+      (failures) => (nextCleanupAttempt(now, failures).getTime() - now.getTime()) / 60_000,
+    );
+    expect(minutes).toEqual([1, 2, 32, 360, 360]);
   });
 });

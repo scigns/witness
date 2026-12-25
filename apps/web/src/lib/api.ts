@@ -19,6 +19,7 @@ import type {
   CreateFileResourceMetadata,
   CreateLinkResourceRequest,
   ReorderAgendaItemRequest,
+  ConfirmErasureRequest,
   ErasurePreviewView,
   ResourceView,
   RetentionItemView,
@@ -619,16 +620,17 @@ export const api = {
       user,
     ),
 
-  /** Cannot be undone. */
+  /** Confirms the plan that was previewed. Cannot be undone. */
   eraseItem: (
     workspaceId: string,
     item: Pick<RetentionItemView, 'type' | 'id'>,
+    body: ConfirmErasureRequest,
     user: ActingUser,
   ): Promise<RetentionView> =>
     request(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/retention/${item.type}/${encodeURIComponent(item.id)}/erasure`,
       user,
-      { method: 'POST' },
+      { method: 'POST', body: JSON.stringify(body) },
     ),
 
   /** An administrator's copy of an organisation and its workspaces, as a ZIP archive. */

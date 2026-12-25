@@ -68,6 +68,8 @@ model Actor {
   entityAttributesCreated       KnowledgeEntityAttribute[]
   knowledgeRelationshipsCreated KnowledgeRelationship[]
 
+  confirmedErasures Erasure[]
+
   @@index([kind])
   @@map("actor")
 }
@@ -209,6 +211,8 @@ model Organisation {
 
   // Governed QR/link session joining (Phase 5, Workstream 1.6).
   sessionJoinLinks SessionJoinLink[]
+
+  erasures Erasure[]
 
   @@index([tenantId])
   @@map("organisation")
@@ -717,6 +721,8 @@ model Workspace {
 
   // Governed QR/link session joining (Phase 5, Workstream 1.6).
   sessionJoinLinks SessionJoinLink[]
+
+  erasures Erasure[]
 
   @@index([organisationId])
   @@map("workspace")
@@ -2000,15 +2006,63 @@ model AuditEvent {
   /// when", and is retained under a different policy from the content itself.
   metadata Json @default("{}")
 
-  /// When the item was erased, and `metadata` with it. `hash` still covers what
-  /// was there, so it can no longer be worked out again from this row.
-  detailErasedAt DateTime? @map("detail_erased_at") @db.Timestamptz(6)
+  /// The erasure that emptied `metadata`. `hash` still covers what was there,
+  /// so it can no longer be worked out again from this row. A trigger refuses
+  /// any other change to an audit event.
+  erasureId String?  @map("erasure_id") @db.Uuid
+  erasure   Erasure? @relation(fields: [erasureId], references: [id], onDelete: Restrict)
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@index([subjectType, subjectId, occurredAt])
   @@index([subjectType, subjectId, sequence])
+  @@index([erasureId])
   @@map("audit_event")
+}
+
+/// An item an administrator confirmed erasing. Written in the transaction that
+/// erases it here, and open until every copy elsewhere is gone too.
+model Erasure {
+  id             String       @id @db.Uuid
+  organisationId String       @map("organisation_id") @db.Uuid
+  organisation   Organisation @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  workspaceId    String       @map("workspace_id") @db.Uuid
+  workspace      Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  itemType String @map("item_type") @db.VarChar(32)
+  itemId   String @map("item_id") @db.Uuid
+
+  /// Of what the administrator was shown, and confirmed.
+  planDigest    String   @map("plan_digest") @db.VarChar(64)
+  confirmedById String   @map("confirmed_by_id") @db.Uuid
+  confirmedBy   Actor    @relation(fields: [confirmedById], references: [id], onDelete: Restrict)
+  confirmedAt   DateTime @map("confirmed_at") @db.Timestamptz(6)
+
+  /// The outbox event that tells the graph's worker, if it has anything to do.
+  graphEventId  String?   @map("graph_event_id") @db.Uuid
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @map("next_attempt_at") @db.Timestamptz(6)
+  completedAt   DateTime? @map("completed_at") @db.Timestamptz(6)
+
+  files       ErasureFile[]
+  auditEvents AuditEvent[]
+
+  @@unique([itemType, itemId])
+  @@index([workspaceId])
+  @@index([completedAt, nextAttemptAt])
+  @@map("erasure")
+}
+
+/// A stored file to remove, and when it was seen to be gone.
+model ErasureFile {
+  id         String    @id @db.Uuid
+  erasureId  String    @map("erasure_id") @db.Uuid
+  erasure    Erasure   @relation(fields: [erasureId], references: [id], onDelete: Cascade)
+  storageKey String    @map("storage_key") @db.VarChar(500)
+  removedAt  DateTime? @map("removed_at") @db.Timestamptz(6)
+
+  @@index([erasureId])
+  @@map("erasure_file")
 }
 
 /// Something a session decided (BUILD_ROADMAP.md Milestone 7, Decisions,
@@ -2733,6 +2787,9 @@ model KnowledgeCandidateAssertion {
   supersededBy            KnowledgeCandidateAssertion?  @relation("CandidateSupersession", fields: [supersededByCandidateId], references: [id], onDelete: SetNull)
   supersedes              KnowledgeCandidateAssertion[] @relation("CandidateSupersession")
 
+  /// Some of its evidence was erased since it was proposed.
+  evidenceErasedAt DateTime? @map("evidence_erased_at") @db.Timestamptz(6)
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   version   Int      @default(1)
 
@@ -2861,6 +2918,10 @@ model KnowledgeAssertion {
 
   retractedAt     DateTime? @map("retracted_at") @db.Timestamptz(6)
   retractedReason String?   @map("retracted_reason") @db.Text
+
+  /// Some of its evidence was erased, and nobody has confirmed since that what
+  /// is left supports it. Shown nowhere until a reviewer does.
+  quarantinedAt DateTime? @map("quarantined_at") @db.Timestamptz(6)
 
   recordedAt DateTime @default(now()) @map("recorded_at") @db.Timestamptz(6)
 

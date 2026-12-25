@@ -83,7 +83,7 @@ export function releaseRetentionHold(type: RetainedType, actor: Actor): PendingA
  */
 export function eraseRetainedItem(
   type: RetainedType,
-  workspaceId: string,
+  place: { readonly workspaceId: string; readonly erasureId: string },
   erased: Readonly<Record<string, number>>,
   actor: Actor,
 ): PendingAuditEvent {
@@ -92,6 +92,55 @@ export function eraseRetainedItem(
   return {
     action: `${type}.erased`,
     actor,
-    metadata: { ...Object.fromEntries(counts), workspaceId },
+    metadata: { ...Object.fromEntries(counts), ...place },
   };
+}
+
+/**
+ * Attests to the audit detail an erasure emptied. Those events keep their own
+ * hashes, so an event emptied by any other means is missing from the digest.
+ */
+export function attestErasure(
+  erasure: {
+    readonly workspaceId: string;
+    readonly itemType: RetainedType;
+    readonly itemId: string;
+    readonly planDigest: string;
+    readonly auditEvents: number;
+    /** SHA-256 of the emptied events' hashes, sorted and joined by newlines. */
+    readonly auditHashesDigest: string;
+  },
+  actor: Actor,
+): PendingAuditEvent {
+  if (!isHuman(actor)) throw new HumanConfirmationRequired(actor.kind);
+  return {
+    action: 'erasure.confirmed',
+    actor,
+    metadata: { ...erasure, auditEvents: String(erasure.auditEvents) },
+  };
+}
+
+/** Every copy that Witness keeps elsewhere has been checked to be gone. */
+export function completeErasure(
+  done: {
+    readonly workspaceId: string;
+    readonly files: number;
+    readonly graph: 'cleared' | 'nothing_to_clear' | 'not_in_use';
+  },
+  actor: Actor,
+): PendingAuditEvent {
+  return {
+    action: 'erasure.completed',
+    actor,
+    metadata: { ...done, files: String(done.files) },
+  };
+}
+
+const FIRST_RETRY_MINUTES = 1;
+const LAST_RETRY_MINUTES = 6 * 60;
+
+/** It is never given up on, only tried less often. */
+export function nextCleanupAttempt(now: Date, failures: number): Date {
+  const minutes = Math.min(FIRST_RETRY_MINUTES * 2 ** Math.min(failures, 16), LAST_RETRY_MINUTES);
+  return new Date(now.getTime() + minutes * 60_000);
 }

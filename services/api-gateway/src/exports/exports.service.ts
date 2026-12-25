@@ -42,7 +42,8 @@ left out, and so is any report that lists it as a source. The same goes for
 evidence that was itself withdrawn, and for evidence that came from a
 participant but no longer records which one. Knowledge that a community
 restricted, or that is marked restricted, is left out with the evidence it was
-drawn from.
+drawn from. Knowledge that lost some of its evidence to a deletion is left out
+until a reviewer has confirmed it again.
 
 It is not permission to quote, report or publish anything. Those need their
 own consent, which can change after this copy was made.
@@ -58,7 +59,9 @@ check that your copy is intact.
 
 "hash" and "previousHash" in the audit trails are of Witness's original
 records, not of what is written here. An event marked "redacted" had details
-removed, so its hash cannot be worked out again from this copy.
+left out of this copy. An event marked "erased" lost them for good, when the
+item was deleted: "erasureId" says which deletion, and its own history says who
+confirmed it. Neither hash can be worked out again from this copy.
 `;
 
 /** For software reading the archive: the same. */
@@ -172,9 +175,10 @@ export class ExportsService {
   }
 
   /**
-   * `redacted` marks an event that differs from the one its hash was made from.
-   * Its id is then left out: with it, and the few participants it could name,
-   * the hash would confirm a guess at what was removed.
+   * `redacted` marks an event that this copy says less about than Witness does.
+   * `erased` marks one whose detail Witness no longer has either. Neither
+   * matches its hash, and the id is then left out: with it, and the few things
+   * it could have said, the hash would confirm a guess at what was removed.
    */
   async history(
     tx: ExportTransaction,
@@ -194,12 +198,10 @@ export class ExportsService {
           const original = event.metadata as Record<string, string>;
           const metadata = mentions(original, withheldIds) ? {} : visibleDetail(event);
           const { shown, known } = exportedActor(event.actor, name, type);
-          const redacted =
-            !known ||
-            event.detailErasedAt !== null ||
-            Object.keys(metadata).length !== Object.keys(original).length;
+          const erased = event.erasureId !== null;
+          const redacted = !known || Object.keys(metadata).length !== Object.keys(original).length;
           found.push({
-            ...(redacted ? {} : { id: event.id }),
+            ...(redacted || erased ? {} : { id: event.id }),
             subjectType: event.subjectType,
             subjectId: event.subjectId,
             action: event.action,
@@ -207,6 +209,8 @@ export class ExportsService {
             occurredAt: event.occurredAt,
             metadata,
             redacted,
+            erased,
+            ...(erased ? { erasureId: event.erasureId } : {}),
             previousHash: event.previousHash,
             hash: event.hash,
           });
