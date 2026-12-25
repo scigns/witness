@@ -40,6 +40,8 @@ function fakePrisma() {
   const invitationNotifications: Record<string, unknown>[] = [];
 
   const prisma = {
+    removedAddress: { count: async () => 0 },
+    identityLink: { count: async () => 0 },
     organisation: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = organisations.find((o) => o.id === where.id);

@@ -159,7 +159,7 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
 
   async function accept(invitation: { email: string; token: string }) {
     const guest = await person('Guest');
-    return invitations.accept(invitation.token, idOf(guest), invitation.email, guest);
+    return invitations.accept(invitation.token, idOf(guest), [invitation.email], guest);
   }
 
   async function captureToken(

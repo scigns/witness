@@ -800,6 +800,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
         userId: owner,
         provider: 'keycloak',
         providerSubject: id,
+        email: `${id}@test.example`,
         linkedAt: new Date(),
       })),
     });
@@ -809,7 +810,10 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     const ids = async (id: string) =>
       ((await call(id, 'GET', '/me/sign-ins')).body as SignInsView).signIns.map((s) => s.id);
     expect((await ids(owner)).sort()).toEqual([kept, spare].sort());
-    expect(await status(owner, 'POST', '/me/sign-ins')).toBe(403);
+    const adding = { personal: 'new' };
+    expect(await status(owner, 'POST', '/me/sign-ins', adding)).toBe(403);
+    const notified = { signInId: spare };
+    expect(await status(owner, 'PUT', '/me/sign-ins/notified', notified)).toBe(403);
     expect(await status(owner, 'DELETE', `/me/sign-ins/${spare}`)).toBe(403);
 
     for (const id of [owner, other, orgAdmin]) {
@@ -822,8 +826,11 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     for (const id of [other, orgAdmin]) {
       expect(await ids(id)).toEqual([]);
       expect(await status(id, 'DELETE', `/me/sign-ins/${spare}`)).toBe(404);
+      expect(await status(id, 'PUT', '/me/sign-ins/notified', notified)).toBe(404);
     }
-    expect(await status(owner, 'POST', '/me/sign-ins')).toBe(200);
+    // Which one is personal has to be said.
+    expect(await status(owner, 'POST', '/me/sign-ins', {})).toBe(400);
+    expect(await status(owner, 'POST', '/me/sign-ins', adding)).toBe(200);
     expect(await status(owner, 'DELETE', `/me/sign-ins/${spare}`)).toBe(200);
     expect(await ids(owner)).toEqual([kept]);
 

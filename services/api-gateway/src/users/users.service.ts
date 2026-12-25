@@ -14,6 +14,7 @@ import { createUser, normaliseEmail, toUserId } from '@witness/domain';
 import type { CreateUserRequest, UserSummary } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { assertMayOpenAccount } from '../infrastructure/addresses.helper.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
@@ -59,6 +60,8 @@ export class UsersService {
       });
     }
 
+    await assertMayOpenAccount(this.prisma, email);
+
     const outcome = createUser({
       id: toUserId(randomUUID()),
       email: request.email,
@@ -95,7 +98,7 @@ export class UsersService {
 
 function toSummary(row: {
   id: string;
-  email: string;
+  email: string | null;
   displayName: string;
   accountState: string;
   createdAt: Date;

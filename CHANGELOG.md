@@ -48,15 +48,20 @@ own subsection, regardless of size — those changes carry obligations for opera
 - The owner of a personal workspace can delete any record, or any session that is not open, at any time.
   They can also set a period in My profile that lists old items as a reminder. No administrator can do
   either for them. It erases the same things, and is refused behind community-restricted knowledge.
-- A second sign-in: anyone can add another verified address to their account from My profile, and remove
-  one they no longer control. Both need their password from the last ten minutes, and nobody else can do
-  either for them. Migration `20261225120000_second_sign_in` is additive (ADR-0036).
+- A second sign-in: anyone can add another verified address to their account from My profile, say which
+  one is personal, choose where Witness writes to them, and remove one they no longer control. Only a
+  personal sign-in can change these once there is one. Removing one signs the account out everywhere
+  else and ends its recording links. After that Witness never writes to that address, apart from one
+  notice without details, administrators see no address for the person, and it cannot be invited until
+  somebody proves it on an account. Migration `20261225120000_second_sign_in` is additive, but **do not
+  return to an older API once anyone has removed a sign-in**: it cannot read their account (ADR-0036).
 - Optional last day of access on a workspace membership, set from the program's Manage page.
 - Ending an organisation membership first shows what the person answers for. Their sessions can be
   given to a colleague, and an administrator can take over their pending invitations.
 
 ### Security and migration
 
+- Mail logs no longer hold the recipient's address, or the mail server's own error text.
 - **Item histories identified participants.** Anyone who could read a piece of evidence could learn
   from its history which participant gave it, even when it was anonymous. A participant's history
   named the account behind a pseudonym or a restricted identity, and the reason they withdrew. All

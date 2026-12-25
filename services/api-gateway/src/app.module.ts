@@ -345,12 +345,13 @@ import { MailerService } from './infrastructure/mailer.js';
     },
     {
       provide: AuthenticationService,
-      inject: [PrismaService, IdentityProviderPort, SessionService, WITNESS_CONFIG],
+      inject: [PrismaService, IdentityProviderPort, SessionService, WITNESS_CONFIG, SignInsService],
       useFactory: (
         prisma: PrismaService,
         identityProvider: IdentityProviderPort,
         sessions: SessionService,
         config: WitnessConfig,
+        signIns: SignInsService,
       ): AuthenticationService =>
         new AuthenticationService(
           prisma,
@@ -358,6 +359,7 @@ import { MailerService } from './infrastructure/mailer.js';
           sessions,
           config.oidcRedirectUri,
           config.sessionTtlMinutes,
+          signIns,
         ),
     },
   ],

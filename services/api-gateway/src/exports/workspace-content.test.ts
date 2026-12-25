@@ -22,6 +22,7 @@ const LEFT_OUT: Record<string, string> = {
   // Who may enter, not what is inside.
   User: 'an account',
   IdentityLink: 'an account',
+  RemovedAddress: 'hashes of addresses, kept only so that nothing is sent to them',
   Organisation: 'its container',
   OrganisationMembership: 'membership',
   WorkspaceMembership: 'membership',

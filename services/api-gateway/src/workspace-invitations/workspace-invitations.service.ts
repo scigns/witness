@@ -64,7 +64,9 @@ import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
+import { assertMayBeWrittenTo } from '../infrastructure/addresses.helper.js';
 import { MailerService } from '../infrastructure/mailer.js';
+import { describeFailure } from '../observability/safe-error.js';
 import { roleLabel } from '../infrastructure/role.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { WITNESS_CONFIG } from '../tokens.js';
@@ -117,6 +119,7 @@ export class WorkspaceInvitationsService {
   ): Promise<WorkspaceInvitationView> {
     const workspace = await this.requireWorkspace(workspaceId);
     const inviterUserId = requirePrincipalUserId(principal);
+    await assertMayBeWrittenTo(this.prisma, request.invitedEmail);
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
     const token = newToken();
@@ -164,7 +167,8 @@ export class WorkspaceInvitationsService {
     invitationId: string,
     principal: Principal,
   ): Promise<WorkspaceInvitationView> {
-    await this.requireInvitation(workspaceId, invitationId);
+    const { invitedEmail } = await this.requireInvitation(workspaceId, invitationId);
+    await assertMayBeWrittenTo(this.prisma, invitedEmail);
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
     const token = newToken();
@@ -306,7 +310,7 @@ export class WorkspaceInvitationsService {
   }
 
   /**
-   * Accept — `sessionUserId`/`sessionEmail` come from the caller's resolved
+   * Accept — `sessionUserId`/`sessionAddresses` come from the caller's resolved
    * session (controller layer), never from the request body: reading
    * `workspaceId`/`role` only from the invitation row, and the acting
    * identity only from the session, is what makes tampering structurally
@@ -315,15 +319,16 @@ export class WorkspaceInvitationsService {
   async accept(
     rawToken: string,
     sessionUserId: string,
-    sessionEmail: string,
+    sessionAddresses: readonly string[],
     principal: Principal,
   ): Promise<{ workspaceId: string; role: WitnessRole }> {
     const invitation = await this.findByToken(rawToken);
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
 
-    const emailMatches =
-      invitation.invitedEmail.toLowerCase() === sessionEmail.trim().toLowerCase();
+    const emailMatches = sessionAddresses.some(
+      (address) => address.toLowerCase() === invitation.invitedEmail.toLowerCase(),
+    );
 
     let outcome;
     try {
@@ -609,6 +614,7 @@ export class WorkspaceInvitationsService {
 
     let result: { readonly messageId: string | null };
     try {
+      await assertMayBeWrittenTo(this.prisma, invitation.invitedEmail);
       result = await this.mailer.sendWorkspaceInvitation({
         to: invitation.invitedEmail,
         organisationName: invitation.organisation.name,
@@ -620,8 +626,7 @@ export class WorkspaceInvitationsService {
         message: invitation.message,
       });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message.slice(0, 500) : 'SMTP delivery failed.';
+      const message = describeFailure(error);
       const outcome = recordWorkspaceInvitationDelivery(
         toDomainInvitation(invitation),
         { status: 'failed', error: message },

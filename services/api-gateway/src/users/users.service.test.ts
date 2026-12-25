@@ -30,6 +30,8 @@ function fakePrisma() {
   const auditEvents: Record<string, unknown>[] = [];
 
   const prisma = {
+    removedAddress: { count: async () => 0 },
+    identityLink: { count: async () => 0 },
     user: {
       findMany: async ({ take }: { take?: number }) =>
         users.slice(0, take).map((row) => ({ ...row })),

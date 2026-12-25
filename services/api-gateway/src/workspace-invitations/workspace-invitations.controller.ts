@@ -37,6 +37,7 @@ import {
   Requires,
   type RequestWithPrincipal,
 } from '../authz/authorization.guard.js';
+import { verifiedAddresses } from '../infrastructure/addresses.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { SessionService } from '../authn/session.service.js';
 import { sessionToken } from '../authn/browser-session.js';
@@ -136,8 +137,8 @@ export class WorkspaceInvitationTokenController {
     @Param('token') token: string,
     @Req() request: Request,
   ): Promise<{ workspaceId: string; role: string }> {
-    const { userId, email, displayName } = await this.requireSession(request);
-    return this.invitations.accept(token, userId, email, {
+    const { userId, addresses, displayName } = await this.requireSession(request);
+    return this.invitations.accept(token, userId, addresses, {
       subject: `user:${userId}`,
       displayName,
       kind: 'human',
@@ -154,7 +155,7 @@ export class WorkspaceInvitationTokenController {
 
   private async requireSession(
     request: Request,
-  ): Promise<{ userId: string; email: string; displayName: string }> {
+  ): Promise<{ userId: string; addresses: string[]; displayName: string }> {
     const token = sessionToken(request);
     if (token === null) {
       throw new UnauthorizedException({
@@ -169,7 +170,7 @@ export class WorkspaceInvitationTokenController {
     }
     const user = await this.prisma.user.findUnique({
       where: { id: session.userId },
-      select: { email: true, displayName: true, accountState: true },
+      select: { displayName: true, accountState: true },
     });
     if (user === null) {
       throw new NotFoundException({
@@ -189,6 +190,7 @@ export class WorkspaceInvitationTokenController {
         },
       });
     }
-    return { userId: session.userId, email: user.email, displayName: user.displayName };
+    const addresses = await verifiedAddresses(this.prisma, session.userId);
+    return { userId: session.userId, addresses, displayName: user.displayName };
   }
 }

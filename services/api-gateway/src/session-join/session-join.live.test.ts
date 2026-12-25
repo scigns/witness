@@ -19,8 +19,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { Principal } from '../authz/authorization.port.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
+import { sha256 } from '../infrastructure/hashing.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { SessionService } from '../authn/session.service.js';
+import { SignInsService } from '../authn/sign-ins.service.js';
 import { SessionJoinService } from './session-join.service.js';
 
 function optionalEnv(name: string): string | undefined {
@@ -188,6 +190,7 @@ describe.skipIf(prisma === null)(
         where: { workspaceId: { in: [workspaceId, otherWorkspaceId] } },
       });
       await db.authSession.deleteMany({ where: { userId: { in: createdUserIds } } });
+      await db.identityLink.deleteMany({ where: { userId: { in: createdUserIds } } });
       await db.workspace.deleteMany({ where: { id: { in: [workspaceId, otherWorkspaceId] } } });
       await db.roleAssignment.deleteMany({ where: { organisationId } });
       await db.organisationMembership.deleteMany({ where: { organisationId } });
@@ -406,6 +409,57 @@ describe.skipIf(prisma === null)(
         where: { id: result.participantId },
       });
       expect(participant.linkedUserId).toBe(guestUserId);
+    });
+
+    it('THREAT: removing a sign-in ends the recording links it opened, and admits it no more', async () => {
+      const userId = await createUser(`guest-${randomUUID()}@join-org.example`);
+      const link = async (personal: boolean) => {
+        const id = randomUUID();
+        const email = `${id}@join-org.example`;
+        await db.identityLink.create({
+          data: {
+            id,
+            userId,
+            provider: 'keycloak',
+            providerSubject: id,
+            email,
+            personal,
+            linkedAt: new Date(),
+          },
+        });
+        const sessions = new SessionService(db);
+        const from = { identityLinkId: id, authenticatedAt: new Date() };
+        return { id, bearer: (await sessions.issue(userId, 60, from)).token };
+      };
+      const [kept, removed] = [await link(true), await link(false)];
+      const created = await svc.create(
+        workspaceId,
+        await createOpenSession(),
+        { governanceMode: 'verified_guest', expiresInMinutes: 60 },
+        FACILITATOR,
+      );
+      const join = (bearer: string) =>
+        svc.join(
+          created.token,
+          { clientRequestId: randomUUID() },
+          fakeHttpRequest({ bearer }) as never,
+        );
+      const tokens = [(await join(removed.bearer)).captureToken];
+      // Some of these are still under way when the sign-in goes.
+      const [removal, ...late] = await Promise.allSettled([
+        new SignInsService(db).remove(userId, kept.bearer, removed.id),
+        join(removed.bearer),
+        join(removed.bearer),
+      ]);
+      expect(removal.status).toBe('fulfilled');
+      for (const one of late) if (one.status === 'fulfilled') tokens.push(one.value.captureToken);
+      for (const token of tokens) {
+        const row = await db.participantCaptureToken.findUniqueOrThrow({
+          where: { tokenHash: sha256(token) },
+        });
+        expect(row.revokedAt).not.toBeNull();
+      }
+      await expect(join(removed.bearer)).rejects.toMatchObject({ status: 401 });
     });
 
     it.each([

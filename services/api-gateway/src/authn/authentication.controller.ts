@@ -38,7 +38,9 @@ import {
 import type { Request, Response } from 'express';
 
 import {
+  addSignInRequestSchema,
   confirmErasureRequestSchema,
+  setNotificationAddressRequestSchema,
   setRetentionPeriodRequestSchema,
   updateOwnProfileRequestSchema,
   type AddSignInView,
@@ -381,10 +383,35 @@ export class SignInsController {
   /** Where to go to prove the other sign-in. Nothing is added until that is done. */
   @Post()
   @HttpCode(200)
-  async add(@Req() request: Request): Promise<AddSignInView> {
+  async add(@Req() request: Request, @Body() body: unknown): Promise<AddSignInView> {
     const { userId, token } = await this.requireAccount(request);
-    await this.signIns.assertConfirmed(userId, token);
-    return this.authentication.startLogin('login', undefined, userId);
+    const parsed = addSignInRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: 'Say which sign-in you will keep, whoever you work for.',
+        },
+      });
+    }
+    await this.signIns.assertMayChange(userId, token);
+    return this.authentication.startLogin('login', undefined, {
+      linkingUserId: userId,
+      linkingPersonal: parsed.data.personal === 'new',
+    });
+  }
+
+  /** Where Witness writes to: only ever an address already on the account. */
+  @Put('notified')
+  async setNotified(@Req() request: Request, @Body() body: unknown): Promise<SignInsView> {
+    const { userId, token } = await this.requireAccount(request);
+    const parsed = setNotificationAddressRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        error: { code: 'VALIDATION_FAILED', message: 'Choose one of your sign-ins.' },
+      });
+    }
+    return this.signIns.setNotified(userId, token, parsed.data.signInId);
   }
 
   @Delete(':signInId')

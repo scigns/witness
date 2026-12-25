@@ -166,6 +166,8 @@ function fakePrisma(options: {
         return create;
       },
     },
+    removedAddress: { count: async () => 0 },
+    identityLink: { count: async () => 0 },
     user: {
       findUnique: async ({ where }: { where: { email: string } }) =>
         users.find((u) => u.email === where.email) ?? null,

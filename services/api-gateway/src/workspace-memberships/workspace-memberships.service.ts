@@ -61,7 +61,7 @@ type MembershipRowWithUser = {
   createdAt: Date;
   updatedAt: Date;
   user: {
-    email: string;
+    email: string | null;
     displayName: string;
     bio: string | null;
     accountState?: string;
@@ -296,9 +296,12 @@ export class WorkspaceMembershipsService {
     return workspace;
   }
 
-  private async requireUser(
-    userId: string,
-  ): Promise<{ email: string; displayName: string; bio: string | null; accountState: string }> {
+  private async requireUser(userId: string): Promise<{
+    email: string | null;
+    displayName: string;
+    bio: string | null;
+    accountState: string;
+  }> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { email: true, displayName: true, bio: true, accountState: true },

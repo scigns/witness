@@ -179,13 +179,29 @@ export interface SignInView {
   lastUsedAt: string | null;
   /** The one the reader is signed in with now. */
   current: boolean;
+  /** Theirs alone, they say. Only a sign-in like this can change the others. */
+  personal: boolean;
+  /** Where Witness writes to them. */
+  notified: boolean;
 }
 
 export interface SignInsView {
   signIns: SignInView[];
   /** Whether the reader proved who they are recently enough to change these. */
   confirmed: boolean;
+  /** Whether one of the others is personal, so that only it can change these. */
+  readOnly: boolean;
 }
+
+/** Which of the two will still be theirs, whoever employs them. */
+export const addSignInRequestSchema = z.object({ personal: z.enum(['new', 'current']) }).strict();
+export type AddSignInRequest = z.infer<typeof addSignInRequestSchema>;
+
+/** Where Witness writes to: the address of one of the account's own sign-ins. */
+export const setNotificationAddressRequestSchema = z
+  .object({ signInId: z.string().uuid() })
+  .strict();
+export type SetNotificationAddressRequest = z.infer<typeof setNotificationAddressRequestSchema>;
 
 export interface AddSignInView {
   redirectUrl: string;
@@ -2011,7 +2027,8 @@ export type WorkspaceTransitionRequest = z.infer<typeof workspaceTransitionReque
 
 export interface UserSummary {
   id: string;
-  email: string;
+  /** `null` once its owner has removed it from the account. The same everywhere below. */
+  email: string | null;
   displayName: string;
   accountState: AccountState;
   createdAt: string;
@@ -2022,7 +2039,7 @@ export interface OrganisationMembershipView {
   id: string;
   organisationId: string;
   userId: string;
-  userEmail: string;
+  userEmail: string | null;
   userDisplayName: string;
   userBio: string | null;
   state: MembershipState;
@@ -2085,7 +2102,7 @@ export interface OffboardingReview {
  */
 export interface OrganisationInvitationView {
   userId: string;
-  email: string;
+  email: string | null;
   displayName: string;
   accountState: AccountState;
   organisationId: string;
@@ -2105,7 +2122,7 @@ export interface WorkspaceMembershipView {
   id: string;
   workspaceId: string;
   userId: string;
-  userEmail: string;
+  userEmail: string | null;
   userDisplayName: string;
   userBio: string | null;
   /**
@@ -2151,7 +2168,7 @@ export interface RoleDefinition {
 export interface RoleAssignmentView {
   membershipId: string;
   userId: string;
-  userEmail: string;
+  userEmail: string | null;
   userDisplayName: string;
   role: WitnessRole | null;
   roleLabel: string | null;
@@ -2255,7 +2272,10 @@ export interface CurrentUserView {
   operatorAccess?: boolean;
   id: string;
   displayName: string;
+  /** Where Witness writes to them. */
   email: string;
+  /** Every address they have proved is theirs. An invitation to any of them is for them. */
+  addresses: string[];
   bio: string | null;
   accountState: AccountState;
   organisations: CurrentUserOrganisationView[];
@@ -3222,7 +3242,7 @@ export type RevokePlatformRoleRequest = z.infer<typeof revokePlatformRoleRequest
 export interface PlatformRoleAssignmentView {
   id: string;
   userId: string;
-  email: string;
+  email: string | null;
   displayName: string;
   accountState: string;
   oidcLinked: boolean;

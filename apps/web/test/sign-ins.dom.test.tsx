@@ -9,8 +9,23 @@ import { SignIns } from '@/components/sign-ins';
 import { ApiError, authApi } from '@/lib/api';
 
 const at = '2026-12-25T10:00:00.000Z';
-const home = { id: 'home', email: 'ana@home.example', addedAt: at, lastUsedAt: at, current: true };
-const work = { ...home, id: 'work', email: 'ana@work.example', current: false };
+const home = {
+  id: 'home',
+  email: 'ana@home.example',
+  addedAt: at,
+  lastUsedAt: at,
+  current: true,
+  personal: true,
+  notified: false,
+};
+const work = {
+  ...home,
+  id: 'work',
+  email: 'ana@work.example',
+  current: false,
+  personal: false,
+  notified: true,
+};
 
 const show = (view: SignInsView, search = '') => {
   window.history.replaceState(null, '', `/profile${search}`);
@@ -25,7 +40,7 @@ describe('sign-ins', () => {
   });
 
   it('asks for the password again before anything can be changed', async () => {
-    show({ signIns: [home, work], confirmed: false });
+    show({ signIns: [home, work], confirmed: false, readOnly: false });
     const confirm = await screen.findByRole('link', { name: 'Confirm it is you' });
     expect(confirm.getAttribute('href')).toContain('prompt=login&returnTo=%2Fprofile');
     expect(screen.queryByRole('button')).toBeNull();
@@ -34,8 +49,8 @@ describe('sign-ins', () => {
   it('removes another sign-in only once confirmed, and never offers the one in use', async () => {
     const remove = vi
       .spyOn(authApi, 'removeSignIn')
-      .mockResolvedValue({ signIns: [home], confirmed: true });
-    show({ signIns: [home, work], confirmed: true });
+      .mockResolvedValue({ signIns: [home], confirmed: true, readOnly: false });
+    show({ signIns: [home, work], confirmed: true, readOnly: false });
 
     fireEvent.click(await screen.findByRole('button', { name: `Remove ${work.email}` }));
     expect(screen.queryByRole('button', { name: `Remove ${home.email}` })).toBeNull();
@@ -49,9 +64,38 @@ describe('sign-ins', () => {
     vi.spyOn(authApi, 'addSignIn').mockRejectedValue(
       new ApiError('Confirm it is you, then try again.', 403, 'CONFIRM_IT_IS_YOU'),
     );
-    show({ signIns: [home], confirmed: true });
-    fireEvent.click(await screen.findByRole('button', { name: 'Add a sign-in' }));
+    show({ signIns: [home], confirmed: true, readOnly: false });
+    const add = await screen.findByRole('button', { name: 'Add a sign-in' });
+    // Which one is personal has to be said, not assumed.
+    expect(add).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByLabelText('The one I am adding'));
+    fireEvent.click(add);
     expect(await screen.findByRole('link', { name: 'Confirm it is you' })).toBeTruthy();
+  });
+
+  it('offers nothing but reading from a sign-in that is not the personal one', async () => {
+    const signIns = [
+      { ...home, current: false },
+      { ...work, current: true },
+    ];
+    show({ signIns, confirmed: true, readOnly: true });
+    await screen.findByText(/sign in with your personal sign-in/u);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('lets the owner choose where Witness writes to', async () => {
+    const choose = vi.spyOn(authApi, 'setNotified').mockResolvedValue({
+      signIns: [
+        { ...home, notified: true },
+        { ...work, notified: false },
+      ],
+      confirmed: true,
+      readOnly: false,
+    });
+    show({ signIns: [home, work], confirmed: true, readOnly: false });
+    fireEvent.click(await screen.findByRole('button', { name: `Write to me at ${home.email}` }));
+    await screen.findByRole('button', { name: `Write to me at ${work.email}` });
+    expect(choose).toHaveBeenCalledWith('home');
   });
 
   it.each([
@@ -59,7 +103,7 @@ describe('sign-ins', () => {
     ['taken', /belongs to another/u],
     ['already_yours', /already have/u],
   ])('says what came of adding one: %s', async (result, message) => {
-    show({ signIns: [home], confirmed: true }, `?signIn=${result}`);
+    show({ signIns: [home], confirmed: true, readOnly: false }, `?signIn=${result}`);
     expect(await screen.findByText(message)).toBeTruthy();
     // Reloading must not say it again.
     expect(window.location.search).toBe('');

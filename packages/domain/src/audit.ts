@@ -95,6 +95,7 @@ export const AUDIT_ACTIONS = [
   'user.activated',
   'user.profile_updated',
   'user.data_exported',
+  'user.notification_address_changed',
   'identity_link.created',
   'identity_link.removed',
   'authentication.denied',

@@ -738,7 +738,13 @@ model Workspace {
 /// and there is no reason this one shouldn't too.
 model User {
   id           String   @id @db.Uuid
-  email        String   @unique @db.VarChar(320)
+  /// What organisations know the account by. Never a way to sign in, except
+  /// that an invited account is found by it once. NULL once its owner has
+  /// removed the sign-in it came with: whoever has it now is somebody else.
+  email        String?  @unique @db.VarChar(320)
+  /// Where Witness writes to, if not to `email`. One of the verified addresses
+  /// of the account's own sign-ins, shown to nobody but its owner.
+  notificationEmail String? @map("notification_email") @db.VarChar(320)
   displayName  String   @map("display_name") @db.VarChar(200)
   /// Self-authored: "what I bring to this conversation" — see
   /// packages/domain/src/user.ts's updateOwnProfile. Never set by an
@@ -819,6 +825,9 @@ model IdentityLink {
   /// Shown to the account's owner so they can tell their sign-ins apart.
   /// Never a key: see packages/domain/src/identity-link.ts.
   email        String?   @db.VarChar(320)
+  /// The owner says they alone control it, whoever employs them. Once there is
+  /// one, only it can change the account's sign-ins or where Witness writes to.
+  personal     Boolean   @default(false)
   linkedAt     DateTime  @map("linked_at") @db.Timestamptz(6)
   lastSignInAt DateTime? @map("last_sign_in_at") @db.Timestamptz(6)
 
@@ -860,6 +869,16 @@ model AuthSession {
   @@map("auth_session")
 }
 
+/// An address its owner took off their account. Nothing is sent to it, and no
+/// invitation or account is opened for it, until somebody proves it again.
+model RemovedAddress {
+  /// SHA-256 of the address: enough to recognise it, not to list it.
+  addressHash String   @id @map("address_hash") @db.VarChar(64)
+  removedAt   DateTime @map("removed_at") @db.Timestamptz(6)
+
+  @@map("removed_address")
+}
+
 /// A single in-flight OIDC authorization-code-with-PKCE exchange. Short-lived
 /// and single-use — the row is deleted the moment the callback completes or
 /// fails, so it is intentionally not modelled with the same permanence as
@@ -877,6 +896,8 @@ model AuthLoginAttempt {
   returnPath   String? @map("return_path") @db.VarChar(2048)
   /// Set when this is somebody adding a sign-in to their account, not signing in.
   linkingUserId String? @map("linking_user_id") @db.Uuid
+  /// Whether the one being added is the personal one, or else the one in use.
+  linkingPersonal Boolean? @map("linking_personal")
   linkingUser   User?   @relation(fields: [linkingUserId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)

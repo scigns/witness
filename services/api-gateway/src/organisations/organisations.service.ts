@@ -25,6 +25,7 @@ import {
 } from '@witness/domain';
 import type { OrganisationStorageUsage, OrganisationSummary } from '@witness/contracts';
 
+import { assertMayOpenAccount } from '../infrastructure/addresses.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
@@ -238,6 +239,7 @@ export class OrganisationsService {
         let createdNewUser = existingUser === null;
 
         if (createdNewUser) {
+          await assertMayOpenAccount(tx, administratorEmail);
           try {
             await tx.user.create({
               data: {

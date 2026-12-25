@@ -301,6 +301,15 @@ export class SessionJoinService {
       // and revokes it, or is finished and seen by the checks below.
       if (signedIn?.status === 'valid') {
         await lockedOrganisationState(tx, found.organisationId, signedIn.userId);
+        // Removing a sign-in ends its sessions and capture tokens under this
+        // lock, so none is minted for a session that has just ended.
+        await tx.$queryRaw`SELECT 1 FROM "witness_user" WHERE "id" = ${signedIn.userId}::uuid FOR SHARE`;
+        const live = await tx.authSession.count({ where: { tokenHash: sha256(token ?? '') } });
+        if (live === 0) {
+          throw new UnauthorizedException({
+            error: { code: 'UNAUTHENTICATED', message: 'Your session has ended. Sign in again.' },
+          });
+        }
       }
 
       // Serialises every join against this one link — the same

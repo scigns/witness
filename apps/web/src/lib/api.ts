@@ -10,6 +10,7 @@
  */
 
 import type {
+  AddSignInRequest,
   AddSignInView,
   SignInsView,
   ActorAttribution,
@@ -2842,7 +2843,14 @@ export const authApi = {
 
   signIns: (): Promise<SignInsView> => request('/api/v1/me/sign-ins', null),
   /** Where the browser goes next, to prove the sign-in being added. */
-  addSignIn: (): Promise<AddSignInView> => request('/api/v1/me/sign-ins', null, { method: 'POST' }),
+  addSignIn: (body: AddSignInRequest): Promise<AddSignInView> =>
+    request('/api/v1/me/sign-ins', null, { method: 'POST', body: JSON.stringify(body) }),
+  /** Chooses which of the account's sign-ins Witness writes to. */
+  setNotified: (signInId: string): Promise<SignInsView> =>
+    request('/api/v1/me/sign-ins/notified', null, {
+      method: 'PUT',
+      body: JSON.stringify({ signInId }),
+    }),
   removeSignIn: (id: string): Promise<SignInsView> =>
     request(`/api/v1/me/sign-ins/${encodeURIComponent(id)}`, null, { method: 'DELETE' }),
 

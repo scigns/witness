@@ -55,13 +55,14 @@ import { lockOrganisationMembership } from '../infrastructure/membership-lock.he
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
+import { verifiedAddresses } from '../infrastructure/addresses.helper.js';
 import {
   IdentityProviderPort,
   type SignInPrompt,
   type VerifiedIdentity,
 } from './identity-provider.port.js';
 import { SessionService, type IssuedSession } from './session.service.js';
-import { addSignIn } from './sign-ins.service.js';
+import { normalisedAddress, SignInsService } from './sign-ins.service.js';
 import {
   codeChallengeFor,
   generateCodeVerifier,
@@ -124,13 +125,14 @@ export class AuthenticationService {
     private readonly sessions: SessionService,
     private readonly redirectUri: string,
     private readonly sessionTtlMinutes: number,
+    private readonly signIns: SignInsService = new SignInsService(prisma),
   ) {}
 
-  /** `linkingUserId` is whoever is adding a sign-in to their own account. */
+  /** `adding` is somebody adding a sign-in to their own account, not signing in. */
   async startLogin(
     prompt?: SignInPrompt,
     returnPath?: string,
-    linkingUserId?: string,
+    adding?: { readonly linkingUserId: string; readonly linkingPersonal: boolean },
   ): Promise<{ redirectUrl: string }> {
     const safeReturnPath = validateApplicationReturnPath(returnPath);
     const state = generateState();
@@ -154,7 +156,7 @@ export class AuthenticationService {
         codeVerifier,
         redirectUri: this.redirectUri,
         returnPath: safeReturnPath,
-        ...(linkingUserId === undefined ? {} : { linkingUserId }),
+        ...adding,
         expiresAt: new Date(Date.now() + LOGIN_ATTEMPT_TTL_MINUTES * 60_000),
       },
     });
@@ -256,11 +258,12 @@ export class AuthenticationService {
 
     if (attempt.linkingUserId != null) {
       const startedAt = new Date(attempt.expiresAt.getTime() - LOGIN_ATTEMPT_TTL_MINUTES * 60_000);
-      const result = await addSignIn(this.prisma, {
+      const result = await this.signIns.add({
         userId: attempt.linkingUserId,
         sessionToken: currentToken,
         provider: this.identityProvider.provider,
         verified,
+        personal: attempt.linkingPersonal ?? false,
         startedAt,
       });
       return { token: null, returnPath: `/profile?signIn=${result}` };
@@ -319,15 +322,15 @@ export class AuthenticationService {
 
       await this.prisma.identityLink.update({
         where: { id: existingLinkRow.id },
-        data: {
-          lastSignInAt: updated.lastSignInAt,
-          ...(verified.emailVerified ? { email: verified.email } : {}),
-        },
+        data: { lastSignInAt: updated.lastSignInAt },
       });
-
       const user = await this.prisma.user.findUniqueOrThrow({
         where: { id: existingLinkRow.userId },
       });
+      const address = verified.emailVerified ? normalisedAddress(verified.email) : null;
+      if (user.accountState === 'active' && address !== null && address !== existingLinkRow.email) {
+        await this.signIns.recordAddress(existingLinkRow.userId, existingLinkRow.id, address);
+      }
       const held = await this.prisma.organisationMembership.count({
         where: { userId: user.id, state: 'on_hold' },
       });
@@ -364,13 +367,18 @@ export class AuthenticationService {
       where: { email: normaliseEmail(verified.email) },
     });
 
-    if (candidateRow === null || candidateRow.accountState !== 'invited') {
+    if (
+      candidateRow === null ||
+      candidateRow.email === null ||
+      candidateRow.accountState !== 'invited'
+    ) {
       throw new AuthenticationDeniedError(
         'No Witness account is linked to this identity, and no invited account matches its email.',
         'unknown_identity',
       );
     }
 
+    const invited = { id: candidateRow.id, email: candidateRow.email };
     const now = new Date();
     const actor = await resolveActor(this.prisma, {
       // The account being linked, not the provider's subject: otherwise a
@@ -383,7 +391,7 @@ export class AuthenticationService {
 
     const candidate: User = {
       id: toUserId(candidateRow.id),
-      email: candidateRow.email,
+      email: invited.email,
       displayName: candidateRow.displayName,
       bio: candidateRow.bio,
       accountState: 'invited',
@@ -403,14 +411,14 @@ export class AuthenticationService {
     const activationOutcome = activateAccount(candidate, actor, now);
 
     await this.prisma.$transaction(async (tx) => {
-      await this.settleOrganisationInvitations(tx, candidateRow, true, actor, now);
+      await this.settleOrganisationInvitations(tx, invited, true, actor, now);
       await tx.identityLink.create({
         data: {
           id: linkOutcome.link.id,
           provider: linkOutcome.link.provider,
           providerSubject: linkOutcome.link.providerSubject,
           userId: linkOutcome.link.userId,
-          email: verified.email,
+          email: invited.email,
           linkedAt: linkOutcome.link.linkedAt,
           lastSignInAt: linkOutcome.link.lastSignInAt,
         },
@@ -436,7 +444,7 @@ export class AuthenticationService {
    */
   private async settleOrganisationInvitations(
     tx: Prisma.TransactionClient,
-    user: { readonly id: string; readonly email: string },
+    user: { readonly id: string; readonly email: string | null },
     firstSignIn: boolean,
     actor: Actor,
     at: Date,
@@ -504,9 +512,10 @@ export class AuthenticationService {
 
   private async hasUsableWorkspaceInvitation(
     tx: Prisma.TransactionClient,
-    email: string,
+    email: string | null,
     at: Date,
   ): Promise<boolean> {
+    if (email === null) return false;
     const invitations = await tx.workspaceInvitation.findMany({
       where: { invitedEmail: email, status: 'pending', expiresAt: { gt: at } },
       select: {
@@ -561,6 +570,7 @@ export class AuthenticationService {
     if (user.accountState === 'suspended') return { status: 'suspended' };
     if (user.accountState === 'deactivated') return { status: 'deactivated' };
 
+    const addresses = await verifiedAddresses(this.prisma, userId);
     const [organisationMemberships, workspaceMemberships, roleAssignments] = await Promise.all([
       this.prisma.organisationMembership.findMany({
         where: { userId },
@@ -710,7 +720,8 @@ export class AuthenticationService {
             ROLE_GRANTS[assignment.role]?.includes('operator:read'),
         ),
         displayName: user.displayName,
-        email: user.email,
+        email: user.notificationEmail ?? user.email ?? '',
+        addresses,
         bio: user.bio,
         accountState: user.accountState as AccountState,
         organisations: organisationMemberships
@@ -744,7 +755,7 @@ export class AuthenticationService {
 
     const user: User = {
       id: toUserId(row.id),
-      email: row.email,
+      email: row.email ?? '',
       displayName: row.displayName,
       bio: row.bio,
       accountState: row.accountState as AccountState,

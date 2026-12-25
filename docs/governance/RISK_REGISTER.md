@@ -40,10 +40,11 @@ tells us the risk is materialising, so we act on evidence rather than on anxiety
 | **R-16** | Reviewer rubber-stamping defeats the human gate | 4 | 5 | 🔴 20 | UX Lead |
 | **R-17** | Erasure incomplete — subject data survives in a backup after a right-to-erasure request | 3 | 3 | 🟡 9 | Security Lead |
 | **R-18** | Entity resolution re-identifies a pseudonymous subject by merging them with a named entity | 2 | 4 | 🟡 8 | Security Lead |
-| **R-19** | Platform administrators see institutional session and evidence titles, failure reasons and invitation addresses on the operator health page, and recipient addresses in mail logs. Resolve in delegated governance, before commercial release | 4 | 3 | 🟠 12 | Security Lead |
+| **R-19** | Platform administrators see institutional session and evidence titles, failure reasons and invitation addresses on the operator health page. Resolve in delegated governance, before commercial release. Witness's own mail logs no longer hold addresses; those of the mail provider and of Keycloak still have to be reviewed | 4 | 3 | 🟠 12 | Security Lead |
 | **R-20** | Someone with database, storage, server or backup access reads personal or institutional content without a trace. Before commercial release: backup encryption, access auditing, key management, backup retention and controlled restoration (ADR-0036) | 3 | 5 | 🟠 15 | Security Lead |
 | **R-21** | Start-up and sign-in failures still log an error's own message, which could carry configuration or identity details. Review what each can contain before commercial release | 2 | 3 | 🟡 6 | Security Lead |
 | **R-22** | Audit actors from before accounts were identified carry only a name, so Witness cannot tell which was a participant, and showing one could identify who gave anonymous evidence. The same holds for an account that was unlinked from a participant or replaced: only the audit history still says it was theirs. **Mitigated**, reviewed 2026-12-25 (details below) | 2 | 4 | 🟡 8 | Security Lead |
+| **R-23** | Someone loses their account, and the personal workspace in it, with the address they signed in with: they cannot get back in, or whoever now reads that mailbox can. **Partly mitigated** (details below) | 3 | 4 | 🟠 12 | Security Lead |
 
 ---
 
@@ -91,6 +92,26 @@ their evidence needs the same tests.
 
 **Signal.** One of these tests removed or weakened · a new history or export that shows actors without
 them · a feature that unlinks or removes accounts without an audit event.
+
+### R-23 — Losing an account with its address 🟠
+
+**Status.** Partly mitigated, and awaiting independent review. The score is a first assessment.
+
+**Mitigation.** People can add a second sign-in and mark one as personal, after which only a
+personal one changes the others · removing one ends its sessions and recording links · Witness
+writes only to a verified address the owner chose, and never to one they removed, apart from one
+notice without details · no role can transfer a personal workspace (ADR-0036).
+
+**What remains.** Someone who loses every sign-in is locked out, because assisted recovery waits for
+its own policy · until a work sign-in is removed, whoever reads its mailbox can open the account and
+read what is in it · an account with only a work sign-in is not protected at all.
+
+**Must keep passing.** `sign-ins.live.test.ts`, and the tests of sign-ins in
+`authorization-boundary.live.test.ts` and `session-join.live.test.ts`. New email
+must go through `addresses.helper.ts`. Any new credential must end when a sign-in is removed.
+
+**Signal.** Most accounts have one sign-in · requests to support for a lost account · a new way of
+sending email or signing in without these tests.
 
 ### R-01 — Ontology as unbounded research 🟠
 

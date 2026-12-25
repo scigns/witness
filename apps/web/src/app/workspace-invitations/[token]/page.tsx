@@ -151,8 +151,7 @@ export default function WorkspaceInvitationPage({
 
   const alreadyResolved = context.status !== 'pending';
   const emailMatches =
-    currentUser !== null &&
-    currentUser.email.trim().toLowerCase() === context.invitedEmail.trim().toLowerCase();
+    currentUser?.addresses.includes(context.invitedEmail.trim().toLowerCase()) === true;
 
   return (
     <div className="mx-auto max-w-md space-y-6">
@@ -213,7 +212,7 @@ export default function WorkspaceInvitationPage({
         <ErrorNotice
           message={`This invitation was sent to ${context.invitedEmail}. You're signed in as ${
             currentUser?.email ?? 'a different account'
-          }. Sign out and sign in with the invited email to accept, or decline below.`}
+          }. To accept, sign in with the invited email, or add it to your account in My profile. You can also decline below.`}
         />
       ) : status === 'authenticated' && emailMatches ? (
         <div className="flex gap-3">

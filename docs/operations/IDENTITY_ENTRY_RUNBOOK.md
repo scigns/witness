@@ -61,7 +61,22 @@ must grant organisation access; matching an email domain never auto-joins an org
 Someone signed in can link a second identity to their own account from My profile. Witness asks
 Keycloak for a fresh password both to start and to finish, and relies on the `auth_time` claim in the
 ID token to know that it did. If a realm omits that claim, nobody can add or remove a sign-in. The
-versioned realm sends it. Operators must not link or unlink identities in the database.
+versioned realm sends it. Once a sign-in is marked personal, only a personal one can change them.
+
+Operators must not link or unlink identities, change where Witness writes to someone, or move a
+personal workspace in the database. Someone who has lost every sign-in cannot be let back in yet:
+there is no approved procedure. Say so, record the request, and change nothing. Their workspace stays
+as it is.
+
+After somebody removes a sign-in:
+
+- Keycloak still has that identity and will still send it reset emails when asked. It opens no Witness
+  account. Do not delete it to help: that needs the same approval as any identity change.
+- Administrators see no address for that person, and inviting the removed address is refused with
+  "Whoever used this address with Witness has removed it". Ask the person for the one they use now.
+  If a new employee has been given the address, there is no way yet to clear it for them.
+- Do not roll the API back to a release from before second sign-ins. It cannot read an account that
+  has no address of its own.
 
 No registration or password reset can grant an organisation role, platform role, or
 `payment:settle` authority.

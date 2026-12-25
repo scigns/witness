@@ -109,17 +109,48 @@ A personal workspace is only as safe as the sign-in to it. Many people sign in w
 and whoever keeps that mailbox can reset the password. So people can add a second sign-in, and remove
 the first (founder's decision, 2026-12-25).
 
-- Only the account's owner can. No route names another person's account, whatever the caller's role.
-- Both need the identity provider to have checked who they are in the last ten minutes, by its own
-  signed `auth_time`. A session left open is not enough. A provider that sends no `auth_time` lets
-  nobody change a sign-in.
+**Who can change sign-ins**
+
+- Only the account's owner. No route names another person's account, whatever the caller's role, and
+  none moves a personal workspace to another account.
+- With two, at least one is marked personal: the owner says it will stay theirs whoever they work for.
+  From then on only a personal sign-in can add or remove one, or choose where Witness writes. So
+  holding a former employee's mailbox is not enough to push the owner out.
+- Every change needs the identity provider to have checked who they are in the last ten minutes, by
+  its own signed `auth_time`. A session left open is not enough. A provider that sends no `auth_time`
+  lets nobody change a sign-in.
 - The one being added has to be proved then and there, with a verified address, in a browser that is
-  still signed in to the account that asked. It is refused if it belongs to another account or
-  invitation.
-- The one in use cannot be removed, so at least one that works is always left. Removing one ends
-  every other session.
-- Until the first is removed, whoever holds it has the same rights over the account as its owner.
-  Removing it does not change the address that Witness writes to.
+  still signed in to the account that asked. It is refused if another account has it, or has its
+  address. Two accounts are never joined because an address matches.
+- The one in use cannot be removed, so one that works is always left.
+- A suspended or closed account cannot be opened by any of its sign-ins.
+
+**What removing one ends**
+
+- Every other session, sign-ins being added, and recording links made for the account. Which of them
+  came from the removed one is not always known, so all go. Witness issues no refresh tokens.
+- A password reset link belongs to the identity provider and can still be used there. It opens nothing
+  in Witness, before or after the reset.
+- The account, its workspaces, memberships and audit identity stay as they were.
+
+**Where Witness writes**
+
+- The notification address is kept apart from the sign-ins. The owner picks it from the addresses
+  they have verified. It is read when a message is sent, not when it is queued.
+- An address taken off an account is remembered as a hash. Witness sends nothing more to it, and
+  nobody can invite it, until somebody proves it on an account again. The one exception is a single
+  notice that something changed, with the same words the owner gets and no name, content or address.
+  It is how an owner would learn that somebody else made the change.
+- Organisations see no address for that person afterwards. They are not shown the private one.
+
+**What this leaves open**
+
+- Until a work sign-in is removed, whoever reads its mailbox can sign in and use what is in the
+  account, the personal workspace included. They cannot change the sign-ins.
+- An account with one sign-in has no such protection. Whoever holds that mailbox first could add and
+  mark one of their own. The profile page asks people to add a personal one.
+- A message already handed to the mail server when an address is removed cannot be called back.
+- Security notices are sent once and not retried.
 
 ### What the isolation covers
 
@@ -142,8 +173,9 @@ it must not be handed to an institution as its export.
 The founder requires these. They are not built, so no test covers them, and passing isolation tests
 say nothing about them:
 
-- **Assisted recovery:** someone who loses every sign-in cannot get back in. Help from Witness staff
-  is to be decided with exceptional support access.
+- **Assisted recovery:** someone who loses every sign-in cannot get back in. Nothing is deleted,
+  reassigned or opened to an institution because of it. Help from Witness staff waits for a governance
+  policy of its own, to be decided with exceptional support access.
 - **Suspended or closed accounts:** Witness has no way to suspend or close an account yet. When it
   does, it must say what the owner can still take with them.
 
@@ -160,3 +192,6 @@ These concern infrastructure access and are required before commercial release:
 
 The column is nullable and additive. The previous release would run, but would list a personal
 container to its owner as an organisation, so prefer a forward fix.
+
+Once anyone has removed a sign-in, their account may have no address of its own, which an API from
+before second sign-ins cannot read. Roll forward from then on.

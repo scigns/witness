@@ -49,6 +49,7 @@ function fakePrisma() {
     {
       id: INVITED_USER,
       email: 'invited@example.com',
+      notificationEmail: null,
       displayName: 'Invited Person',
       accountState: 'invited',
       createdAt: new Date(),
@@ -116,6 +117,10 @@ function fakePrisma() {
         identityLinks.push({ ...data });
         return { ...data };
       },
+      findFirst: async ({ where }: { where: { id: string } }) =>
+        identityLinks.find((l) => l['id'] === where.id) ?? null,
+      findMany: async ({ where }: { where: { userId: string } }) =>
+        identityLinks.filter((l) => l['userId'] === where.userId),
       update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         const row = identityLinks.find((l) => l['id'] === where.id);
         Object.assign(row!, data);
@@ -180,6 +185,8 @@ function fakePrisma() {
       },
     },
     invitationNotification: { findMany: async () => [] },
+    removedAddress: { upsert: async () => ({}), deleteMany: async () => ({ count: 0 }) },
+    $queryRaw: async () => [],
     organisationMembership: {
       count: async ({ where }: { where: { userId: string; state: string } }) =>
         organisationMemberships.filter(
@@ -278,6 +285,8 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     await service.handleCallback('code-2', 'state-2');
 
     expect(users).toHaveLength(2); // invited-user + suspended-user, no third created
+    // The old address is somebody else's now, and nobody is shown the new one.
+    expect(users[0]).toMatchObject({ email: null, notificationEmail: 'newaddress@example.com' });
   });
 
   it('ATTACK — denies an unknown identity (no link, no matching invited account)', async () => {

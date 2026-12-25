@@ -71,7 +71,7 @@ export async function recoverPlatformRole(prisma: PrismaService, input: RecoverP
         actor,
         metadata: {
           targetUserId: user.id,
-          targetEmail: user.email,
+          targetEmail: input.email.toLowerCase(),
           role: input.role,
           previousState: 'absent',
           resultingState: 'active',
@@ -81,6 +81,6 @@ export async function recoverPlatformRole(prisma: PrismaService, input: RecoverP
       },
       now,
     );
-    return { email: user.email, role: assignment.role };
+    return { email: input.email.toLowerCase(), role: assignment.role };
   });
 }
