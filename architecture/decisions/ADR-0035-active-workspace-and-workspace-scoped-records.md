@@ -1,15 +1,15 @@
 # ADR-0035: The URL names the active workspace, and every record belongs to one
 
-|                        |                                                              |
-| ---------------------- | ------------------------------------------------------------ |
-| **Status**             | Proposed                                                     |
-| **Date**               | 2026-12-25                                                   |
-| **Deciders**           | Engineering (this slice), pending founder ratification       |
-| **Consulted**          | `docs/architecture/TENANCY_RECONCILIATION_RECOMMENDATION.md` |
-| **Informed**           | Architecture, Security, Mobile                               |
-| **Supersedes**         | —                                                            |
-| **Related**            | ADR-0013, ADR-0028, ADR-0034                                 |
-| **Principles engaged** | P1, P3, P6                                                   |
+| | |
+|---|---|
+| **Status** | Proposed |
+| **Date** | 2026-12-25 |
+| **Deciders** | Engineering (this slice), pending founder ratification |
+| **Consulted** | `docs/architecture/TENANCY_RECONCILIATION_RECOMMENDATION.md` |
+| **Informed** | Architecture, Security, Mobile |
+| **Supersedes** | — |
+| **Related** | ADR-0013, ADR-0028, ADR-0034 |
+| **Principles engaged** | P1, P3, P6 |
 
 ## Context
 
