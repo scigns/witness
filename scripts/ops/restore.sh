@@ -54,8 +54,13 @@ MESSAGE
 fi
 
 # An API that kept its connection would serve the restored copy as it is.
-OTHERS="$(psql "${DATABASE_URL}" -tAc \
-  "select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()")"
+# One that has just closed, this script's own included, may take a moment to go.
+for _ in 1 2 3 4 5; do
+  OTHERS="$(psql "${DATABASE_URL}" -tAc "select count(*) from pg_stat_activity
+    where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()")"
+  [[ "${OTHERS}" == "0" ]] && break
+  sleep 1
+done
 if [[ "${OTHERS}" != "0" ]]; then
   echo "Refusing to restore: ${OTHERS} connection(s) to '${TARGET_DB}' are still connected." >&2
   echo "Stop the API and everything else that uses it first." >&2

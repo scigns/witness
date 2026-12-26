@@ -56,6 +56,11 @@ const DEPLOYED = {
   WITNESS_OIDC_REDIRECT_URI: 'https://api.witness.invalid/api/v1/auth/callback',
 };
 
+/** Fails with what the command said, not only that it did. */
+function succeeded(result: { readonly ok: boolean; readonly said: string }): void {
+  expect(result.ok, result.said).toBe(true);
+}
+
 describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
   const folder = mkdtempSync(join(tmpdir(), 'witness-restore-'));
   const run = randomUUID().slice(0, 8);
@@ -119,7 +124,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
   const restoreInto = async (label: string) => {
     const name = await create(label);
     const restored = command('restore.sh', [archive], name);
-    expect(restored).toMatchObject({ ok: true });
+    succeeded(restored);
     return name;
   };
 
@@ -184,7 +189,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     live = await create('live');
     migrate(live);
     // Empty and just made, so it is known not to be a copy.
-    expect(check(live)).toMatchObject({ ok: true });
+    succeeded(check(live));
 
     const db = connect(live);
     const now = new Date();
@@ -236,7 +241,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     await new SignInsService(db).setNotified(ana, atHome.token, atHome.signInId);
 
     const taken = command('backup.sh', [folder], live);
-    expect(taken).toMatchObject({ ok: true });
+    succeeded(taken);
     archive = join(
       folder,
       readdirSync(folder).find((name) => name.endsWith('.dump'))!,
@@ -262,7 +267,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       data: { status: 'revoked' },
     });
     const written = command('record-revocations.js', [], live);
-    expect(written).toMatchObject({ ok: true });
+    succeeded(written);
     recorded = written.out;
   }, 180_000);
 
@@ -298,7 +303,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
   it('gives nobody back a sign-in, session, membership or invitation that was revoked', async () => {
     const name = await restoreInto('settled');
     const settled = command('settle-restored-database.js', [], name, recorded);
-    expect(settled).toMatchObject({ ok: true });
+    succeeded(settled);
     expect(JSON.parse(settled.out)).toEqual({
       signInsRemoved: 1,
       // Both of the workspace's, and the organisation's own.
@@ -306,7 +311,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       membershipsEnded: 1,
       accountsWithoutSignIn: 0,
     });
-    expect(check(name)).toMatchObject({ ok: true });
+    succeeded(check(name));
 
     const db = connect(name);
     expect(await db.authSession.count()).toBe(0);
