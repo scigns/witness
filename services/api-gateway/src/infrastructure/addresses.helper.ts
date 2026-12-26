@@ -204,6 +204,34 @@ export async function assertMayBeWrittenTo(tx: Tx, email: string): Promise<void>
   }
 }
 
+/**
+ * Before inviting an address to a workspace. A new person is written to because
+ * whoever invites them gave the address. Once it is an account's, only the
+ * provider's word that the owner can still read it will do: one that is
+ * withheld, or never was confirmed, may be in somebody else's hands.
+ */
+export async function assertMayBeInvited(tx: Tx, email: string): Promise<void> {
+  const address = email.trim().toLowerCase();
+  await assertMayBeWrittenTo(tx, address);
+  const owner = await ownerOf(tx, address);
+  if (owner === null) return;
+  const { accountState } = await tx.user.findUniqueOrThrow({
+    where: { id: owner },
+    select: { accountState: true },
+  });
+  // Invited elsewhere and never signed in, so still a new person.
+  if (accountState === 'invited') return;
+  if ((await verifiedAddresses(tx, owner)).includes(address)) return;
+  throw new ConflictException({
+    error: {
+      code: 'ADDRESS_NOT_CONFIRMED',
+      message:
+        'Witness cannot confirm who reads this address at present, so nothing is sent to it. ' +
+        'Ask them to sign in to Witness again, or for another address.',
+    },
+  });
+}
+
 /** Before opening an account for an address that no account is known by. */
 export async function assertMayOpenAccount(tx: Tx, email: string): Promise<void> {
   await assertMayBeWrittenTo(tx, email);

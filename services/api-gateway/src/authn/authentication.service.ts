@@ -350,19 +350,25 @@ export class AuthenticationService {
       const held = await this.prisma.organisationMembership.count({
         where: { userId: user.id, state: 'on_hold' },
       });
-      // Taking up an invitation needs an address that is vouched for now.
-      const vouched =
-        address !== null && (await verifiedAddresses(this.prisma, user.id)).includes(address);
-      if (held > 0 && user.accountState === 'active' && vouched) {
+      if (held > 0 && user.accountState === 'active') {
         const actor = await resolveActor(this.prisma, {
           subject: `user:${user.id}`,
           displayName: user.displayName,
           kind: 'human',
           roles: [],
         });
-        await this.prisma.$transaction((tx) =>
-          this.settleOrganisationInvitations(tx, user, false, actor, new Date()),
-        );
+        await this.prisma.$transaction(async (tx) => {
+          // As they are once nothing else can change them.
+          await tx.$queryRaw`SELECT 1 FROM "witness_user" WHERE "id" = ${user.id}::uuid FOR UPDATE`;
+          const { accountState } = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
+          const link = await tx.identityLink.findFirst({
+            where: { id: existingLinkRow.id, userId: user.id, emailConfirmed: true },
+            select: { id: true, email: true },
+          });
+          if (accountState !== 'active' || link === null || link.email === null) return;
+          const signIn = { id: link.id, email: link.email };
+          await this.settleOrganisationInvitations(tx, user.id, signIn, false, actor, new Date());
+        });
       }
       return { id: user.id, accountState: user.accountState, linkId: existingLinkRow.id };
     }
@@ -460,7 +466,8 @@ export class AuthenticationService {
           'unknown_identity',
         );
       }
-      await this.settleOrganisationInvitations(tx, invited, true, actor, now);
+      const signIn = { id: linkOutcome.link.id, email: invited.email };
+      await this.settleOrganisationInvitations(tx, invited.id, signIn, true, actor, now);
       await tx.identityLink.create({
         data: {
           id: linkOutcome.link.id,
@@ -495,41 +502,50 @@ export class AuthenticationService {
    * admit the person to another whose invitation nobody can answer for. Those
    * go on hold, which gives no access, and are looked at again at every
    * sign-in. With nothing else to sign in for, the account stays unactivated.
+   *
+   * It is taken up only by the sign-in it was given to, with the address it
+   * was sent to, both as they are now. Another address on the account, however
+   * well verified, says nothing about this one.
    */
   private async settleOrganisationInvitations(
     tx: Prisma.TransactionClient,
-    user: { readonly id: string; readonly email: string | null },
+    userId: string,
+    signIn: { readonly id: string; readonly email: string },
     firstSignIn: boolean,
     actor: Actor,
     at: Date,
   ): Promise<void> {
     const waiting = await tx.organisationMembership.findMany({
       where: {
-        userId: user.id,
+        userId,
         state: { in: firstSignIn ? ['invited', 'on_hold', 'active'] : ['on_hold'] },
       },
       orderBy: { id: 'asc' },
     });
     if (waiting.length === 0) return;
     const notifications = await tx.invitationNotification.findMany({
-      where: { userId: user.id },
-      select: { membershipId: true, accountableUserId: true },
+      where: { userId },
+      select: { membershipId: true, accountableUserId: true, recipientEmail: true },
     });
-    const accountable = new Map(notifications.map((n) => [n.membershipId, n.accountableUserId]));
+    const sent = new Map(notifications.map((n) => [n.membershipId, n]));
 
     const answered = new Map<string, boolean>();
-    for (const { id, organisationId, state } of waiting) {
+    for (const { id, organisationId, state, identityLinkId } of waiting) {
+      const invitation = sent.get(id);
+      const isForThis =
+        (identityLinkId === null || identityLinkId === signIn.id) &&
+        (invitation === undefined || normalisedAddress(invitation.recipientEmail) === signIn.email);
       // Nobody recorded is never guessed at (ADR-0035): it needs ratifying.
-      const userId = accountable.get(id) ?? null;
+      const issuer = invitation?.accountableUserId ?? null;
       const issuerMayAnswer =
-        userId === null ? null : await canAnswerForInvitation(tx, { organisationId }, userId);
-      answered.set(id, mayTakeUpInvitation(state as MembershipState, issuerMayAnswer));
+        issuer === null ? null : await canAnswerForInvitation(tx, { organisationId }, issuer);
+      answered.set(id, isForThis && mayTakeUpInvitation(state as MembershipState, issuerMayAnswer));
     }
 
     if (
       firstSignIn &&
       ![...answered.values()].includes(true) &&
-      !(await this.hasUsableWorkspaceInvitation(tx, user.email, at))
+      !(await this.hasUsableWorkspaceInvitation(tx, signIn.email, at))
     ) {
       throw new AuthenticationDeniedError(
         'Nobody who can act for the organisation answers for this invitation at present.',
@@ -558,7 +574,11 @@ export class AuthenticationService {
         : holdOrganisationInvitation(membership, actor, at);
       await tx.organisationMembership.update({
         where: { id },
-        data: { state: outcome.membership.state, updatedAt: at },
+        data: {
+          state: outcome.membership.state,
+          ...(admit && !firstSignIn ? { identityLinkId: signIn.id } : {}),
+          updatedAt: at,
+        },
       });
       await appendAuditEvent(tx, 'organisation_membership', id, outcome.event, at);
     }
@@ -566,10 +586,9 @@ export class AuthenticationService {
 
   private async hasUsableWorkspaceInvitation(
     tx: Prisma.TransactionClient,
-    email: string | null,
+    email: string,
     at: Date,
   ): Promise<boolean> {
-    if (email === null) return false;
     const invitations = await tx.workspaceInvitation.findMany({
       where: { invitedEmail: email, status: 'pending', expiresAt: { gt: at } },
       select: {

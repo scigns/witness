@@ -296,9 +296,20 @@ describe.skipIf(prisma === null)('whose an address is (live PostgreSQL)', () => 
       await db.user.update({ where: { id }, data: { accountState: 'active' } });
       expect(await statusOf(toHome.id)).toBe('pending');
 
-      // One to the work address goes to the work sign-in, whichever accepts it.
+      // One to the work address is for the work sign-in alone: that the
+      // personal one is on the same account, and verified, is not enough.
       const { token: toWork } = await invite(work);
-      await accept(toWork, atHome);
+      await expect(accept(toWork, atHome)).rejects.toMatchObject(
+        refusal('INVITATION_EMAIL_MISMATCH'),
+      );
+      await signIns.withholdAddress(id, atWork.signInId);
+      for (const session of [atWork, atHome]) {
+        await expect(accept(toWork, session)).rejects.toMatchObject(
+          refusal('INVITATION_EMAIL_MISMATCH'),
+        );
+      }
+      await signIns.recordAddress(id, atWork.signInId, work);
+      await accept(toWork, atWork);
       expect(
         await db.workspaceMembership.findUniqueOrThrow({
           where: { workspaceId_userId: { workspaceId, userId: id } },
@@ -398,6 +409,65 @@ describe.skipIf(prisma === null)('whose an address is (live PostgreSQL)', () => 
         expect(
           await db.workspaceInvitation.count({ where: { invitedEmail: work, status: 'pending' } }),
         ).toBe(0);
+      }
+    });
+  });
+
+  describe('decides who is invited to a workspace', () => {
+    const inviting = (email: string) => {
+      const before = sent.length;
+      return { made: invite(email), nothingSent: () => expect(sent).toHaveLength(before) };
+    };
+
+    it('so one that an account has is written to only while it is confirmed', async () => {
+      const { id, work, home, atWork } = await withTwo();
+      const { id: invitationId, token } = await invite(work);
+      expect(sent.at(-1)).toMatchObject({ to: work });
+      await signIns.withholdAddress(id, atWork.signInId);
+
+      for (const written of [work, ` ${work.toUpperCase()} `]) {
+        const { made, nothingSent } = inviting(written);
+        await expect(made).rejects.toMatchObject(refusal('ADDRESS_NOT_CONFIRMED'));
+        nothingSent();
+      }
+      const before = sent.length;
+      await expect(toWorkspace.resend(workspaceId, invitationId, admin)).rejects.toMatchObject(
+        refusal('ADDRESS_NOT_CONFIRMED'),
+      );
+      // Nor is one that was queued before it was withheld.
+      const actor = (await db.actor.findFirst())!;
+      await (toWorkspace as unknown as Record<string, (...args: unknown[]) => Promise<void>>)[
+        'deliver'
+      ]!(invitationId, token, actor);
+      expect(sent).toHaveLength(before);
+      expect(
+        await db.workspaceInvitation.findUniqueOrThrow({ where: { id: invitationId } }),
+      ).toMatchObject({ status: 'pending', deliveryStatus: 'failed' });
+
+      // Their other address is unaffected, and this one is again once vouched for.
+      await invite(home);
+      expect(sent.at(-1)).toMatchObject({ to: home });
+      await signIns.recordAddress(id, atWork.signInId, work);
+      await toWorkspace.resend(workspaceId, invitationId, admin);
+      expect(sent.at(-1)).toMatchObject({ to: work });
+    });
+
+    it('and never one that an account in use has without any sign-in confirming it', async () => {
+      for (const state of ['active', 'suspended', 'deactivated']) {
+        const email = address();
+        await liveSession(db, await account(email, state), { email: address() });
+        const { made, nothingSent } = inviting(email);
+        await expect(made).rejects.toMatchObject(refusal('ADDRESS_NOT_CONFIRMED'));
+        nothingSent();
+      }
+    });
+
+    it('while a new person is, also one invited elsewhere who has never signed in', async () => {
+      const [unknown, waiting] = [address(), address()];
+      await account(waiting, 'invited');
+      for (const email of [unknown, waiting]) {
+        await invite(email);
+        expect(sent.at(-1)).toMatchObject({ to: email });
       }
     });
   });

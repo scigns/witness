@@ -634,7 +634,9 @@ export class OrganisationInvitationsService {
       result = await this.mailer.sendInvitation({
         to,
         organisationName,
-        invitedEmail: to,
+        // Which may be another than the one they are written to at: only a
+        // sign-in with this one takes the invitation up.
+        invitedEmail: current?.recipientEmail || to,
         role,
         activationUrl,
       });

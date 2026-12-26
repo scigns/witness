@@ -45,9 +45,9 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
   const provider = new DevelopmentIdentityProviderAdapter('development', 'http://localhost', '');
   const sessions = new SessionService(db);
   /** Everything sent, in place of a mail server. */
-  const sent: { to: string; kind: 'notice' | 'invitation' }[] = [];
-  const invite = async ({ to }: { to: string }) => {
-    sent.push({ to, kind: 'invitation' });
+  const sent: { to: string; kind: 'notice' | 'invitation'; invitedEmail?: string }[] = [];
+  const invite = async (mail: { to: string; invitedEmail?: string }) => {
+    sent.push({ ...mail, kind: 'invitation' });
     return { messageId: null };
   };
   const mailer = {
@@ -559,6 +559,13 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
           },
         });
       },
+      sendAgain: async (userId: string) => {
+        const role = { scopeType: 'organisation', role: 'reader' };
+        await db.roleAssignment.create({
+          data: { id: randomUUID(), organisationId, userId, ...role },
+        });
+        await toOrganisation.resend(organisationId, userId, admin);
+      },
       asGuest: async (invitedEmail: string) =>
         (await toWorkspace.create(workspaceId, { ...asGuest, invitedEmail }, admin)).id,
     };
@@ -829,11 +836,86 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     });
   });
 
+  describe('an organisation’s invitation is taken up', () => {
+    const membershipOf = (organisationId: string, userId: string) =>
+      db.organisationMembership.findUniqueOrThrow({
+        where: { organisationId_userId: { organisationId, userId } },
+      });
+
+    it('only by the sign-in it was given to, while that has the address it was sent to', async () => {
+      const { add: member, sendAgain, organisationId } = await host();
+      const { id, work, home } = await withTwo();
+      await member(id, work, 'on_hold');
+      await db.user.update({ where: { id }, data: { notificationEmail: home } });
+      await sendAgain(id);
+      // Whichever mailbox it reaches, it says which address to sign in with.
+      const invitation = sent.find(({ kind }) => kind === 'invitation');
+      expect(invitation).toMatchObject({ to: home, invitedEmail: work });
+      const workLink = await linkOf(id, work);
+      expect(await membershipOf(organisationId, id)).toMatchObject({
+        state: 'on_hold',
+        identityLinkId: workLink,
+      });
+
+      // The personal one is verified too, but it is not what was invited.
+      await signIn(home);
+      expect((await membershipOf(organisationId, id)).state).toBe('on_hold');
+      // The right one, with no word of its address, beside a verified other.
+      claims = { email: null, emailVerified: false };
+      await signIn(work);
+      claims = {};
+      await signIn(home);
+      expect((await membershipOf(organisationId, id)).state).toBe('on_hold');
+
+      await signIn(work);
+      expect(await membershipOf(organisationId, id)).toMatchObject({
+        state: 'active',
+        identityLinkId: workLink,
+      });
+    });
+
+    it('and not by that sign-in with another address, or another one with that address', async () => {
+      const { add: member, organisationId } = await host();
+      const { id, work, home } = await withTwo();
+      await member(id, work, 'on_hold');
+      const sentTo = (recipientEmail: string) =>
+        db.invitationNotification.updateMany({ where: { userId: id }, data: { recipientEmail } });
+      await sentTo(home);
+      await signIn(work);
+      await signIn(home);
+      expect((await membershipOf(organisationId, id)).state).toBe('on_hold');
+      await sentTo('');
+      await signIn(work);
+      expect((await membershipOf(organisationId, id)).state).toBe('on_hold');
+    });
+
+    it('and is given to whoever proves that address if no sign-in was recorded', async () => {
+      const { add: member, organisationId } = await host();
+      const { id, work, home } = await withTwo();
+      await member(id, work, 'on_hold');
+      await db.organisationMembership.updateMany({
+        where: { userId: id },
+        data: { identityLinkId: null },
+      });
+      await signIn(home);
+      expect(await membershipOf(organisationId, id)).toMatchObject({
+        state: 'on_hold',
+        identityLinkId: null,
+      });
+      await signIn(work);
+      expect(await membershipOf(organisationId, id)).toMatchObject({
+        state: 'active',
+        identityLinkId: await linkOf(id, work),
+      });
+    });
+  });
+
   describe('with no word of an address', () => {
     it('writes to nobody and matches no invitation until there is', async () => {
       const { add: member, asGuest, organisationId } = await host();
       const { id, email } = await invited();
       await signIn(email);
+      const guest = await asGuest(email);
       claims = { email: null, emailVerified: false };
       const token = await signIn(email);
       const { sessionId } = await sessionOf(token);
@@ -859,7 +941,6 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       claims = {};
       expect(await add(await signIn(other.email), email)).toBe('taken');
 
-      const guest = await asGuest(email);
       claims = { email, emailVerified: false };
       await signIn(email);
       // Saying that it is not verified does end them.
