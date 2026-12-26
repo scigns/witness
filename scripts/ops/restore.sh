@@ -70,14 +70,17 @@ fi
 echo "Restoring ${ARCHIVE} into '${TARGET_DB}'…"
 
 # --clean --if-exists so a re-restore is idempotent; --no-owner because the
-# application role is not a superuser; --single-transaction so a failure
-# leaves the database as it was rather than half-restored.
-pg_restore \
-  --dbname="${DATABASE_URL}" \
-  --clean --if-exists \
-  --no-owner \
-  --single-transaction \
-  "${ARCHIVE}"
+# application role is not a superuser; one transaction, committed only once the
+# whole archive was read, so a failure leaves the database as it was.
+# As SQL through psql, because pg_restore 17 and later begin with a setting that
+# PostgreSQL 16 does not know, and so could restore nothing there. It is only
+# ever in the first lines, before any data.
+{
+  echo 'BEGIN;'
+  pg_restore --clean --if-exists --no-owner --file=- "${ARCHIVE}" \
+    | sed '1,40{/^SET transaction_timeout = 0;$/d}'
+  echo 'COMMIT;'
+} | psql "${DATABASE_URL}" --no-psqlrc --quiet --output=/dev/null --set=ON_ERROR_STOP=1
 
 echo
 echo "Restored, and not yet safe to serve: people whose access was revoked since the"

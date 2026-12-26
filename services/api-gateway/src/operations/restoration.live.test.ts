@@ -10,7 +10,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -406,6 +406,20 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       expect(recorded).not.toContain(secret);
     }
   });
+
+  it('leaves the database as it was if the archive turns out to be damaged', async () => {
+    const name = await create('damaged');
+    migrate(name);
+    const whole = readFileSync(archive);
+    const damaged = join(folder, 'damaged.archive');
+    writeFileSync(damaged, whole.subarray(0, Math.floor(whole.length * 0.9)));
+    const over = command('restore.sh', [damaged], name, undefined, {
+      WITNESS_RESTORE_CONFIRM: name,
+    });
+    expect(over.ok).toBe(false);
+    // Neither emptied nor replaced: it is still the one that was sealed.
+    expect(check(name)).toMatchObject({ ok: true });
+  }, 60_000);
 
   it('is not restored over a database that something is still connected to', async () => {
     const name = await restoreInto('busy');
