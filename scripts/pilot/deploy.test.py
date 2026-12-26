@@ -60,6 +60,10 @@ elif name == 'docker':
         elif 'ps' in args: print(args[-1] + '-container')
         elif 'exec' in args:
             if 'sh' in args:
+                command = args[args.index('sh') + 2]
+                if command.startswith('pg_restore'):
+                    assert args[-1] == 'witness_rehearsal' and sys.stdin.buffer.read().startswith(b'PGDMP')
+                    if os.environ.get('FAIL_RESTORE') == '1': sys.exit(12)
                 print('migration|checksum|finished|')
                 sys.exit(0)
             if os.environ.get('FAIL_BACKUP') == '1': sys.exit(7)
@@ -68,7 +72,17 @@ elif name == 'docker':
         elif 'run' in args:
             assert '--no-build' in args
             files = [args[i + 1] for i, a in enumerate(args[:-1]) if a == '-f']
-            (root/'migration-image.txt').write_text(Path(files[-1]).read_text())
+            image = Path(files[-1]).read_text()
+            if 'migrate' in args:
+                (root/'migration-image.txt').write_text(image)
+                sys.exit(1 if os.environ.get('FAIL_MIGRATION') == '1' else 0)
+            if 'sh' not in args:
+                sys.exit(1 if os.environ.get('FAIL_CHECK') == '1' else 0)
+            assert args[-1] == 'witness_rehearsal' and 'DATABASE_URL=' in args[-3]
+            candidate = ('sha256:' + '3' * 64) in image
+            assert candidate == ('settle-restored-database' in args[-3])
+            flag = 'FAIL_REHEARSAL' if candidate else 'OLD_RECOVERY'
+            sys.exit(1 if os.environ.get(flag) == '1' else 0)
         elif 'up' in args:
             assert '--no-build' in args
             files = [args[i + 1] for i, a in enumerate(args[:-1]) if a == '-f']
@@ -264,6 +278,35 @@ class DeploySafety(unittest.TestCase):
         result, calls, _ = self.run_deploy(FAIL_ARCHIVE="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any("migrate" in args or "up" in args for _, args in calls))
+
+    def test_restoration_is_rehearsed_before_the_api_is_stopped_and_migrated(self):
+        result, calls, root = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        flat = [" ".join(args) for _, args in calls]
+        def last(text): return max(i for i, call in enumerate(flat) if text in call)
+        steps = [last("pg_dump"), last("pg_restore --exit-on-error"), last("settle-restored-database"),
+                 last("dropdb"), last(" stop api"), next(i for i, (_, args) in enumerate(calls) if "migrate" in args),
+                 next(i for i, (_, args) in enumerate(calls) if "dist/operations/check-database.js" in args), last(" up ")]
+        self.assertEqual(steps, sorted(steps))
+        self.assertIn("restoration=rehearsed", (root / "evidence/manifest.txt").read_text())
+
+    def test_failed_rehearsal_leaves_production_running_and_no_copy(self):
+        for flag in ("FAIL_RESTORE", "FAIL_REHEARSAL", "OLD_RECOVERY"):
+            with self.subTest(flag=flag):
+                result, calls, root = self.run_deploy(**{flag: "1"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(any("migrate" in args or "up" in args or "stop" in args for _, args in calls))
+                self.assertIn("dropdb", " ".join(calls[-1][1]))
+                self.assertIn("rehearsal_failed", (root / "deployments/cloud-managed/.deploy-history.log").read_text())
+
+    def test_failed_migration_or_refused_database_starts_no_api(self):
+        for flag, outcome in (("FAIL_MIGRATION", "migration_failed"), ("FAIL_CHECK", "database_refused")):
+            with self.subTest(flag=flag):
+                result, calls, root = self.run_deploy(**{flag: "1"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(any("stop" in args for _, args in calls))
+                self.assertFalse(any("up" in args for _, args in calls))
+                self.assertIn(outcome, (root / "deployments/cloud-managed/.deploy-history.log").read_text())
 
     def test_failed_backup_prevents_migration_and_recreation(self):
         result, calls, _ = self.run_deploy(FAIL_BACKUP="1")

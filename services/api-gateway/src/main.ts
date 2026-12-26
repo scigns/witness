@@ -15,10 +15,12 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 
+import { PrismaClient } from '@prisma/client';
 import { loadConfigOrExit } from '@witness/config';
 
 import { AppModule } from './app.module.js';
 import { BUILD_INFO } from './build-info.js';
+import { assertDatabaseUsable } from './infrastructure/database-checks.js';
 import { loadRootEnv } from './infrastructure/load-root-env.js';
 import {
   describeFailure,
@@ -35,6 +37,10 @@ async function bootstrap(): Promise<void> {
   if (config.profile !== 'development') {
     process.on('uncaughtException', (error: unknown) => stop('Stopped by an error', error, false));
   }
+
+  // Before anything of the application exists, its background work included.
+  const db = new PrismaClient();
+  await assertDatabaseUsable(db, config.profile).finally(() => db.$disconnect());
 
   const levels =
     config.logLevel === 'debug'

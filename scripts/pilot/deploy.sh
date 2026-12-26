@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Deploys the current checkout to the pilot host: pull approved artifacts -> migrate -> recreate
-# -> health check -> smoke test, with an automatic rollback of the running
+# Deploys the current checkout to the pilot host: pull approved artifacts -> back up -> rehearse
+# restoring that backup -> stop the API -> migrate -> check -> recreate -> health check -> smoke test, with an automatic rollback of the running
 # containers if the health check fails after recreation. Database migrations
 # are never reversed automatically. Release approval requires a rehearsal of
 # previous-image compatibility with both the upgraded schema and candidate writes.
@@ -80,6 +80,52 @@ wait_for_health() {
   return 1
 }
 
+# One command in the image of the API that IMAGE_OVERRIDE names now.
+in_api() { "${RELEASE_COMPOSE[@]}" run --rm -T --no-deps --no-build "$@"; }
+
+# shellcheck disable=SC2016 # Expanded inside the containers only.
+drop_rehearsal() {
+  "${COMPOSE[@]}" exec -T postgres sh -c \
+    'dropdb --if-exists --force -U "$POSTGRES_USER" "$1"' sh "$REHEARSAL_DB" </dev/null
+}
+
+# Proves, on a copy, that the backup just taken can be restored, migrated and
+# settled by this release, and that the image to fall back to can serve what the
+# migrations leave (docs/operations/DATABASE_RELEASE_GATES.md). The database in
+# use is not touched, and the copy is dropped whatever happens.
+# shellcheck disable=SC2016
+rehearse_restoration() {
+  local archive="$1"
+  local on_copy='
+    DATABASE_URL="$(node -e "const u = new URL(process.env.DATABASE_URL); u.pathname = process.argv[1]; console.log(u.href)" "$1")"
+    export DATABASE_URL
+  '
+  drop_rehearsal || return 1
+  "${COMPOSE[@]}" exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" "$1"' sh "$REHEARSAL_DB" \
+    </dev/null || return 1
+  "${COMPOSE[@]}" exec -T postgres sh -c \
+    'pg_restore --exit-on-error --no-owner -U "$POSTGRES_USER" -d "$1"' sh "$REHEARSAL_DB" \
+    <"$archive" || return 1
+  in_api api sh -euc "$on_copy"'
+    node node_modules/prisma/build/index.js migrate deploy
+    if node dist/operations/check-database.js --deployed; then
+      echo "A restored copy was accepted before it was settled" >&2
+      exit 1
+    fi
+    node dist/operations/record-revocations.js >/tmp/revocations.json
+    node dist/operations/settle-restored-database.js </tmp/revocations.json
+    node dist/operations/check-database.js --deployed
+  ' sh "$REHEARSAL_DB" </dev/null || return 1
+  write_image_override "$RECOVERY_API_IMAGE" "$RECOVERY_WEB_IMAGE"
+  if ! in_api api sh -euc "$on_copy"'node dist/operations/check-database.js --deployed' \
+    sh "$REHEARSAL_DB" </dev/null; then
+    log "the recovery image cannot serve the migrated database; approve a recovery manifest with the same migrations" >&2
+    return 1
+  fi
+  write_image_override "$CANDIDATE_API_ID" "$CANDIDATE_WEB_ID"
+  drop_rehearsal
+}
+
 rollback() {
   log "health check failed — restoring the rehearsed compatible API/web artifacts"
   write_image_override "$RECOVERY_API_IMAGE" "$RECOVERY_WEB_IMAGE"
@@ -142,7 +188,15 @@ mkdir -p "$EVIDENCE_DIR"
 chmod 700 "$EVIDENCE_DIR"
 umask 077
 IMAGE_OVERRIDE="$(mktemp)"
-trap 'rm -f -- "$IMAGE_OVERRIDE"' EXIT
+REHEARSAL_DB="witness_rehearsal"
+REHEARSING=""
+clean_up() {
+  rm -f -- "$IMAGE_OVERRIDE"
+  if [[ -n "$REHEARSING" ]] && ! drop_rehearsal; then
+    log "database $REHEARSAL_DB is a full copy of the system of record; drop it by hand" >&2
+  fi
+}
+trap clean_up EXIT
 RELEASE_COMPOSE=("${COMPOSE[@]}" -f "$IMAGE_OVERRIDE")
 log "pulling approved immutable API and web artifacts (never build locally)"
 docker pull --platform linux/amd64 "$CANDIDATE_API_IMAGE"
@@ -172,11 +226,34 @@ find services/api-gateway/prisma/migrations -name migration.sql -exec sha256sum 
 log "taking immediate Witness and identity database backups"
 bash scripts/pilot/backup.sh "$EVIDENCE_DIR"
 bash scripts/ops/backup-status.sh "$EVIDENCE_DIR" 1
-# Object recovery and database restore proof are release gates required before
-# WITNESS_APPROVED_RELEASE_SHA is recorded. These dumps do not protect R2.
+# Object recovery is a release gate required before WITNESS_APPROVED_RELEASE_SHA
+# is recorded. These dumps do not protect R2.
+
+log "rehearsing the restoration of this backup"
+REHEARSING=1
+if ! rehearse_restoration "$(find "$EVIDENCE_DIR" -maxdepth 1 -name 'witness-*.dump' | sort | tail -n 1)"; then
+  log "the rehearsal failed; refusing to migrate. Nothing in production has changed." >&2
+  record "rehearsal_failed"
+  exit 1
+fi
+REHEARSING=""
+echo "restoration=rehearsed" >>"$EVIDENCE_DIR/manifest.txt"
+
+# From here no API may write until one that matches the database serves it.
+log "stopping the API"
+"${RELEASE_COMPOSE[@]}" stop api
 
 log "applying database migrations (forward-only)"
-"${RELEASE_COMPOSE[@]}" run --rm --no-deps --no-build api node node_modules/prisma/build/index.js migrate deploy
+if ! in_api api node node_modules/prisma/build/index.js migrate deploy; then
+  log "the migration failed. The API stays stopped: do not start the previous one. See docs/operations/DATABASE_RELEASE_GATES.md" >&2
+  record "migration_failed"
+  exit 1
+fi
+if ! in_api api node dist/operations/check-database.js --deployed; then
+  log "the database may not be served as it is. The API stays stopped. See docs/operations/DATABASE_RELEASE_GATES.md" >&2
+  record "database_refused"
+  exit 1
+fi
 
 log "recreating api and web containers from the recorded image IDs"
 write_image_override "$CANDIDATE_API_ID" "$CANDIDATE_WEB_ID"

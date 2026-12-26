@@ -859,7 +859,9 @@ model IdentityLink {
 /// authority and tenant/RBAC resolution are identical for both transports.
 model AuthSession {
   id        String @id @db.Uuid
-  tokenHash String @unique @map("token_hash") @db.VarChar(64)
+  /// Renamed on purpose: an API from before the database checks finds no
+  /// session here, so it cannot serve anybody by mistake.
+  tokenHash String @unique @map("session_token_hash") @db.VarChar(64)
 
   userId String @map("user_id") @db.Uuid
   user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -916,6 +918,18 @@ model FormerWorkAddress {
 
   @@id([userId, mailboxHash])
   @@map("former_work_address")
+}
+
+/// Which database this is. A restored copy does not match it, and the API does
+/// not start on one: see `infrastructure/database-checks.ts`.
+model DatabaseSeal {
+  id               Int      @id @default(1) @db.SmallInt
+  systemIdentifier String   @map("system_identifier") @db.VarChar(32)
+  databaseOid      BigInt   @map("database_oid")
+  tableOid         BigInt   @map("table_oid")
+  sealedAt         DateTime @default(now()) @map("sealed_at") @db.Timestamptz(6)
+
+  @@map("database_seal")
 }
 
 /// An identity at the provider that was removed from an account. A trigger

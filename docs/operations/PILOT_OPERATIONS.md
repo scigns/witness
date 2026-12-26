@@ -76,7 +76,7 @@ fixtures that read like real institutional decisions.
 ## Continuous deployment
 
 On the deployment server, `make pilot-deploy` (`scripts/pilot/deploy.sh`) performs the approved
-sequence plus
+sequence, with a [rehearsed restoration](DATABASE_RELEASE_GATES.md#at-every-deployment), plus
 a health check and an automatic rollback of the running containers if it
 fails — it is the one place the deploy sequence is defined, run identically by
 a human or by CI (`docs/engineering/CI_CD.md`'s "no logic in YAML" rule).
@@ -274,8 +274,10 @@ database exactly. Restoring over a live instance destroys institutional memory
 people consented to have kept; the guard against it should not be a habit of
 care.
 
-Afterwards, in this order: `prisma migrate deploy`, then `/ready`, then sign in
-and open one session. An untested backup is a hypothesis — run a restore drill
+A restored database brings back sign-ins and invitations that were revoked since,
+so the API refuses to start on it until it is settled. Follow
+[Database release gates](DATABASE_RELEASE_GATES.md#restore), and keep the record it
+needs, from now on. An untested backup is a hypothesis — run a restore drill
 into a scratch database quarterly.
 
 ## Retention

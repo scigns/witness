@@ -53,20 +53,40 @@ MESSAGE
   exit 1
 fi
 
+# An API that kept its connection would serve the restored copy as it is.
+# One that has just closed, this script's own included, may take a moment to go.
+for _ in 1 2 3 4 5; do
+  OTHERS="$(psql "${DATABASE_URL}" -tAc "select count(*) from pg_stat_activity
+    where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()")"
+  [[ "${OTHERS}" == "0" ]] && break
+  sleep 1
+done
+if [[ "${OTHERS}" != "0" ]]; then
+  echo "Refusing to restore: ${OTHERS} connection(s) to '${TARGET_DB}' are still connected." >&2
+  echo "Stop the API and everything else that uses it first." >&2
+  exit 1
+fi
+
 echo "Restoring ${ARCHIVE} into '${TARGET_DB}'…"
 
 # --clean --if-exists so a re-restore is idempotent; --no-owner because the
-# application role is not a superuser; --single-transaction so a failure
-# leaves the database as it was rather than half-restored.
-pg_restore \
-  --dbname="${DATABASE_URL}" \
-  --clean --if-exists \
-  --no-owner \
-  --single-transaction \
-  "${ARCHIVE}"
+# application role is not a superuser; one transaction, committed only once the
+# whole archive was read, so a failure leaves the database as it was.
+# As SQL through psql, because pg_restore 17 and later begin with a setting that
+# PostgreSQL 16 does not know, and so could restore nothing there. It is only
+# ever in the first lines, before any data.
+{
+  echo 'BEGIN;'
+  pg_restore --clean --if-exists --no-owner --file=- "${ARCHIVE}" \
+    | sed '1,40{/^SET transaction_timeout = 0;$/d}'
+  echo 'COMMIT;'
+} | psql "${DATABASE_URL}" --no-psqlrc --quiet --output=/dev/null --set=ON_ERROR_STOP=1
 
 echo
-echo "Restored. Now verify, in this order:"
-echo "  1. pnpm migrate                  — the schema is at the expected version"
-echo "  2. curl -fsS \"\$WITNESS_API_URL/ready\"   — the application can reach it"
-echo "  3. sign in and open one session  — the data is really there"
+echo "Restored, and not yet safe to serve: people whose access was revoked since the"
+echo "backup have it again. The API refuses to start on it until it is settled."
+echo "In this order (docs/operations/DATABASE_RELEASE_GATES.md):"
+echo "  1. pnpm migrate                  — the schema is the one this release is for"
+echo "  2. settle-restored-database.js   — with the latest record of revocations"
+echo "  3. curl -fsS \"\$WITNESS_API_URL/ready\"   — the application can reach it"
+echo "  4. sign in and open one session  — the data is really there"
