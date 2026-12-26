@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { WitnessConfig } from '@witness/config';
 
+import { openGate } from '../../test/open-gate.js';
 import { HealthController } from './health.controller.js';
 import type { KnowledgeGraphQueryService } from '../knowledge/knowledge-graph-query.service.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
@@ -39,7 +40,7 @@ describe('HealthController — Neo4j component', () => {
       },
     } as unknown as KnowledgeGraphQueryService;
 
-    const controller = new HealthController(fakePrisma(), knowledgeGraph, fakeConfig());
+    const controller = new HealthController(fakePrisma(), knowledgeGraph, fakeConfig(), openGate);
     const result = await controller.ready();
 
     expect(result.components['neo4j']).toMatchObject({ status: 'not_configured' });
@@ -51,7 +52,7 @@ describe('HealthController — Neo4j component', () => {
       ping: async () => 42,
     } as unknown as KnowledgeGraphQueryService;
 
-    const controller = new HealthController(fakePrisma(), knowledgeGraph, fakeConfig());
+    const controller = new HealthController(fakePrisma(), knowledgeGraph, fakeConfig(), openGate);
     const result = await controller.ready();
 
     expect(result.components['neo4j']).toMatchObject({ status: 'ok', latencyMs: 42 });
@@ -65,7 +66,7 @@ describe('HealthController — Neo4j component', () => {
       },
     } as unknown as KnowledgeGraphQueryService;
 
-    const controller = new HealthController(fakePrisma(), knowledgeGraph, fakeConfig());
+    const controller = new HealthController(fakePrisma(), knowledgeGraph, fakeConfig(), openGate);
     const result = await controller.ready();
 
     expect(result.components['neo4j']).toMatchObject({ status: 'down' });

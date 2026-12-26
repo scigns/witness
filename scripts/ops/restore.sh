@@ -83,10 +83,11 @@ echo "Restoring ${ARCHIVE} into '${TARGET_DB}'…"
 } | psql "${DATABASE_URL}" --no-psqlrc --quiet --output=/dev/null --set=ON_ERROR_STOP=1
 
 echo
-echo "Restored, and not yet safe to serve: people whose access was revoked since the"
-echo "backup have it again. The API refuses to start on it until it is settled."
+echo "Restored, and not yet safe to serve: access that ended since the backup is"
+echo "back, and so is content that was erased. Nothing serves it before it is recovered."
 echo "In this order (docs/operations/DATABASE_RELEASE_GATES.md):"
 echo "  1. pnpm migrate                  — the schema is the one this release is for"
-echo "  2. settle-restored-database.js   — with the latest record of revocations"
+echo "  2. recover-database.js --stopped-at <when the service last answered anybody>"
 echo "  3. curl -fsS \"\$WITNESS_API_URL/ready\"   — the application can reach it"
-echo "  4. sign in and open one session  — the data is really there"
+echo "  4. rebuild the knowledge graph, if there is one"
+echo "  5. sign in and open one session  — the data is really there"

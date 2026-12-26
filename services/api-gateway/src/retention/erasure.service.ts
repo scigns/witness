@@ -32,6 +32,7 @@ import {
   eraseRetainedItem,
   quarantineKnowledgeAssertion,
   type Actor,
+  type RepeatedErasure,
   type RetainedType,
 } from '@witness/domain';
 
@@ -117,69 +118,7 @@ export class ErasureService {
         // Asked again now that nothing can change beneath it.
         await this.requireAuthority(tx, principal, place);
 
-        const { organisationId } = plan;
-        const graphEventId = tellsGraph(plan.knowledge) ? randomUUID() : null;
-        await tx.erasure.create({
-          data: {
-            id: erasureId,
-            organisationId,
-            workspaceId,
-            itemType: type,
-            itemId: id,
-            planDigest: plan.digest,
-            confirmedById: actor.id,
-            confirmedAt: now,
-            graphEventId,
-            nextAttemptAt: now,
-            files: {
-              create: plan.storageKeys.map((storageKey) => ({ id: randomUUID(), storageKey })),
-            },
-          },
-        });
-
-        const erased = Object.values(plan.rows).flat();
-        const erasedEntities = await eraseKnowledge(tx, workspaceId, plan.knowledge);
-        const removedBefore = (
-          await deletedFrom(tx, {
-            sessionId: type === 'record' ? [] : [id],
-            agendaItemId: plan.rows['AgendaItem'] ?? [],
-            reportId: plan.rows['Report'] ?? [],
-            outcomeId: ['Decision', 'Commitment', 'ActionItem'].flatMap(
-              (model) => plan.rows[model] ?? [],
-            ),
-          })
-        ).flatMap(({ ids }) => ids);
-        const hashes = await eraseAuditDetail(
-          tx,
-          [...new Set([...erased, ...erasedEntities, ...removedBefore])],
-          erasureId,
-        );
-        if (type === 'record') await eraseRecord(tx, id);
-        else await eraseSession(tx, id, plan);
-
-        await quarantine(tx, plan.knowledge, erasureId, actor, now);
-        if (graphEventId !== null) {
-          await tellGraph(tx, graphEventId, { organisationId, workspaceId, id }, plan, now);
-        }
-        await appendAuditEvent(
-          tx,
-          type,
-          id,
-          eraseRetainedItem(type, { workspaceId, erasureId }, countsOf(plan), actor),
-          now,
-        );
-        const attestation = attestErasure(
-          {
-            workspaceId,
-            itemType: type,
-            itemId: id,
-            planDigest: plan.digest,
-            auditEvents: hashes.length,
-            auditHashesDigest: sha256(hashes.sort().join('\n')),
-          },
-          actor,
-        );
-        await appendAuditEvent(tx, 'erasure', erasureId, attestation, now);
+        await carryOut(tx, erasureId, type, id, plan, actor, now);
       },
       { timeout: TIMEOUT_MS },
     );
@@ -226,6 +165,86 @@ export class ErasureService {
       .decide(principal, 'workspace:erase', { type: 'workspace', workspaceId: place });
     return allowed;
   }
+}
+
+/**
+ * Everything the plan says, in the caller's transaction. Whoever calls it has
+ * established that it may be done, and lets the clean-up run after committing.
+ */
+export async function carryOut(
+  tx: Tx,
+  erasureId: string,
+  type: RetainedType,
+  id: string,
+  plan: ErasurePlan,
+  actor: Actor,
+  now: Date,
+  repeats: RepeatedErasure | null = null,
+): Promise<void> {
+  const { workspaceId, organisationId } = plan;
+  const graphEventId = tellsGraph(plan.knowledge) ? randomUUID() : null;
+  await tx.erasure.create({
+    data: {
+      id: erasureId,
+      organisationId,
+      workspaceId,
+      itemType: type,
+      itemId: id,
+      planDigest: plan.digest,
+      confirmedById: actor.id,
+      confirmedAt: now,
+      graphEventId,
+      nextAttemptAt: now,
+      files: {
+        create: plan.storageKeys.map((storageKey) => ({ id: randomUUID(), storageKey })),
+      },
+    },
+  });
+
+  const erased = Object.values(plan.rows).flat();
+  const erasedEntities = await eraseKnowledge(tx, workspaceId, plan.knowledge);
+  const removedBefore = (
+    await deletedFrom(tx, {
+      sessionId: type === 'record' ? [] : [id],
+      agendaItemId: plan.rows['AgendaItem'] ?? [],
+      reportId: plan.rows['Report'] ?? [],
+      outcomeId: ['Decision', 'Commitment', 'ActionItem'].flatMap(
+        (model) => plan.rows[model] ?? [],
+      ),
+    })
+  ).flatMap(({ ids }) => ids);
+  const hashes = await eraseAuditDetail(
+    tx,
+    [...new Set([...erased, ...erasedEntities, ...removedBefore])],
+    erasureId,
+  );
+  if (type === 'record') await eraseRecord(tx, id);
+  else await eraseSession(tx, id, plan);
+
+  await quarantine(tx, plan.knowledge, erasureId, actor, now);
+  if (graphEventId !== null) {
+    await tellGraph(tx, graphEventId, { organisationId, workspaceId, id }, plan, now);
+  }
+  await appendAuditEvent(
+    tx,
+    type,
+    id,
+    eraseRetainedItem(type, { workspaceId, erasureId }, countsOf(plan), actor, repeats),
+    now,
+  );
+  const attestation = attestErasure(
+    {
+      workspaceId,
+      itemType: type,
+      itemId: id,
+      planDigest: plan.digest,
+      auditEvents: hashes.length,
+      auditHashesDigest: sha256(hashes.sort().join('\n')),
+    },
+    actor,
+    repeats,
+  );
+  await appendAuditEvent(tx, 'erasure', erasureId, attestation, now);
 }
 
 /**

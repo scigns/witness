@@ -107,6 +107,8 @@ export async function planErasure(
   type: RetainedType,
   id: string,
   reviewer: string,
+  /** Only to repeat, after a recovery, what was decided before it. */
+  alreadyDecided = false,
 ): Promise<ErasurePlan> {
   const { id: workspaceId, organisationId, retentionMonths: months } = await findPlace(tx, place);
   const table = Prisma.raw(type === 'record' ? '"record"' : '"co_design_session"');
@@ -120,10 +122,11 @@ export async function planErasure(
       error: { code: 'ITEM_NOT_FOUND', message: 'No such item in this workspace.' },
     });
   }
-  if (item.hold !== null) {
+  if (alreadyDecided) {
+    // Whether it might be deleted was settled then, on what was known then.
+  } else if (item.hold !== null) {
     throw refused('ITEM_ON_HOLD', 'This is on hold. Release the hold first.');
-  }
-  if (typeof place !== 'string') {
+  } else if (typeof place !== 'string') {
     // What is theirs needs no period, but may be in use until it is closed.
     if (type === 'co_design_session' && (await isOpen(tx, id))) {
       throw refused('SESSION_OPEN', 'This session is still open. Close it first.');
@@ -139,7 +142,7 @@ export async function planErasure(
   const { rows, storageKeys, knowledge } =
     type === 'record'
       ? { rows: { Record: [id] }, storageKeys: [], knowledge: NO_KNOWLEDGE }
-      : await inSession(tx, workspaceId, organisationId, id);
+      : await inSession(tx, workspaceId, organisationId, id, alreadyDecided);
   const untraceableUploads = type === 'record' ? 0 : await countUntraceable(tx, workspaceId, id);
   const digest = sha256(
     canonical({
@@ -184,6 +187,7 @@ async function inSession(
   workspaceId: string,
   organisationId: string,
   sessionId: string,
+  alreadyDecided: boolean,
 ): Promise<Pick<ErasurePlan, 'rows' | 'storageKeys' | 'knowledge'>> {
   await tx.$queryRaw`SELECT 1 FROM "evidence" WHERE "session_id" = ${sessionId}::uuid FOR UPDATE`;
   await tx.$queryRaw`SELECT 1 FROM "agenda_item" WHERE "session_id" = ${sessionId}::uuid FOR UPDATE`;
@@ -202,7 +206,7 @@ async function inSession(
     where: { id: { in: [...(rows['Resource'] ?? [])] } },
     select: { id: true, storageKey: true },
   });
-  const knowledge = await planKnowledge(tx, workspaceId, rows['Evidence'] ?? []);
+  const knowledge = await planKnowledge(tx, workspaceId, rows['Evidence'] ?? [], alreadyDecided);
 
   return {
     rows: {
@@ -249,6 +253,7 @@ async function planKnowledge(
   tx: Tx,
   workspaceId: string,
   evidenceIds: readonly string[],
+  alreadyDecided: boolean,
 ): Promise<KnowledgePlan> {
   const evidence = new Set(evidenceIds);
   const drawnFrom = { where: { sourceEvidenceIds: { hasSome: [...evidence] } } };
@@ -299,9 +304,10 @@ async function planKnowledge(
   const restricted = await restrictedEntities(tx, workspaceId);
   const taggedByCommunity = await entitiesTaggedByCommunity(tx, workspaceId);
   if (
-    named.some((id) => restricted.has(id)) ||
-    aliases.some(({ entityId }) => taggedByCommunity.has(entityId)) ||
-    chains.some(({ assertion }) => assertion?.perspectiveTags.includes('community_restricted'))
+    !alreadyDecided &&
+    (named.some((id) => restricted.has(id)) ||
+      aliases.some(({ entityId }) => taggedByCommunity.has(entityId)) ||
+      chains.some(({ assertion }) => assertion?.perspectiveTags.includes('community_restricted')))
   ) {
     throw refused(
       'COMMUNITY_RESTRICTED',

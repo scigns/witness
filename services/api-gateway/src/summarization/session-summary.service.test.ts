@@ -12,6 +12,7 @@ import { ConcurrencyLimiter } from '../infrastructure/concurrency-limiter.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import type { LlmCompletionResult, LlmPort } from './llm.port.js';
+import { openGate } from '../../test/open-gate.js';
 import { SessionSummaryService } from './session-summary.service.js';
 
 const FACILITATOR: Principal = {
@@ -160,6 +161,7 @@ function service(options: { allowed?: boolean; llm?: LlmPort } = {}) {
     fakeConsent(options.allowed ?? true),
     options.llm ?? fakeLlm(),
     new ConcurrencyLimiter(2),
+    openGate,
   );
   return { svc, actors, summaries, auditEvents };
 }

@@ -7,14 +7,31 @@
  * must be impossible.
  */
 
+import { generateKeyPairSync } from 'node:crypto';
+
 import { describe, expect, it } from 'vitest';
 
-import { ConfigurationError, loadConfig, publicConfig } from './index.js';
+import { ConfigurationError, loadConfig, publicConfig, recoveryCredentials } from './index.js';
 
 const base = {
   DATABASE_URL: 'postgresql://witness:pw@localhost:5432/witness',
   NODE_ENV: 'development',
   WITNESS_DEPLOYMENT_PROFILE: 'development',
+} satisfies NodeJS.ProcessEnv;
+
+const keyOf = (type: 'ed25519' | 'x25519') =>
+  (type === 'ed25519' ? generateKeyPairSync('ed25519') : generateKeyPairSync('x25519')).privateKey
+    .export({ format: 'der', type: 'pkcs8' })
+    .toString('base64');
+
+const archiveBase = {
+  WITNESS_ENVIRONMENT_ID: 'production',
+  WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: keyOf('ed25519'),
+  WITNESS_SECURITY_ARCHIVE_ENDPOINT: 'https://archive.example.org',
+  WITNESS_SECURITY_ARCHIVE_REGION: 'ap-southeast-2',
+  WITNESS_SECURITY_ARCHIVE_BUCKET: 'witness-security',
+  WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID: 'writer',
+  WITNESS_SECURITY_ARCHIVE_SECRET_ACCESS_KEY: 'SYNTHETIC-ARCHIVE-SECRET',
 } satisfies NodeJS.ProcessEnv;
 
 /**
@@ -24,6 +41,7 @@ const base = {
  */
 const oidcBase = {
   ...base,
+  ...archiveBase,
   OIDC_ISSUER: 'https://keycloak.example.org/realms/witness',
   KEYCLOAK_CLIENT_ID: 'witness-api',
   JWT_AUDIENCE: 'witness-api',
@@ -528,5 +546,70 @@ describe('web base URL', () => {
         WITNESS_WEB_BASE_URL: '/witness',
       }),
     ).toThrow(/not a valid absolute URL/i);
+  });
+});
+
+describe('security archive', () => {
+  const deployed = (changes: NodeJS.ProcessEnv, profile = 'hybrid') =>
+    loadConfig({ ...oidcBase, WITNESS_DEPLOYMENT_PROFILE: profile, ...changes });
+
+  it('is required wherever there are real accounts, and says nothing in development', () => {
+    expect(loadConfig({ ...base }).securityArchive).toBeNull();
+    const { securityArchive } = deployed({});
+    expect(securityArchive).toMatchObject({
+      environment: 'production',
+      maxLagMinutes: 15,
+      target: { kind: 's3', bucket: 'witness-security' },
+    });
+    // Its own key is always trusted.
+    expect(securityArchive?.trustedKeys).toHaveLength(1);
+    for (const name of Object.keys(archiveBase)) {
+      // AWS needs no endpoint.
+      if (name === 'WITNESS_SECURITY_ARCHIVE_ENDPOINT') continue;
+      expect(() => deployed({ [name]: '' }), name).toThrow(name);
+    }
+  });
+
+  it.each([
+    ['a key of another type', { WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: keyOf('x25519') }, 'Ed25519'],
+    ['a public key that is none', { WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: 'x' }, 'public key'],
+    ['no limit', { WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES: '100000' }, 'from 2 to 60'],
+    ['a name with a path in it', { WITNESS_ENVIRONMENT_ID: '../other' }, 'lower-case'],
+    ['a folder on the host', { WITNESS_SECURITY_ARCHIVE_KIND: 'directory' }, 'rehearsal-'],
+    ['plain http', { WITNESS_SECURITY_ARCHIVE_ENDPOINT: 'http://x.example' }, 'https'],
+    [
+      'the bucket of the service itself',
+      { WITNESS_SECURITY_ARCHIVE_BUCKET: 'media', S3_BUCKET_MEDIA: 'media' },
+      'one of its own',
+    ],
+    [
+      'credentials that only a recovery may have',
+      {
+        WITNESS_SECURITY_ARCHIVE_RECOVERY_ACCESS_KEY_ID: 'x',
+        WITNESS_SECURITY_ARCHIVE_RECOVERY_SECRET_ACCESS_KEY: 'x',
+      },
+      'only for the commands that recover',
+    ],
+  ])('refuses %s', (_, changes, reason) => {
+    expect(() => deployed(changes)).toThrow(reason);
+  });
+
+  it('stays inside the boundary of a sovereign deployment', () => {
+    expect(deployed({}, 'sovereign').securityArchive).not.toBeNull();
+    for (const endpoint of ['', 'https://s3.ap-southeast-2.amazonaws.com']) {
+      const changes = { WITNESS_SECURITY_ARCHIVE_ENDPOINT: endpoint };
+      expect(() => deployed(changes, 'sovereign')).toThrow('ADR-0009');
+    }
+  });
+
+  it('never shows a secret, not even in what it refuses', () => {
+    const config = deployed({});
+    expect(JSON.stringify(publicConfig(config))).not.toContain('SYNTHETIC');
+    try {
+      deployed({ WITNESS_ENVIRONMENT_ID: '' });
+    } catch (error) {
+      expect(String(error)).not.toContain('SYNTHETIC');
+    }
+    expect(recoveryCredentials({})).toBeNull();
   });
 });

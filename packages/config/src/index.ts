@@ -14,6 +14,14 @@
 
 import { z } from 'zod';
 
+import {
+  readSecurityArchive,
+  recoveryCredentials,
+  type SecurityArchiveConfig,
+} from './security-archive.js';
+
+export * from './security-archive.js';
+
 export const DEPLOYMENT_PROFILES = ['sovereign', 'hybrid', 'development'] as const;
 export type DeploymentProfile = (typeof DEPLOYMENT_PROFILES)[number];
 
@@ -229,6 +237,8 @@ export interface WitnessConfig {
     readonly forcePathStyle: boolean;
     readonly serverSideEncryption: string;
   };
+  /** Null only in the development profile, where nothing is sent anywhere. */
+  readonly securityArchive: SecurityArchiveConfig | null;
   /** Null means Revenue Gate B invoice issuance is unavailable. */
   readonly billingProfile: BillingProfile | null;
 }
@@ -511,6 +521,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WitnessConfig 
     );
   }
 
+  // ── A deployed database must be recognisable as the current one ───────────
+  const archive =
+    value.WITNESS_DEPLOYMENT_PROFILE === 'development'
+      ? { config: null, problems: [] }
+      : readSecurityArchive(env, value.WITNESS_DEPLOYMENT_PROFILE);
+  problems.push(...archive.problems);
+  if (recoveryCredentials(env) !== null) {
+    problems.push(
+      'WITNESS_SECURITY_ARCHIVE_RECOVERY_… is set for the running service. Those credentials are ' +
+        'only for the commands that recover a database.',
+    );
+  }
+
   if (value.WITNESS_PUBLIC_URL.trim() !== '') {
     if (value.WITNESS_DEPLOYMENT_PROFILE === 'development') {
       try {
@@ -642,6 +665,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WitnessConfig 
       forcePathStyle: value.S3_FORCE_PATH_STYLE,
       serverSideEncryption: value.S3_SERVER_SIDE_ENCRYPTION,
     },
+    securityArchive: archive.config,
     billingProfile:
       value.BILLING_LEGAL_NAME.trim() === '' && !billingConfigured
         ? null

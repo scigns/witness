@@ -3,10 +3,9 @@
  *
  * Two mistakes would each let a revoked sign-in back in without anybody
  * noticing: running an API against a database from another release, and serving
- * a restored backup before what was revoked since is applied to it. Neither
- * shows in an ordinary health check. So the API asks before it starts, refuses
- * when in doubt, and `/ready` asks again while it runs
- * (docs/operations/DATABASE_RELEASE_GATES.md).
+ * an old copy before what was revoked since is applied to it. Neither shows in
+ * an ordinary health check. So the API asks before it starts, and `AccessGate`
+ * keeps asking while it runs (docs/operations/DATABASE_RELEASE_GATES.md).
  */
 
 import { createHash } from 'node:crypto';
@@ -68,24 +67,37 @@ export async function migrationProblems(
   ];
 }
 
-/**
- * Whether this is the database that was last sealed, and not a copy. PostgreSQL
- * gives a table another id whenever it is created, which a restore from a dump
- * does. A copy of the server's own files is not recognised.
- */
-export async function sealProblems(db: Db): Promise<string[]> {
-  if (await exists(db, 'database_seal')) {
-    const seals = await db.$queryRaw<unknown[]>`
-      SELECT 1 FROM "database_seal"
-      WHERE "system_identifier" = (SELECT "system_identifier"::text FROM pg_control_system())
-        AND "database_oid" = (SELECT "oid"::bigint FROM pg_database WHERE "datname" = current_database())
-        AND "table_oid" = '"database_seal"'::regclass::oid::bigint`;
-    if (seals.length === 1) return [];
-  }
-  return ['It was restored from a backup, or held accounts before this check, and is not settled.'];
+const PROBLEMS = {
+  no_journal: 'Its security journal has no state.',
+  superseded: 'The security archive holds a later history than this database: it is an old copy.',
+  not_enrolled: 'It is not enrolled with a security archive.',
+  other_environment: 'It belongs to another environment than WITNESS_ENVIRONMENT_ID.',
+  not_settled: 'It was restored from a backup, or never sealed, and is not settled.',
+  not_confirmed: 'The security archive has not confirmed lately that this is the current database.',
+} as const;
+export type AccessProblem = keyof typeof PROBLEMS;
+
+/** What a deployment is, for a database to be asked whether it is for that one. */
+export interface Deployment {
+  readonly profile: string;
+  readonly environment: string | null;
+  /** Null leaves out whether the archive has been heard from lately. */
+  readonly maxLagMinutes: number | null;
 }
 
-/** Says that it may be served. Only for the end of `settleRestoredDatabase`. */
+/** The database answers, so that the graph worker is told the same. */
+export async function accessProblem(
+  db: Db,
+  { environment, maxLagMinutes }: Omit<Deployment, 'profile'>,
+): Promise<AccessProblem | null> {
+  if (!(await exists(db, 'security_journal_state'))) return 'no_journal';
+  const [row] = await db.$queryRaw<{ problem: AccessProblem | null }[]>`
+    SELECT "witness_access_problem"(
+      ${environment}::text, ${maxLagMinutes}::int * interval '1 minute') AS "problem"`;
+  return row === undefined ? 'no_journal' : row.problem;
+}
+
+/** Says that it may be served. Only for the end of an enrolment or a recovery. */
 export async function sealDatabase(tx: Db): Promise<void> {
   await tx.$executeRaw`DELETE FROM "database_seal"`;
   await tx.$executeRaw`
@@ -95,15 +107,16 @@ export async function sealDatabase(tx: Db): Promise<void> {
            '"database_seal"'::regclass::oid::bigint`;
 }
 
-/** The seal matters where there are real accounts, so not to a developer's own copy. */
-export async function databaseProblems(db: Db, profile: string): Promise<string[]> {
+/** What else than its migrations matters where there are real accounts: not a developer's copy. */
+export async function databaseProblems(db: Db, deployment: Deployment): Promise<string[]> {
   const problems = await migrationProblems(db);
-  if (problems.length > 0 || profile === 'development') return problems;
-  return sealProblems(db);
+  if (problems.length > 0 || deployment.profile === 'development') return problems;
+  const problem = await accessProblem(db, deployment);
+  return problem === null ? [] : [PROBLEMS[problem]];
 }
 
-export async function assertDatabaseUsable(db: Db, profile: string): Promise<void> {
-  const problems = await databaseProblems(db, profile);
+export async function assertDatabaseUsable(db: Db, deployment: Deployment): Promise<void> {
+  const problems = await databaseProblems(db, deployment);
   if (problems.length > 0) throw new DatabaseNotUsableError(problems);
 }
 

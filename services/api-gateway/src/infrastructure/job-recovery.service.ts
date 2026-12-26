@@ -17,6 +17,7 @@ import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { failSummary, failTranscription, type Actor } from '@witness/domain';
 
 import { PrismaService } from './prisma.service.js';
+import { AccessGate } from './access-gate.js';
 import { resolveActor } from './actor.helper.js';
 import { appendAuditEvent } from './audit.helper.js';
 import {
@@ -35,9 +36,13 @@ const INTERRUPTED_REASON =
 export class JobRecoveryService implements OnModuleInit {
   private readonly logger = new Logger(JobRecoveryService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly gate: AccessGate,
+  ) {}
 
   async onModuleInit(): Promise<void> {
+    if (!(await this.gate.isOpen())) return;
     const [transcripts, summaries] = await Promise.all([
       this.recoverTranscripts(),
       this.recoverSummaries(),

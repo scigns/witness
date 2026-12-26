@@ -27,6 +27,8 @@ const LEFT_OUT: Record<string, string> = {
   FormerWorkAddress: 'an account',
   RetiredIdentity: 'identities at the provider, kept only so that they open nothing again',
   DatabaseSeal: 'which database this is, and nothing in it',
+  SecurityJournalEntry: 'ids and hashes about every tenant, for recovering a lost database',
+  SecurityJournalState: 'how much of that has been sent to the archive',
   Organisation: 'its container',
   OrganisationMembership: 'membership',
   WorkspaceMembership: 'membership',

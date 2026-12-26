@@ -932,6 +932,36 @@ model DatabaseSeal {
   @@map("database_seal")
 }
 
+/// Every change that takes access, consent or content away, in order. Written
+/// only by database triggers, and never changed (see `src/security-journal`).
+model SecurityJournalEntry {
+  sequence     BigInt @id
+  previousHash String @map("previous_hash") @db.Char(64)
+  hash         String @unique @db.Char(64)
+  /// JSON, kept as the text that was hashed.
+  body         String
+
+  @@map("security_journal")
+}
+
+/// How much of the journal the archive outside this host has.
+model SecurityJournalState {
+  id               Int       @id @default(1) @db.SmallInt
+  environment      String?   @db.VarChar(64)
+  incarnation      String?   @db.Uuid
+  sequence         BigInt    @default(0)
+  hash             String    @default(dbgenerated("repeat('0'::text, 64)")) @db.Char(64)
+  segment          BigInt    @default(0)
+  segmentHash      String    @default(dbgenerated("repeat('0'::text, 64)")) @map("segment_hash") @db.Char(64)
+  archivedSequence BigInt    @default(0) @map("archived_sequence")
+  confirmedAt      DateTime? @map("confirmed_at") @db.Timestamptz(6)
+  pending          String?
+  supersededAt     DateTime? @map("superseded_at") @db.Timestamptz(6)
+  graphStaleSince  DateTime? @map("graph_stale_since") @db.Timestamptz(6)
+
+  @@map("security_journal_state")
+}
+
 /// An identity at the provider that was removed from an account. A trigger
 /// writes it whenever a link is deleted, and another refuses to link it again.
 /// It has no end date: whoever has the old password there still proves it.

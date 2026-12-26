@@ -1,0 +1,60 @@
+/**
+ * An archive in a folder, for tests and rehearsals. It protects nothing from
+ * whoever can write there, so configuration refuses it for a real environment.
+ */
+
+import { randomUUID } from 'node:crypto';
+import { link, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
+import type { ArchivedItem, ArchiveReader, ArchiveWriter } from './archive.port.js';
+
+const failedWith = (error: unknown, code: string) =>
+  error instanceof Error && 'code' in error && error.code === code;
+
+export class DirectoryArchive implements ArchiveWriter, ArchiveReader {
+  constructor(private readonly root: string) {}
+
+  async create(name: string, content: string): Promise<'created' | 'exists'> {
+    const file = join(this.root, name);
+    await mkdir(dirname(file), { recursive: true });
+    // Whole or not at all, and never over another.
+    const partial = `${file}.${randomUUID()}.partial`;
+    try {
+      await writeFile(partial, content, { flag: 'wx', mode: 0o600 });
+      await link(partial, file);
+      return 'created';
+    } catch (error) {
+      if (failedWith(error, 'EEXIST')) return 'exists';
+      throw error;
+    } finally {
+      await rm(partial, { force: true });
+    }
+  }
+
+  async read(name: string): Promise<string | null> {
+    try {
+      return await readFile(join(this.root, name), 'utf8');
+    } catch (error) {
+      if (failedWith(error, 'ENOENT')) return null;
+      throw error;
+    }
+  }
+
+  async list(prefix: string): Promise<ArchivedItem[]> {
+    try {
+      const names = await readdir(join(this.root, prefix));
+      return names
+        .filter((name) => !name.endsWith('.partial'))
+        .sort()
+        .map((name) => ({ name: `${prefix}${name}`, versions: 1 }));
+    } catch (error) {
+      if (failedWith(error, 'ENOENT')) return [];
+      throw error;
+    }
+  }
+
+  async shortcomings(): Promise<string[]> {
+    return ['It is a folder, which protects nothing. Only for rehearsals.'];
+  }
+}

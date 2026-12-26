@@ -11,6 +11,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -121,6 +122,16 @@ describe('ATTACK — smuggle an external model provider past the sovereign profi
     WITNESS_OIDC_REDIRECT_URI: 'https://api.witness.example.org/api/v1/auth/callback',
   };
 
+  /** Required too, and just as orthogonal. */
+  const SECURITY_ARCHIVE = {
+    WITNESS_ENVIRONMENT_ID: 'rehearsal-attack',
+    WITNESS_SECURITY_ARCHIVE_KIND: 'directory',
+    WITNESS_SECURITY_ARCHIVE_DIRECTORY: '/nowhere',
+    WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: generateKeyPairSync('ed25519')
+      .privateKey.export({ format: 'der', type: 'pkcs8' })
+      .toString('base64'),
+  };
+
   it('cannot use the base URL alone as a side channel', () => {
     expect(() =>
       loadConfig({
@@ -146,6 +157,7 @@ describe('ATTACK — smuggle an external model provider past the sovereign profi
       ...base,
       WITNESS_DEPLOYMENT_PROFILE: 'hybrid',
       EXTERNAL_MODEL_PROVIDER: '',
+      ...SECURITY_ARCHIVE,
     });
     expect(config.externalInferenceEnabled).toBe(false);
   });

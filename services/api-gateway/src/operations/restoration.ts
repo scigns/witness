@@ -1,306 +1,221 @@
 /**
  * Making a restored database safe to serve (docs/operations/DATABASE_RELEASE_GATES.md).
  *
- * A backup is from before some people removed a sign-in, left an organisation
- * or had an invitation cancelled, so restoring it would quietly let them back
- * in. `recordRevocations` writes down what has been taken away, to be kept
- * apart from the database. `settleRestoredDatabase` applies that to a restored
- * one, ends everything that would open it without a fresh sign-in, and only
- * then seals it, which is what lets the API start.
+ * A backup, or a server's files put back from a snapshot, is from before some
+ * people removed a sign-in, left an organisation, withdrew their consent or had
+ * something deleted. The security archive knows. This takes its word for all of
+ * it, or refuses: it applies what happened since, ends everything that would
+ * open the database without a fresh sign-in, takes the next number in the
+ * archive, so that any older copy still running is shut out, and only then
+ * seals it.
  *
- * It only ever takes access away. It never adds a sign-in or moves one to
- * another account, so someone whose only sign-ins were added after the backup
- * is left without any, and is counted in the result.
+ * It only ever takes away. It never adds a sign-in or moves one to another
+ * account, so someone whose only sign-ins were added after the backup is left
+ * without any, and is counted in the result.
  */
 
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import { z } from 'zod';
 
-import {
-  removeIdentityLink,
-  toIdentityLinkId,
-  toUserId,
-  type Actor,
-  type PendingAuditEvent,
-  type AuditSubjectType,
-} from '@witness/domain';
+import type { SecurityArchiveConfig } from '@witness/config';
+import type { Actor } from '@witness/domain';
 
 import { resolveActor } from '../infrastructure/actor.helper.js';
-import { settleAddresses } from '../infrastructure/addresses.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import {
   DatabaseNotUsableError,
   migrationProblems,
   sealDatabase,
 } from '../infrastructure/database-checks.js';
-import { sha256 } from '../infrastructure/hashing.js';
+import type { ArchiveReader, ArchiveWriter } from '../security-journal/archive.port.js';
+import { EvidenceRefusedError } from '../security-journal/segment.js';
+import { lockJournal, shipAll, type JournalState } from '../security-journal/ship.js';
+import { changeIn, follows, readEvidence, requireFresh, type Evidence } from './evidence.js';
+import {
+  Changes,
+  importRemovals,
+  REASON,
+  reduceAccess,
+  removeSignIns,
+  repeatErasures,
+  restrictAgain,
+} from './reapply.js';
 
 type Tx = Prisma.TransactionClient;
 
 /** Restoring is slow work on a database nobody else is using. */
 const TRANSACTION = { timeout: 60 * 60_000, maxWait: 60_000 } as const;
-const REASON = 'database_restored';
-const NOT_USABLE = ['suspended', 'revoked'];
 
-const at = z.string().datetime();
-const endedMembership = z.object({
-  id: z.string().uuid(),
-  state: z.enum(['suspended', 'revoked']),
-});
-const recordSchema = z
-  .object({
-    version: z.literal(1),
-    recordedAt: at,
-    retiredIdentities: z.array(
-      z.object({ provider: z.string(), providerSubject: z.string(), retiredAt: at }),
-    ),
-    removedAddresses: z.array(
-      z.object({ addressHash: z.string(), removedAt: at, quarantinedUntil: at }),
-    ),
-    formerWorkAddresses: z.array(
-      z.object({
-        userId: z.string().uuid(),
-        mailboxHash: z.string(),
-        domainHash: z.string().nullable(),
-        recordedAt: at,
-      }),
-    ),
-    organisationMemberships: z.array(endedMembership),
-    workspaceMemberships: z.array(endedMembership),
-    closedAccounts: z.array(
-      z.object({ id: z.string().uuid(), accountState: z.enum(['suspended', 'deactivated']) }),
-    ),
-  })
-  .strict();
-/** Ids and hashes only: no name, no address, and nothing anybody wrote. */
-export type RevocationRecord = z.infer<typeof recordSchema>;
-
-export function parseRevocationRecord(text: string): RevocationRecord {
-  return recordSchema.parse(JSON.parse(text));
+export interface Recovery {
+  readonly reader: ArchiveReader;
+  readonly writer: ArchiveWriter;
+  readonly config: Pick<
+    SecurityArchiveConfig,
+    'environment' | 'signingKey' | 'trustedKeys' | 'maxLagMinutes'
+  >;
+  /** When the service last answered anybody. */
+  readonly stoppedAt: Date;
+  readonly quarantineDays: number;
 }
-
-export async function recordRevocations(db: PrismaClient): Promise<RevocationRecord> {
-  // One moment for all of it, and never later than what it says.
-  const found = await db.$transaction(
-    async (tx) => {
-      const ended = { where: { state: { in: NOT_USABLE } }, select: { id: true, state: true } };
-      const [{ now }] = await tx.$queryRaw<[{ now: Date }]>`SELECT now()`;
-      return {
-        version: 1,
-        recordedAt: now,
-        retiredIdentities: await tx.retiredIdentity.findMany(),
-        removedAddresses: await tx.removedAddress.findMany(),
-        formerWorkAddresses: await tx.formerWorkAddress.findMany(),
-        organisationMemberships: await tx.organisationMembership.findMany(ended),
-        workspaceMemberships: await tx.workspaceMembership.findMany(ended),
-        closedAccounts: await tx.user.findMany({
-          where: { accountState: { in: ['suspended', 'deactivated'] } },
-          select: { id: true, accountState: true },
-        }),
-      };
-    },
-    { ...TRANSACTION, isolationLevel: 'RepeatableRead' },
-  );
-  return parseRevocationRecord(JSON.stringify(found));
-}
-
-/**
- * Either what was recorded, or an operator's statement that there is nothing,
- * naming the moment from which revocations are unknown. That has to be the
- * last thing the backup knows of, so it cannot be given without looking.
- */
-export type Evidence = RevocationRecord | { readonly unknownSince: string };
 
 export interface Settlement {
+  readonly changesApplied: number;
   readonly signInsRemoved: number;
   readonly invitationsRevoked: number;
-  readonly membershipsEnded: number;
+  readonly accessReduced: number;
+  readonly restrictionsApplied: number;
+  readonly erasuresRepeated: number;
   readonly accountsWithoutSignIn: number;
 }
 
-export class EvidenceRefusedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'EvidenceRefusedError';
-  }
-}
-
-export async function settleRestoredDatabase(
-  db: PrismaClient,
-  evidence: Evidence,
-  quarantineDays: number,
-): Promise<Settlement> {
+export async function recoverDatabase(db: PrismaClient, recovery: Recovery): Promise<Settlement> {
+  const { config, reader, writer, stoppedAt } = recovery;
   const problems = await migrationProblems(db);
   if (problems.length > 0) throw new DatabaseNotUsableError(problems);
-  return db.$transaction(async (tx) => {
-    const last = await tx.auditEvent.aggregate({ _max: { occurredAt: true } });
-    const knownUntil = last._max.occurredAt;
-    const from = 'unknownSince' in evidence ? null : evidence;
-    if ('unknownSince' in evidence) {
-      if (evidence.unknownSince !== (knownUntil?.toISOString() ?? 'empty')) {
-        throw new EvidenceRefusedError(
-          'Without a record of revocations, say from when they are unknown. The last thing this ' +
-            `database knows of is ${knownUntil?.toISOString() ?? 'empty'}.`,
-        );
-      }
-    } else if (knownUntil !== null && new Date(evidence.recordedAt) < knownUntil) {
-      throw new EvidenceRefusedError(
-        'That record is older than the backup itself, so it says nothing about the time since.',
-      );
-    }
 
-    const now = new Date();
-    const actor = await resolveActor(tx, {
-      subject: 'system:restoration',
-      displayName: 'Witness Restoration',
-      kind: 'system',
-      roles: [],
-    });
+  const state = await db.securityJournalState.findUniqueOrThrow({ where: { id: 1 } });
+  if (state.environment === null) {
+    throw new EvidenceRefusedError(
+      'This backup is from before the database was enrolled, so nothing can tell what is missing ' +
+        'from it. Use one from after.',
+    );
+  }
+  if (state.environment !== config.environment) {
+    throw new EvidenceRefusedError(
+      `This database is from the environment '${state.environment}', not '${config.environment}'.`,
+    );
+  }
+  const evidence = await readEvidence(reader, config, {
+    number: Number(state.segment),
+    hash: state.segmentHash,
+  });
+  requireFresh(evidence.last, stoppedAt, config.maxLagMinutes);
 
-    // Nobody is signed in, and no link opens anything, until it is made afresh.
-    await tx.authLoginAttempt.deleteMany();
-    await tx.authSession.deleteMany();
-    await revokeSessionLinks(tx, actor, now);
-
-    const removed = from === null ? new Set<string>() : await importRecord(tx, from);
-    const signInsRemoved = await removeSignIns(tx, removed, actor, now, quarantineDays);
-    let membershipsEnded = 0;
-    if (from !== null) {
-      for (const { id, accountState } of from.closedAccounts) {
-        await tx.user.updateMany({ where: { id }, data: { accountState } });
-      }
-      membershipsEnded = await endMemberships(tx, from, actor, now);
-    }
-    const invitationsRevoked = await revokeInvitations(tx, actor, now);
-    const accountsWithoutSignIn = await tx.user.count({
-      where: { accountState: 'active', identityLinks: { none: {} } },
-    });
-
-    const settlement = {
-      signInsRemoved,
-      invitationsRevoked,
-      membershipsEnded,
-      accountsWithoutSignIn,
-    };
-    const metadata = {
-      ...Object.fromEntries(Object.entries(settlement).map(([key, n]) => [key, String(n)])),
-      ...('unknownSince' in evidence
-        ? { revocationsUnknownSince: evidence.unknownSince }
-        : { revocationsRecordedAt: evidence.recordedAt }),
-    };
-    const event = { action: 'database.restored', actor, metadata } as const;
-    await appendAuditEvent(tx, 'database', randomUUID(), event, now);
-    await sealDatabase(tx);
-    return settlement;
-  }, TRANSACTION);
+  const settlement = await db.$transaction(
+    async (tx) => settle(tx, recovery, evidence),
+    TRANSACTION,
+  );
+  // Whatever still runs on another copy finds the next number taken, and closes.
+  if ((await shipAll(db, writer, config)) === 'superseded') {
+    throw new EvidenceRefusedError(
+      'Something else has added to the archive meanwhile. Stop whatever still uses another copy of ' +
+        'this database, restore the backup again, and recover it.',
+    );
+  }
+  await db.$transaction((tx) => sealDatabase(tx));
+  return settlement;
 }
 
-/** Gives back the addresses that were removed after the backup, as hashes. */
-async function importRecord(tx: Tx, from: RevocationRecord): Promise<Set<string>> {
-  const skipDuplicates = true;
-  const learned = new Set<string>();
-  await tx.retiredIdentity.createMany({ data: from.retiredIdentities, skipDuplicates });
-  // One the backup knows of may since have been given to somebody else.
-  for (const { addressHash, ...removal } of from.removedAddresses) {
-    const known = await tx.removedAddress.findUnique({ where: { addressHash } });
-    if (known !== null && known.removedAt >= new Date(removal.removedAt)) continue;
-    learned.add(addressHash);
-    await tx.removedAddress.upsert({
-      where: { addressHash },
-      create: { addressHash, ...removal },
-      update: removal,
-    });
-  }
-  const accounts = await tx.user.findMany({
-    where: { id: { in: from.formerWorkAddresses.map(({ userId }) => userId) } },
-    select: { id: true },
+async function settle(tx: Tx, recovery: Recovery, evidence: Evidence): Promise<Settlement> {
+  const { environment } = recovery.config;
+  const state = await lockJournal(tx);
+  const changes = await importJournal(tx, state, evidence, environment);
+
+  const now = new Date();
+  const actor = await resolveActor(tx, {
+    subject: 'system:restoration',
+    displayName: 'Witness Restoration',
+    kind: 'system',
+    roles: [],
   });
-  const here = new Set(accounts.map(({ id }) => id));
-  await tx.formerWorkAddress.createMany({
-    data: from.formerWorkAddresses.filter(({ userId }) => here.has(userId)),
-    skipDuplicates,
-  });
-  return learned;
+
+  // Nobody is signed in, and no link opens anything, until it is made afresh.
+  await tx.authLoginAttempt.deleteMany();
+  await tx.authSession.deleteMany();
+  await revokeSessionLinks(tx, actor, now);
+
+  const what = new Changes(changes);
+  const removed = await importRemovals(tx, what);
+  const settlement = {
+    changesApplied: changes.length,
+    signInsRemoved: await removeSignIns(tx, removed, actor, now, recovery.quarantineDays),
+    accessReduced: await reduceAccess(tx, what, actor, now),
+    invitationsRevoked: await revokeInvitations(tx, actor, now),
+    // First, so that nothing is spent on what goes anyway.
+    erasuresRepeated: await repeatErasures(tx, what, actor, now),
+    restrictionsApplied: await restrictAgain(tx, what, actor, now),
+    accountsWithoutSignIn: await tx.user.count({
+      where: { accountState: 'active', identityLinks: { none: {} } },
+    }),
+  };
+  const metadata = {
+    ...Object.fromEntries(Object.entries(settlement).map(([key, n]) => [key, String(n)])),
+    segment: String(evidence.last.number),
+    archivedAt: evidence.last.at,
+    stoppedAt: recovery.stoppedAt.toISOString(),
+  };
+  const event = { action: 'database.restored', actor, metadata } as const;
+  await appendAuditEvent(tx, 'database', randomUUID(), event, now);
+  return settlement;
 }
 
 /**
- * Takes retired identities off again, and removed addresses off whatever is
- * left. An address that a sign-in still has at the provider comes back when it
- * is next used, as it always does.
+ * Continues this database's own journal with the archive's, and returns what
+ * was new. The changes made here follow after it, once this commits.
  */
-async function removeSignIns(
+async function importJournal(
   tx: Tx,
-  removed: ReadonlySet<string>,
-  actor: Actor,
-  now: Date,
-  quarantineDays: number,
-): Promise<number> {
-  const wasRemoved = (email: string | null) => email !== null && removed.has(sha256(email));
-  const retired = new Set(
-    (await tx.retiredIdentity.findMany()).map((one) => `${one.provider} ${one.providerSubject}`),
-  );
-  const affected = new Map<string, string | null>();
-  let count = 0;
-  for (const link of await tx.identityLink.findMany({ orderBy: { id: 'asc' } })) {
-    if (retired.has(`${link.provider} ${link.providerSubject}`)) {
-      await tx.identityLink.delete({ where: { id: link.id } });
-      const event = removeIdentityLink(
-        { ...link, id: toIdentityLinkId(link.id), userId: toUserId(link.userId) },
-        actor,
+  state: JournalState,
+  { entries, last, lastHash }: Evidence,
+  environment: string,
+): Promise<ReturnType<typeof changeIn>[]> {
+  const own = await tx.securityJournalEntry.findMany({
+    where: { sequence: { in: entries.map(({ sequence }) => BigInt(sequence)) } },
+    select: { sequence: true, hash: true },
+  });
+  const known = new Map(own.map(({ sequence, hash }) => [Number(sequence), hash]));
+  let head = { sequence: Number(state.sequence), hash: state.hash };
+  const fresh: (typeof entries)[number][] = [];
+  for (const entry of entries) {
+    if (entry.sequence <= head.sequence) {
+      if (fresh.length === 0 && known.get(entry.sequence) === entry.hash) continue;
+      throw new EvidenceRefusedError(
+        `Entry ${entry.sequence} of the journal is not the same here: this database went its own ` +
+          'way. Restore the backup again, or another one, and recover that.',
       );
-      const metadata = { ...event.metadata, reason: REASON };
-      await appendAuditEvent(tx, 'user', link.userId, { ...event, metadata }, now);
-      count += 1;
-    } else if (wasRemoved(link.email)) {
-      await tx.identityLink.update({ where: { id: link.id }, data: { email: null } });
-    } else {
-      continue;
     }
-    affected.set(link.userId, link.email);
+    if (!follows(entry, head)) {
+      throw new EvidenceRefusedError(
+        `Entry ${head.sequence + 1} of the journal is missing or was altered.`,
+      );
+    }
+    fresh.push(entry);
+    head = entry;
   }
-  // Including accounts that nobody had signed in to when the backup was taken:
-  // whoever is given the address next must not find one waiting.
-  for (const { id, email, notificationEmail } of await tx.user.findMany({
-    select: { id: true, email: true, notificationEmail: true },
-  })) {
-    if (affected.has(id)) continue;
-    const gone = [email, notificationEmail].find(wasRemoved);
-    if (gone !== undefined) affected.set(id, gone);
+  if (head.sequence < last.head.sequence) {
+    throw new EvidenceRefusedError(
+      `The journal had ${last.head.sequence} entries, and only ${head.sequence} arrived.`,
+    );
   }
-  for (const [userId, address] of affected) {
-    const others = await tx.identityLink.findMany({
-      where: { userId, personal: true, email: { not: null } },
-      orderBy: [{ linkedAt: 'asc' }, { id: 'asc' }],
+  const changes = fresh.map((entry) => changeIn(entry, environment));
+  let previousHash = state.hash;
+  for (let from = 0; from < fresh.length; from += 1000) {
+    await tx.securityJournalEntry.createMany({
+      data: fresh.slice(from, from + 1000).map(({ sequence, hash, body }) => {
+        const row = { sequence, previousHash, hash, body };
+        previousHash = hash;
+        return row;
+      }),
     });
-    const change = { removed: address, fallback: others[0]?.email ?? null, quarantineDays };
-    await settleAddresses(tx, userId, change, actor, now);
   }
-  return count;
-}
-
-async function endMemberships(
-  tx: Tx,
-  from: RevocationRecord,
-  actor: Actor,
-  now: Date,
-): Promise<number> {
-  let count = 0;
-  for (const { id, state } of from.organisationMemberships) {
-    const row = await tx.organisationMembership.findUnique({ where: { id } });
-    if (row === null || NOT_USABLE.includes(row.state)) continue;
-    await tx.organisationMembership.update({ where: { id }, data: { state, updatedAt: now } });
-    await record(tx, 'organisation_membership', id, row.state, state, actor, now);
-    count += 1;
-  }
-  for (const { id, state } of from.workspaceMemberships) {
-    const row = await tx.workspaceMembership.findUnique({ where: { id } });
-    if (row === null || NOT_USABLE.includes(row.state)) continue;
-    await tx.workspaceMembership.update({ where: { id }, data: { state, updatedAt: now } });
-    await record(tx, 'workspace_membership', id, row.state, state, actor, now);
-    count += 1;
-  }
-  return count;
+  await tx.$executeRaw`DELETE FROM "database_seal"`;
+  await tx.securityJournalState.update({
+    where: { id: 1 },
+    data: {
+      incarnation: randomUUID(),
+      sequence: head.sequence,
+      hash: head.hash,
+      segment: last.number,
+      segmentHash: lastHash,
+      // What only this database has is sent next.
+      archivedSequence: Math.max(entries.at(-1)?.sequence ?? 0, Number(state.archivedSequence)),
+      confirmedAt: null,
+      pending: null,
+      supersededAt: null,
+      graphStaleSince: new Date(),
+    },
+  });
+  return changes;
 }
 
 /** All that wait, whatever is known of them. Administrators send again what they still mean. */
@@ -329,7 +244,9 @@ async function revokeInvitations(tx: Tx, actor: Actor, now: Date): Promise<numbe
   for (const { id, state } of waiting) {
     const data = { state: 'revoked', updatedAt: now };
     await tx.organisationMembership.update({ where: { id }, data });
-    await record(tx, 'organisation_membership', id, state, 'revoked', actor, now);
+    const metadata = { from: state, to: 'revoked', reason: REASON };
+    const event = { action: 'organisation_membership.state_changed', actor, metadata } as const;
+    await appendAuditEvent(tx, 'organisation_membership', id, event, now);
   }
   return pending.length + waiting.length;
 }
@@ -365,21 +282,4 @@ async function revokeSessionLinks(tx: Tx, actor: Actor, now: Date): Promise<void
     } as const;
     await appendAuditEvent(tx, 'session_participant', participantId, event, now);
   }
-}
-
-function record(
-  tx: Tx,
-  subject: AuditSubjectType & ('organisation_membership' | 'workspace_membership'),
-  id: string,
-  from: string,
-  to: string,
-  actor: Actor,
-  now: Date,
-): Promise<void> {
-  const event: PendingAuditEvent = {
-    action: `${subject}.state_changed`,
-    actor,
-    metadata: { from, to, reason: REASON },
-  };
-  return appendAuditEvent(tx, subject, id, event, now);
 }

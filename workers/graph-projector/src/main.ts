@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import neo4j from 'neo4j-driver';
 import pg from 'pg';
 
+import { graphIsStale, whyNot, type Access } from './access.js';
 import { loadConfig } from './config.js';
 import {
   countErased,
@@ -125,13 +126,36 @@ export async function projectErasure(
   }
 }
 
+let said: string | null = null;
+
+/** Says so once when that changes, and not on every poll. */
+export async function mayWork(pool: pg.Pool, access: Access): Promise<boolean> {
+  let reason: string | null;
+  try {
+    reason =
+      (await whyNot(pool, access)) ??
+      ((await graphIsStale(pool)) ? 'the graph has to be rebuilt after a recovery' : null);
+  } catch (error) {
+    reason = describeFailure(error);
+  }
+  if (reason !== said) {
+    if (reason === null) console.warn('[graph-projector] working again');
+    else console.error(`[graph-projector] not working on this database: ${reason}`);
+    said = reason;
+  }
+  return reason === null;
+}
+
 async function tick(
   pool: pg.Pool,
   driver: neo4j.Driver,
   config: ReturnType<typeof loadConfig>,
 ): Promise<void> {
+  if (!(await mayWork(pool, config.access))) return;
   const items = await fetchPendingOutbox(pool, DESTINATION, config.batchSize);
   for (const item of items) {
+    // Asked for each: the database may close while a batch is worked on.
+    if (!(await mayWork(pool, config.access))) return;
     const isConfirmedAssertion = item.eventType.endsWith(CONFIRMED_EVENT_TYPE_SUFFIX);
     const isEntityMerged = item.eventType.endsWith(ENTITY_MERGED_EVENT_TYPE_SUFFIX);
     const isErasure = item.eventType.endsWith(ASSERTIONS_ERASED_EVENT_TYPE_SUFFIX);

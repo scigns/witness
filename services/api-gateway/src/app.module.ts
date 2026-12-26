@@ -5,7 +5,7 @@
  * actually running?" has one answer in one file (ADR-0003).
  */
 
-import { Module } from '@nestjs/common';
+import { Module, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
 
 import { loadConfigOrExit, type WitnessConfig } from '@witness/config';
 
@@ -60,7 +60,9 @@ import { S3StorageAdapter } from './storage/s3-storage.adapter.js';
 import { StoragePort } from './storage/storage.port.js';
 import { HealthController } from './health/health.controller.js';
 import { ConcurrencyLimiter } from './infrastructure/concurrency-limiter.js';
+import { AccessGate, AccessGateMiddleware } from './infrastructure/access-gate.js';
 import { JobRecoveryService } from './infrastructure/job-recovery.service.js';
+import { SecurityJournalService } from './security-journal/security-journal.service.js';
 import { PrismaService } from './infrastructure/prisma.service.js';
 import { OrganisationInvitationsController } from './organisation-invitations/organisation-invitations.controller.js';
 import { OrganisationInvitationsService } from './organisation-invitations/organisation-invitations.service.js';
@@ -209,6 +211,8 @@ import { MailerService } from './infrastructure/mailer.js';
   ],
   providers: [
     PrismaService,
+    AccessGate,
+    SecurityJournalService,
     JobRecoveryService,
     {
       provide: ConcurrencyLimiter,
@@ -364,4 +368,8 @@ import { MailerService } from './infrastructure/mailer.js';
     },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(AccessGateMiddleware).exclude('health', 'ready').forRoutes('*');
+  }
+}

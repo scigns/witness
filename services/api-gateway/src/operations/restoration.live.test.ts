@@ -9,8 +9,16 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
+import {
+  cpSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +30,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SignInsService } from '../authn/sign-ins.service.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
 import { liveSession, type LiveSession } from '../../test/live-session.js';
-import { recordRevocations, settleRestoredDatabase, type RevocationRecord } from './restoration.js';
+import { resolveActor } from '../infrastructure/actor.helper.js';
+import { planErasure } from '../retention/erasure-plan.js';
+import { carryOut } from '../retention/erasure.service.js';
+import { signSegment, type Segment } from '../security-journal/segment.js';
 
 const url = process.env['DATABASE_URL'] ?? '';
 const reachable = await (async () => {
@@ -55,6 +66,24 @@ const DEPLOYED = {
   WITNESS_PUBLIC_URL: 'https://witness.invalid',
   WITNESS_OIDC_REDIRECT_URI: 'https://api.witness.invalid/api/v1/auth/callback',
 };
+const DEVELOPMENT = { WITNESS_DEPLOYMENT_PROFILE: 'development' };
+const ENVIRONMENT = 'rehearsal-tests';
+const CONSENT_TEMPLATE = {
+  ...{ familyId: randomUUID(), name: 'Consent', purpose: 'Test', version: 1, status: 'active' },
+  ...{ plainLanguageSummary: 'Test', categories: [] },
+};
+const newKey = () =>
+  generateKeyPairSync('ed25519')
+    .privateKey.export({ format: 'der', type: 'pkcs8' })
+    .toString('base64');
+
+async function until(met: () => Promise<boolean>): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (await met()) return;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error('It did not happen.');
+}
 
 /** Fails with what the command said, not only that it did. */
 function succeeded(result: { readonly ok: boolean; readonly said: string }): void {
@@ -67,6 +96,21 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
   const databases: string[] = [];
   const clients: PrismaClient[] = [];
   const running: ChildProcess[] = [];
+  const signingKey = newKey();
+  const archiveAt = (path: string) => ({
+    WITNESS_ENVIRONMENT_ID: ENVIRONMENT,
+    WITNESS_SECURITY_ARCHIVE_KIND: 'directory',
+    WITNESS_SECURITY_ARCHIVE_DIRECTORY: path,
+    WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: signingKey,
+  });
+  /** What went off the host. Each recovery here gets a copy of its own. */
+  const sent = join(folder, 'archive');
+  const copyOfArchive = (label: string) => {
+    const path = join(folder, label);
+    cpSync(sent, path, { recursive: true });
+    return path;
+  };
+  const segmentsIn = (path: string) => readdirSync(join(path, ENVIRONMENT)).sort();
 
   const at = (name: string) => {
     const there = new URL(url);
@@ -85,7 +129,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     return db as unknown as PrismaService;
   };
 
-  function command(file: string, args: string[], database: string, input?: string, env = {}) {
+  function command(file: string, args: string[], database: string, env = {}) {
     const inOps = file.endsWith('.sh');
     const result = spawnSync(
       inOps ? 'bash' : process.execPath,
@@ -93,8 +137,12 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       {
         cwd: PACKAGE,
         encoding: 'utf8',
-        input,
-        env: { ...process.env, ...env, DATABASE_URL: inOps ? plain(database) : at(database) },
+        env: {
+          ...process.env,
+          ...archiveAt(sent),
+          ...env,
+          DATABASE_URL: inOps ? plain(database) : at(database),
+        },
       },
     );
     return {
@@ -103,7 +151,19 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       out: result.stdout,
     };
   }
-  const check = (database: string) => command('check-database.js', ['--deployed'], database);
+  const check = (database: string) => command('check-database.js', [], database);
+  const enrol = (database: string, path: string) => {
+    const env = archiveAt(path);
+    expect(command('enrol-database.js', ['--in-use', '?'], database, env).ok).toBe(false);
+    const { out } = command('enrol-database.js', ['--describe'], database, env);
+    const { lastActivity } = JSON.parse(out) as { lastActivity: string };
+    return command('enrol-database.js', ['--in-use', lastActivity], database, env);
+  };
+  const recover = (database: string, path: string, stopped = stoppedAt, env = {}) =>
+    command('recover-database.js', ['--stopped-at', stopped], database, {
+      ...archiveAt(path),
+      ...env,
+    });
 
   async function create(label: string): Promise<string> {
     const name = `witness_restore_${label}_${run}`;
@@ -121,9 +181,9 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     });
     if (result.status !== 0) throw new Error(result.stderr);
   }
-  const restoreInto = async (label: string) => {
+  const restoreInto = async (label: string, from = archive) => {
     const name = await create(label);
-    const restored = command('restore.sh', [archive], name);
+    const restored = command('restore.sh', [from], name);
     succeeded(restored);
     return name;
   };
@@ -139,6 +199,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       cwd: PACKAGE,
       env: {
         ...process.env,
+        ...archiveAt(sent),
         ...env,
         DATABASE_URL: at(database),
         WITNESS_API_PORT: String(port),
@@ -155,10 +216,10 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
         (response) => response.ok,
         () => false,
       );
-      if (up) return { base, port, up: true, code: null, said: () => said };
+      if (up) return { base, up: true, code: null, said: () => said, stop: () => void api.kill() };
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    return { base, port, up: false, code: api.exitCode, said: () => said };
+    return { base, up: false, code: api.exitCode, said: () => said, stop: () => void api.kill() };
   }
 
   /** The whole sign-in, as an identity at the development provider. */
@@ -180,15 +241,28 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
   let live: string;
   let atWork: LiveSession;
   let atHome: LiveSession;
-  let early: RevocationRecord;
-  let recorded: string;
+  let stoppedAt: string;
+  const [sessionId, erasedId, participantId, consentId] = [
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+  ];
+  const [evidenceId, secretId, entityId, roleId] = [
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+  ];
   let joinedAtWork: string;
   const subjects: Record<string, string> = {};
 
   beforeAll(async () => {
     live = await create('live');
     migrate(live);
-    // Empty and just made, so it is known not to be a copy.
+    // Even an empty one is served only once the archive knows of it.
+    expect(check(live).said).toContain('not enrolled');
+    succeeded(enrol(live, sent));
     succeeded(check(live));
 
     const db = connect(live);
@@ -236,9 +310,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
         updatedAt: now,
       })),
     });
-    early = await recordRevocations(db);
-    // The backup knows of something that happened after that record.
-    await new SignInsService(db).setNotified(ana, atHome.token, atHome.signInId);
+    await somethingSaid(db);
 
     const taken = command('backup.sh', [folder], live);
     succeeded(taken);
@@ -266,10 +338,95 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       where: { invitedEmail: mail('cancelled') },
       data: { status: 'revoked' },
     });
-    const written = command('record-revocations.js', [], live);
-    succeeded(written);
-    recorded = written.out;
+    await db.roleAssignment.update({ where: { id: roleId }, data: { role: 'reader' } });
+    await db.participantConsentRecord.update({
+      where: { id: consentId },
+      data: { withdrawnAt: new Date(), withdrawalReason: 'Private reason' },
+    });
+    await db.evidence.update({ where: { id: evidenceId }, data: { withdrawnAt: new Date() } });
+    await db.knowledgeEntity.update({
+      where: { id: entityId },
+      data: { communityRestrictionId: randomUUID(), sensitivityClass: 'restricted' },
+    });
+    await db.coDesignSession.update({
+      where: { id: sessionId },
+      data: { retentionHoldReason: 'Private reason' },
+    });
+    await db.$transaction(async (tx) => {
+      const actor = await resolveActor(tx, {
+        subject: `user:${ben}`,
+        displayName: 'ben',
+        kind: 'human',
+        roles: [],
+      });
+      const type = 'co_design_session';
+      const plan = await planErasure(tx, workspaceId, type, erasedId, `user:${ben}`, true);
+      await carryOut(tx, randomUUID(), type, erasedId, plan, actor, new Date());
+    });
+    // As the API does while it runs.
+    succeeded(command('ship-journal.js', [], live));
+    stoppedAt = new Date().toISOString();
   }, 180_000);
+
+  /** A session with a participant, and another that will be erased. */
+  async function somethingSaid(db: PrismaService) {
+    const now = new Date();
+    const within = { organisationId, workspaceId };
+    const { id: createdById } = await resolveActor(db, {
+      subject: `user:${ben}`,
+      displayName: 'ben',
+      kind: 'human',
+      roles: [],
+    });
+    for (const id of [sessionId, erasedId]) {
+      await db.coDesignSession.create({
+        data: {
+          ...{ ...within, id, title: 'Session', purpose: 'Test', sessionType: 'workshop' },
+          ...{ deliveryMode: 'online', primaryFacilitatorId: ben, status: 'closed' },
+          participantVisibility: 'facilitators_only',
+        },
+      });
+    }
+    await db.sessionParticipant.create({
+      data: {
+        ...{ ...within, id: participantId, sessionId, displayName: 'Mere' },
+        ...{ participantType: 'community', participationMode: 'online', identityMode: 'named' },
+        ...{ identityVisibility: 'facilitators_only', invitationStatus: 'accepted' },
+        ...{ attendanceStatus: 'present', consentStatusSummary: 'granted' },
+      },
+    });
+    const templateId = randomUUID();
+    await db.consentTemplate.create({
+      data: { ...within, id: templateId, ...CONSENT_TEMPLATE },
+    });
+    await db.participantConsentRecord.create({
+      data: {
+        ...{ ...within, id: consentId, sessionId, participantId, consentTemplateId: templateId },
+        ...{ templateVersion: 1, categoryDecisions: {}, captureMethod: 'verbal', capturedAt: now },
+      },
+    });
+    for (const [id, session, content] of [
+      [evidenceId, sessionId, 'What Mere said'],
+      [secretId, erasedId, 'What was erased'],
+    ] as const) {
+      await db.evidence.create({
+        data: {
+          ...{ ...within, id, sessionId: session, evidenceType: 'quote', title: 'T', content },
+          ...{ capturedAt: now, attributionMode: 'unattributed' },
+          identityVisibility: 'facilitators_only',
+        },
+      });
+    }
+    await db.knowledgeEntity.create({
+      data: {
+        ...{ ...within, id: entityId, entityType: 'concept', canonicalLabel: 'Place' },
+        ...{ ontologyVersion: '1', createdById },
+      },
+    });
+    await db.roleAssignment.create({
+      data: { id: roleId, scopeType: 'workspace', workspaceId, userId: ana, role: 'facilitator' },
+    });
+  }
 
   afterAll(async () => {
     for (const api of running) api.kill();
@@ -282,33 +439,39 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     rmSync(folder, { recursive: true, force: true });
   }, 60_000);
 
-  it('is not served until it is settled, by whatever means it was restored', async () => {
+  it('is not served until it is recovered, by whatever means it was restored', async () => {
     const name = await restoreInto('unsettled');
     const db = connect(name);
     // The backup is from when the work sign-in still opened the account.
     expect(await db.identityLink.count({ where: { id: atWork.signInId } })).toBe(1);
     expect(await db.authSession.count({ where: { id: atWork.sessionId } })).toBe(1);
 
-    const checked = check(name);
-    expect(checked.ok).toBe(false);
-    expect(checked.said).toContain('is not settled');
+    expect(check(name).said).toContain('is not settled');
     const api = await start(name, DEPLOYED);
     expect(api).toMatchObject({ up: false, code: 1 });
     expect(api.said()).toContain('is not settled');
-    // Migrating it does not make it look like a new one.
+    // Migrating it does not make it look like a new one, and it cannot be enrolled as one.
     migrate(name);
+    expect(check(name).ok).toBe(false);
+    const again = command('enrol-database.js', ['--in-use', '?'], name);
+    expect(again.said).toContain('was enrolled before');
     expect(check(name).ok).toBe(false);
   }, 60_000);
 
-  it('gives nobody back a sign-in, session, membership or invitation that was revoked', async () => {
+  it('gives nothing back that was revoked, withdrawn, restricted or erased', async () => {
     const name = await restoreInto('settled');
-    const settled = command('settle-restored-database.js', [], name, recorded);
+    const path = copyOfArchive('settled');
+    const settled = recover(name, path);
     succeeded(settled);
-    expect(JSON.parse(settled.out)).toEqual({
+    expect(JSON.parse(settled.out)).toMatchObject({
       signInsRemoved: 1,
+      // Ben's membership, and Ana's role.
+      accessReduced: 2,
       // Both of the workspace's, and the organisation's own.
       invitationsRevoked: 3,
-      membershipsEnded: 1,
+      erasuresRepeated: 1,
+      // Consent, evidence, a community's restriction and a hold.
+      restrictionsApplied: 4,
       accountsWithoutSignIn: 0,
     });
     succeeded(check(name));
@@ -320,7 +483,6 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       await db.organisationMembership.findMany({
         where: { organisationId },
         select: { userId: true, state: true },
-        orderBy: { state: 'asc' },
       }),
     ).toEqual(
       expect.arrayContaining([
@@ -329,17 +491,55 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
         { userId: invited, state: 'revoked' },
       ]),
     );
+    expect(await db.roleAssignment.findUnique({ where: { id: roleId } })).toMatchObject({
+      role: 'reader',
+    });
     // Nothing was moved: the account keeps its own remaining sign-in, and its id.
     expect(await db.identityLink.findMany({ where: { userId: ana } })).toMatchObject([
       { id: atHome.signInId, personal: true },
     ]);
     expect(await db.user.findUniqueOrThrow({ where: { id: ana } })).toMatchObject({ email: null });
-    const [event] = await db.auditEvent.findMany({ where: { subjectType: 'database' } });
-    expect(event).toMatchObject({ action: 'database.restored', metadata: { signInsRemoved: '1' } });
 
-    // The API starts on it, and the old ways in are closed over HTTP too.
-    const api = await start(name, { WITNESS_DEPLOYMENT_PROFILE: 'development' });
-    expect(api.up).toBe(true);
+    // What participants and communities decided.
+    expect(
+      await db.participantConsentRecord.findUnique({ where: { id: consentId } }),
+    ).toMatchObject({ withdrawnAt: expect.any(Date) });
+    expect(await db.sessionParticipant.findUnique({ where: { id: participantId } })).toMatchObject({
+      consentStatusSummary: 'withdrawn',
+    });
+    expect(await db.evidence.findUnique({ where: { id: evidenceId } })).toMatchObject({
+      withdrawnAt: expect.any(Date),
+    });
+    expect(await db.knowledgeEntity.findUnique({ where: { id: entityId } })).toMatchObject({
+      communityRestrictionId: expect.any(String),
+      sensitivityClass: 'restricted',
+    });
+    const held = await db.coDesignSession.findUniqueOrThrow({ where: { id: sessionId } });
+    expect(held.retentionHoldReason).toContain('after a restoration');
+    // What was erased, and the entry that says so, which cites the first time.
+    expect(await db.coDesignSession.count({ where: { id: erasedId } })).toBe(0);
+    expect(await db.evidence.count({ where: { id: secretId } })).toBe(0);
+    const [erased] = await db.auditEvent.findMany({
+      where: { action: 'co_design_session.erased', subjectId: erasedId },
+      include: { actor: true },
+    });
+    expect(erased).toMatchObject({
+      actor: { subject: 'system:restoration' },
+      metadata: { repeatsPlanDigest: expect.any(String), firstConfirmedAt: expect.any(String) },
+    });
+    const [event] = await db.auditEvent.findMany({ where: { action: 'database.restored' } });
+    expect(event).toMatchObject({ metadata: { signInsRemoved: '1', erasuresRepeated: '1' } });
+
+    // Deployed, it starts on it, and says so to the archive.
+    const before = segmentsIn(path).length;
+    const deployed = await start(name, { ...DEPLOYED, ...archiveAt(path) });
+    expect(deployed.up, deployed.said()).toBe(true);
+    expect(segmentsIn(path).length).toBeGreaterThan(before);
+    deployed.stop();
+
+    // The old ways in are closed over HTTP too.
+    const api = await start(name, DEVELOPMENT);
+    expect(api.up, api.said()).toBe(true);
     for (const { token } of [atWork, atHome]) {
       const { status } = await fetch(`${api.base}/api/v1/me`, {
         headers: { authorization: `Bearer ${token}` },
@@ -366,54 +566,276 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     });
     expect(await me.json()).toMatchObject({ id: ana, personalAccess: 'open' });
 
-    // Copied once more, it is a restored backup again.
-    const second = await create('second');
+    // A second disaster: the backup of the recovered one is recovered in turn,
+    // and so is the first backup, over both histories.
     const again = join(folder, 'again');
-    expect(command('backup.sh', [again], name).ok).toBe(true);
-    const dump = readdirSync(again).find((file) => file.endsWith('.dump'))!;
-    expect(command('restore.sh', [join(again, dump)], second).ok).toBe(true);
-    expect(check(second).said).toContain('is not settled');
-  }, 120_000);
-
-  it('is settled only on evidence from after the backup, or an exact admission that there is none', async () => {
-    const name = await restoreInto('evidence');
-    const db = connect(name);
-    await expect(settleRestoredDatabase(db, early, 90)).rejects.toThrow(/older than the backup/u);
-    expect(command('settle-restored-database.js', [], name, '{"password":"x"}').said.trim()).toBe(
-      'Standard input is not a record of revocations.',
+    succeeded(command('backup.sh', [again], name));
+    const dump = join(
+      again,
+      readdirSync(again).find((file) => file.endsWith('.dump'))!,
     );
-    const asked = command('settle-restored-database.js', ['--unknown-since', '?'], name);
-    expect(asked.ok).toBe(false);
-    expect(check(name).ok).toBe(false);
-    expect(await db.authSession.count()).toBeGreaterThan(0);
+    succeeded(command('ship-journal.js', [], name, archiveAt(path)));
+    for (const [label, from] of [
+      ['second', dump],
+      ['third', archive],
+    ] as const) {
+      const next = await restoreInto(label, from);
+      expect(check(next).said).toContain('is not settled');
+      succeeded(recover(next, path, new Date().toISOString()));
+      succeeded(check(next));
+      expect(await connect(next).coDesignSession.count({ where: { id: erasedId } })).toBe(0);
+    }
+    // The one before it is an old copy from then on, whether or not it was stopped.
+    expect(command('ship-journal.js', [], name, archiveAt(path)).said).toContain('later history');
+    expect(check(name).said).toContain('old copy');
+    const closed = await start(name, { ...DEPLOYED, ...archiveAt(path) });
+    expect(closed).toMatchObject({ up: false, code: 1 });
+  }, 240_000);
 
-    const since = /knows of is (\S+)\.\s*$/u.exec(asked.said)![1]!;
-    expect(command('settle-restored-database.js', ['--unknown-since', since], name).ok).toBe(true);
-    // Even then nobody is signed in and no invitation waits, and it is on record.
-    expect(await db.authSession.count()).toBe(0);
-    expect(await db.workspaceInvitation.count({ where: { status: 'pending' } })).toBe(0);
-    const [event] = await db.auditEvent.findMany({ where: { subjectType: 'database' } });
-    expect(event!.metadata).toMatchObject({ revocationsUnknownSince: since });
-    // The work sign-in is back, as nobody could know, and still opens nothing private.
-    expect(await db.identityLink.findUnique({ where: { id: atWork.signInId } })).toMatchObject({
-      personal: false,
-      institutional: true,
-    });
+  describe('is refused, and stays closed, when the archive', () => {
+    const last = (path: string) => join(path, ENVIRONMENT, segmentsIn(path).at(-1)!);
+    const rewrite = (file: string, change: (text: string) => string) =>
+      writeFileSync(file, change(readFileSync(file, 'utf8')));
+
+    it.each([
+      [
+        'is empty',
+        (path: string) => rmSync(join(path, ENVIRONMENT), { recursive: true }),
+        'nothing',
+      ],
+      [
+        'lacks its last segment',
+        // It says less than the service must have told it before it stopped.
+        (path: string) => unlinkSync(last(path)),
+        'something is missing',
+      ],
+      [
+        'lacks one in between',
+        (path: string) => unlinkSync(join(path, ENVIRONMENT, segmentsIn(path).at(-2)!)),
+        'is missing',
+      ],
+      [
+        'has one that was cut short',
+        (path: string) => rewrite(last(path), (text) => text.slice(0, text.length / 2)),
+        'is damaged',
+      ],
+      [
+        'has one that was altered',
+        (path: string) => rewrite(last(path), (text) => text.replace('rehearsal', 'Rehearsal')),
+        'not signed',
+      ],
+    ])(
+      '%s',
+      async (_, damage, reason) => {
+        const name = await restoreInto(`refused${databases.length}`);
+        const path = copyOfArchive(name);
+        damage(path);
+        // Long after the last but one segment, as it would be.
+        const late = new Date(Date.now() + 50_000).toISOString();
+        const env = { WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES: '2' };
+        if (reason === 'something is missing') ageArchive(path, 10);
+        const refused = recover(name, path, late, env);
+        expect(refused.ok).toBe(false);
+        expect(refused.said).toContain(reason);
+        expect(check(name).said).toContain('is not settled');
+        const api = await start(name, { ...DEPLOYED, ...archiveAt(path) });
+        expect(api).toMatchObject({ up: false, code: 1 });
+        // As it was: nothing was half applied.
+        expect(await connect(name).authSession.count()).toBeGreaterThan(0);
+      },
+      60_000,
+    );
+
+    /** The last segment, sent `minutes` earlier than it was. */
+    function ageArchive(path: string, minutes: number) {
+      const file = last(path);
+      const { payload } = JSON.parse(readFileSync(file, 'utf8')) as { payload: string };
+      const segment = JSON.parse(payload) as Segment;
+      const at = new Date(new Date(segment.at).getTime() - minutes * 60_000).toISOString();
+      writeFileSync(file, signSegment({ ...segment, at }, signingKey));
+    }
+
+    it('is from another environment, or signed with a key nobody trusts', async () => {
+      const name = await restoreInto('foreign');
+      const path = copyOfArchive('foreign');
+      const elsewhere = recover(name, path, stoppedAt, { WITNESS_ENVIRONMENT_ID: 'rehearsal-x' });
+      expect(elsewhere.said).toContain("not 'rehearsal-x'");
+      const untrusted = recover(name, path, stoppedAt, {
+        WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: newKey(),
+      });
+      expect(untrusted.said).toContain('not signed by a trusted key');
+      // A key that was replaced is still trusted, if it is said to be.
+      const trustedKeys = createPublicKey(
+        createPrivateKey({
+          key: Buffer.from(signingKey, 'base64'),
+          format: 'der',
+          type: 'pkcs8',
+        }),
+      )
+        .export({ format: 'der', type: 'spki' })
+        .toString('base64');
+      succeeded(
+        recover(name, path, stoppedAt, {
+          WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: newKey(),
+          WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: trustedKeys,
+        }),
+      );
+    }, 60_000);
+
+    it('cannot say what is missing, because nobody says when the service stopped', async () => {
+      const name = await restoreInto('undated');
+      expect(command('recover-database.js', [], name).said).toContain('--stopped-at');
+      // The way around that there used to be is gone.
+      const path = copyOfArchive('undated');
+      const args = ['--unknown-since', stoppedAt];
+      expect(command('recover-database.js', args, name, archiveAt(path)).ok).toBe(false);
+      expect(check(name).ok).toBe(false);
+    }, 60_000);
+  });
+
+  it('cannot be passed off as an installation that is enrolled for the first time', async () => {
+    // From before there was an archive, as far as the database itself knows.
+    const name = await create('early');
+    migrate(name);
+    const refused = enrol(name, copyOfArchive('early'));
+    expect(refused.ok).toBe(false);
+    expect(refused.said).toContain('not its first enrolment');
+    expect(check(name).said).toContain('not enrolled');
+    expect(recover(name, sent).said).toContain('before the database was enrolled');
+    // Where there is no history yet, it is a first time.
+    succeeded(enrol(name, join(folder, 'early-new')));
+    succeeded(check(name));
   }, 60_000);
 
-  it('is recorded without any name or address', () => {
-    for (const secret of ['ana', 'ben', 'agency.example', 'home.example', 'Host']) {
-      expect(recorded).not.toContain(secret);
+  it('tells an old state of the server’s own files, which looks just like the current one', async () => {
+    const name = await create('snapshot');
+    migrate(name);
+    const path = join(folder, 'snapshot');
+    succeeded(enrol(name, path));
+    const db = connect(name);
+    // Such a copy keeps its seal, so only what is outside the database can tell.
+    const then = await db.securityJournalState.findUniqueOrThrow({ where: { id: 1 } });
+    const userId = randomUUID();
+    await db.user.create({ data: { id: userId, displayName: 'x', accountState: 'active' } });
+    const api = await start(name, { ...DEPLOYED, ...archiveAt(path) });
+    expect(api.up, api.said()).toBe(true);
+    // Not found, rather than closed.
+    const status = async () => (await fetch(`${api.base}/api/v1/me`)).status;
+    expect(await status()).toBe(401);
+    await db.user.update({ where: { id: userId }, data: { accountState: 'suspended' } });
+    // Sent within moments, and by nobody's asking.
+    const suspended = () =>
+      segmentsIn(path).some((file) =>
+        readFileSync(join(path, ENVIRONMENT, file), 'utf8').includes('suspended'),
+      );
+    await until(async () => suspended());
+
+    // The files are put back under it.
+    await db.$executeRawUnsafe('ALTER TABLE "security_journal" DISABLE TRIGGER USER');
+    await db.$executeRawUnsafe(
+      `DELETE FROM "security_journal" WHERE "sequence" > ${then.sequence}`,
+    );
+    await db.$executeRawUnsafe('ALTER TABLE "security_journal" ENABLE TRIGGER USER');
+    await db.securityJournalState.update({
+      where: { id: 1 },
+      data: { ...then, confirmedAt: null },
+    });
+    await until(async () => (await status()) === 503);
+    expect(await (await fetch(`${api.base}/api/v1/me`)).json()).toMatchObject({
+      error: { code: 'ACCESS_RESTRICTED' },
+    });
+    expect((await fetch(`${api.base}/health`)).status).toBe(200);
+    await until(async () => check(name).said.includes('old copy'));
+    api.stop();
+    const next = await start(name, { ...DEPLOYED, ...archiveAt(path) });
+    expect(next).toMatchObject({ up: false, code: 1 });
+    // It is recovered like any other.
+    succeeded(recover(name, path, new Date().toISOString()));
+    succeeded(check(name));
+  }, 120_000);
+
+  it('is rehearsed on a copy, and only on one', async () => {
+    expect(command('rehearse-recovery.js', [], live).said).toContain('only runs in');
+    const db = new PrismaClient();
+    await db.$executeRawUnsafe('DROP DATABASE IF EXISTS "witness_rehearsal" WITH (FORCE)');
+    await db.$executeRawUnsafe('CREATE DATABASE "witness_rehearsal"');
+    await db.$disconnect();
+    databases.push('witness_rehearsal');
+    succeeded(command('restore.sh', [archive], 'witness_rehearsal'));
+    const before = segmentsIn(sent).length;
+    const rehearsed = command('rehearse-recovery.js', [], 'witness_rehearsal');
+    succeeded(rehearsed);
+    expect(JSON.parse(rehearsed.out)).toMatchObject({ changesApplied: 1, accessReduced: 1 });
+    // It wrote nothing to the real archive, and opened nothing.
+    expect(segmentsIn(sent)).toHaveLength(before);
+    expect(check('witness_rehearsal').ok).toBe(false);
+  }, 60_000);
+
+  it('is served only while the archive answers', async () => {
+    const name = await create('silent');
+    migrate(name);
+    const path = join(folder, 'silent');
+    succeeded(enrol(name, path));
+    // A folder that cannot be made.
+    const nowhere = join(archive, 'nowhere');
+    const api = await start(name, { ...DEPLOYED, ...archiveAt(nowhere) });
+    expect(api).toMatchObject({ up: false, code: 1 });
+    expect(api.said()).toContain('could not be asked');
+
+    const other = await start(name, { ...DEPLOYED, ...archiveAt(path) });
+    expect(other.up, other.said()).toBe(true);
+    // Longer ago than is allowed, with no way to send again.
+    rmSync(path, { recursive: true });
+    writeFileSync(path, '');
+    await connect(name)
+      .$executeRaw`UPDATE "security_journal_state" SET "confirmed_at" = now() - interval '1 hour'`;
+    await until(async () => (await fetch(`${other.base}/api/v1/me`)).status === 503);
+    const ready = (await (await fetch(`${other.base}/ready`)).json()) as {
+      components: Record<string, { status: string }>;
+    };
+    expect(ready.components['schema']!.status).toBe('down');
+  }, 60_000);
+
+  it('is written down in order, without any name, address or reason', async () => {
+    const db = connect(live);
+    const all = segmentsIn(sent)
+      .map((file) => readFileSync(join(sent, ENVIRONMENT, file), 'utf8'))
+      .join('\n');
+    for (const secret of [
+      'ana',
+      'ben',
+      'agency.example',
+      'home.example',
+      'Host',
+      'Private',
+      'Mere',
+    ]) {
+      expect(all).not.toMatch(new RegExp(`\\b${secret}\\b`, 'u'));
     }
-  });
+    const entries = await db.securityJournalEntry.findMany({ orderBy: { sequence: 'asc' } });
+    expect(entries.map(({ sequence }) => Number(sequence))).toEqual(entries.map((_, i) => i + 1));
+    // Not by the service either.
+    await expect(db.securityJournalEntry.updateMany({ data: { body: '{}' } })).rejects.toThrow(
+      /only ever added to/u,
+    );
+    await expect(db.securityJournalEntry.deleteMany()).rejects.toThrow(/only ever added to/u);
+    await expect(db.$executeRaw`TRUNCATE "security_journal"`).rejects.toThrow(/only ever added/u);
+    // Whoever looks after the archive can check it without the database.
+    const verified = command('verify-archive.js', ['--retention-days', '30'], live);
+    expect(JSON.parse(verified.out)).toMatchObject({
+      entries: entries.length,
+      shortcomings: [expect.stringContaining('folder')],
+    });
+  }, 60_000);
 
   it('leaves the database as it was if the archive turns out to be damaged', async () => {
     const name = await create('damaged');
     migrate(name);
     const whole = readFileSync(archive);
+    succeeded(enrol(name, join(folder, 'damaged')));
     const damaged = join(folder, 'damaged.archive');
     writeFileSync(damaged, whole.subarray(0, Math.floor(whole.length * 0.9)));
-    const over = command('restore.sh', [damaged], name, undefined, {
+    const over = command('restore.sh', [damaged], name, {
       WITNESS_RESTORE_CONFIRM: name,
     });
     expect(over.ok).toBe(false);
@@ -425,7 +847,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     const name = await restoreInto('busy');
     const db = connect(name);
     await db.$queryRaw`SELECT 1`;
-    const over = command('restore.sh', [archive], name, undefined, {
+    const over = command('restore.sh', [archive], name, {
       WITNESS_RESTORE_CONFIRM: name,
     });
     expect(over.ok).toBe(false);
@@ -462,7 +884,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
         migrate(name);
         await connect(name).$executeRawUnsafe(change);
         // In every profile, a developer's included.
-        const api = await start(name, { WITNESS_DEPLOYMENT_PROFILE: 'development' });
+        const api = await start(name, DEVELOPMENT);
         expect(api).toMatchObject({ up: false, code: 1 });
         expect(api.said()).toContain(reason);
       },
@@ -472,7 +894,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     it('says it is not ready when the database is migrated under it', async () => {
       const name = await create('under');
       migrate(name);
-      const api = await start(name, { WITNESS_DEPLOYMENT_PROFILE: 'development' });
+      const api = await start(name, DEVELOPMENT);
       const schema = async () =>
         (
           (await (await fetch(`${api.base}/ready`)).json()) as {
@@ -484,7 +906,9 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
         `INSERT INTO "_prisma_migrations" ("id", "checksum", "migration_name", "finished_at", "applied_steps_count")
          VALUES ('x', 'x', '29990101000000_from_later', now(), 1)`,
       );
-      expect(await schema()).toBe('down');
+      await until(async () => (await schema()) === 'down');
+      // Every other request is refused as well.
+      expect((await fetch(`${api.base}/api/v1/workspaces`)).status).toBe(503);
     }, 60_000);
 
     it('signs nobody in if it is from before these checks', async () => {

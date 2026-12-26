@@ -78,6 +78,21 @@ export function releaseRetentionHold(type: RetainedType, actor: Actor): PendingA
 }
 
 /**
+ * An erasure that a person confirmed, and that a recovery has to carry out
+ * again because the backup still had the item. It cites their erasure, and
+ * only then may it be other than a person's own act.
+ */
+export interface RepeatedErasure {
+  readonly planDigest: string;
+  readonly confirmedAt: string;
+}
+
+const repeatedFrom = (repeats: RepeatedErasure | null) =>
+  repeats === null
+    ? {}
+    : { repeatsPlanDigest: repeats.planDigest, firstConfirmedAt: repeats.confirmedAt };
+
+/**
  * What is left of an erased item: that it existed, which program it was in,
  * how much went with it, and who confirmed it. Never what it said.
  */
@@ -86,13 +101,14 @@ export function eraseRetainedItem(
   place: { readonly workspaceId: string; readonly erasureId: string },
   erased: Readonly<Record<string, number>>,
   actor: Actor,
+  repeats: RepeatedErasure | null = null,
 ): PendingAuditEvent {
-  if (!isHuman(actor)) throw new HumanConfirmationRequired(actor.kind);
+  if (!isHuman(actor) && repeats === null) throw new HumanConfirmationRequired(actor.kind);
   const counts = Object.entries(erased).map(([kind, count]) => [kind, String(count)]);
   return {
     action: `${type}.erased`,
     actor,
-    metadata: { ...Object.fromEntries(counts), ...place },
+    metadata: { ...Object.fromEntries(counts), ...place, ...repeatedFrom(repeats) },
   };
 }
 
@@ -111,12 +127,17 @@ export function attestErasure(
     readonly auditHashesDigest: string;
   },
   actor: Actor,
+  repeats: RepeatedErasure | null = null,
 ): PendingAuditEvent {
-  if (!isHuman(actor)) throw new HumanConfirmationRequired(actor.kind);
+  if (!isHuman(actor) && repeats === null) throw new HumanConfirmationRequired(actor.kind);
   return {
     action: 'erasure.confirmed',
     actor,
-    metadata: { ...erasure, auditEvents: String(erasure.auditEvents) },
+    metadata: {
+      ...erasure,
+      auditEvents: String(erasure.auditEvents),
+      ...repeatedFrom(repeats),
+    },
   };
 }
 

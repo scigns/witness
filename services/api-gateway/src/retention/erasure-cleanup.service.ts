@@ -21,6 +21,7 @@ import { completeErasure, nextCleanupAttempt } from '@witness/domain';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { AccessGate } from '../infrastructure/access-gate.js';
 import { KnowledgeGraphQueryService } from '../knowledge/knowledge-graph-query.service.js';
 import { describeFailure } from '../observability/safe-error.js';
 import { StoragePort } from '../storage/storage.port.js';
@@ -40,6 +41,7 @@ export class ErasureCleanupService implements OnApplicationBootstrap, OnModuleDe
     private readonly prisma: PrismaService,
     @Inject(StoragePort) private readonly storage: StoragePort | null,
     private readonly graph: KnowledgeGraphQueryService,
+    private readonly gate: AccessGate,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -55,6 +57,7 @@ export class ErasureCleanupService implements OnApplicationBootstrap, OnModuleDe
     if (this.running) return;
     this.running = true;
     try {
+      if (!(await this.gate.isOpen())) return;
       const due = await this.prisma.erasure.findMany({
         where: { completedAt: null, nextAttemptAt: { lte: new Date() } },
         orderBy: { nextAttemptAt: 'asc' },
@@ -72,6 +75,8 @@ export class ErasureCleanupService implements OnApplicationBootstrap, OnModuleDe
   /** Never throws: whatever is left is tried again later. */
   async attempt(erasureId: string): Promise<void> {
     try {
+      // It deletes files, which no later recovery could bring back.
+      if (!(await this.gate.isOpen())) return;
       const now = new Date();
       const { count } = await this.prisma.erasure.updateMany({
         where: { id: erasureId, completedAt: null, nextAttemptAt: { lte: now } },

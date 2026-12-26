@@ -11,7 +11,12 @@
  * enforced as genuinely separate gates — see the controller.
  */
 
-import { Injectable, NotFoundException, OnModuleDestroy } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  OnModuleDestroy,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 
 import {
   Neo4jGraphRepository,
@@ -52,6 +57,7 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
     workspaceId: string,
     id: string,
   ): Promise<void> {
+    await this.requireCurrentGraph();
     const query = { where: { id, workspaceId }, select: { id: true } };
     const row =
       kind === 'entity'
@@ -65,6 +71,20 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
         },
       });
     }
+  }
+
+  /** After a recovery the graph still says what the database no longer does. */
+  private async requireCurrentGraph(): Promise<void> {
+    const stale = await this.prisma.securityJournalState.count({
+      where: { graphStaleSince: { not: null } },
+    });
+    if (stale === 0) return;
+    throw new ServiceUnavailableException({
+      error: {
+        code: 'GRAPH_BEING_REBUILT',
+        message: 'The knowledge graph has to be rebuilt after a recovery. Try again later.',
+      },
+    });
   }
 
   private getRepository(): Neo4jGraphRepository {
@@ -205,6 +225,7 @@ export class KnowledgeGraphQueryService implements OnModuleDestroy {
     workspaceId: string,
     query: string,
   ): Promise<readonly GraphNode[]> {
+    await this.requireCurrentGraph();
     const found = await this.getRepository().search({ organisationId, workspaceId }, query);
     return this.stillKnown(workspaceId, found);
   }

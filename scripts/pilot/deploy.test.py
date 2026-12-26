@@ -78,9 +78,12 @@ elif name == 'docker':
                 sys.exit(1 if os.environ.get('FAIL_MIGRATION') == '1' else 0)
             if 'sh' not in args:
                 sys.exit(1 if os.environ.get('FAIL_CHECK') == '1' else 0)
+            if 'enrol-database' in args[-3]:
+                assert args[-1] == 'fixture-environment'
+                sys.exit(1 if os.environ.get('FAIL_ENROLMENT') == '1' else 0)
             assert args[-1] == 'witness_rehearsal' and 'DATABASE_URL=' in args[-3]
             candidate = ('sha256:' + '3' * 64) in image
-            assert candidate == ('settle-restored-database' in args[-3])
+            assert candidate == ('rehearse-recovery' in args[-3])
             flag = 'FAIL_REHEARSAL' if candidate else 'OLD_RECOVERY'
             sys.exit(1 if os.environ.get(flag) == '1' else 0)
         elif 'up' in args:
@@ -284,11 +287,29 @@ class DeploySafety(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         flat = [" ".join(args) for _, args in calls]
         def last(text): return max(i for i, call in enumerate(flat) if text in call)
-        steps = [last("pg_dump"), last("pg_restore --exit-on-error"), last("settle-restored-database"),
+        steps = [last("pg_dump"), last("pg_restore --exit-on-error"), last("rehearse-recovery"),
                  last("dropdb"), last(" stop api"), next(i for i, (_, args) in enumerate(calls) if "migrate" in args),
                  next(i for i, (_, args) in enumerate(calls) if "dist/operations/check-database.js" in args), last(" up ")]
         self.assertEqual(steps, sorted(steps))
         self.assertIn("restoration=rehearsed", (root / "evidence/manifest.txt").read_text())
+
+    def test_first_enrolment_is_asked_for_and_followed_by_a_backup(self):
+        result, calls, root = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any("enrol-database" in " ".join(args) for _, args in calls))
+        result, calls, root = self.run_deploy(WITNESS_FIRST_ENROLMENT="fixture-environment")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        flat = [" ".join(args) for _, args in calls]
+        enrolled = next(i for i, call in enumerate(flat) if "enrol-database" in call)
+        self.assertGreater(enrolled, max(i for i, call in enumerate(flat) if "migrate deploy" in call))
+        self.assertTrue(any("pg_dump" in call for call in flat[enrolled:]))
+        self.assertTrue(list((root / "evidence/enrolled").glob("witness-*.dump")))
+
+    def test_failed_enrolment_starts_nothing(self):
+        result, calls, root = self.run_deploy(WITNESS_FIRST_ENROLMENT="fixture-environment", FAIL_ENROLMENT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any("up" in args for _, args in calls))
+        self.assertIn("enrolment_failed", (root / "deployments/cloud-managed/.deploy-history.log").read_text())
 
     def test_failed_rehearsal_leaves_production_running_and_no_copy(self):
         for flag in ("FAIL_RESTORE", "FAIL_REHEARSAL", "OLD_RECOVERY"):

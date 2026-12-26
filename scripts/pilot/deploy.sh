@@ -90,7 +90,7 @@ drop_rehearsal() {
 }
 
 # Proves, on a copy, that the backup just taken can be restored, migrated and
-# settled by this release, and that the image to fall back to can serve what the
+# recovered by this release, and that the image to fall back to can serve what the
 # migrations leave (docs/operations/DATABASE_RELEASE_GATES.md). The database in
 # use is not touched, and the copy is dropped whatever happens.
 # shellcheck disable=SC2016
@@ -108,16 +108,10 @@ rehearse_restoration() {
     <"$archive" || return 1
   in_api api sh -euc "$on_copy"'
     node node_modules/prisma/build/index.js migrate deploy
-    if node dist/operations/check-database.js --deployed; then
-      echo "A restored copy was accepted before it was settled" >&2
-      exit 1
-    fi
-    node dist/operations/record-revocations.js >/tmp/revocations.json
-    node dist/operations/settle-restored-database.js </tmp/revocations.json
-    node dist/operations/check-database.js --deployed
+    node dist/operations/rehearse-recovery.js
   ' sh "$REHEARSAL_DB" </dev/null || return 1
   write_image_override "$RECOVERY_API_IMAGE" "$RECOVERY_WEB_IMAGE"
-  if ! in_api api sh -euc "$on_copy"'node dist/operations/check-database.js --deployed' \
+  if ! in_api api sh -euc "$on_copy"'node dist/operations/check-database.js --migrations' \
     sh "$REHEARSAL_DB" </dev/null; then
     log "the recovery image cannot serve the migrated database; approve a recovery manifest with the same migrations" >&2
     return 1
@@ -249,7 +243,27 @@ if ! in_api api node node_modules/prisma/build/index.js migrate deploy; then
   record "migration_failed"
   exit 1
 fi
-if ! in_api api node dist/operations/check-database.js --deployed; then
+# Only the first release with a security archive, and only when this environment
+# is named for it. This script saw the API answer on this very database moments
+# ago, which is what says that it is the one in use and not a copy.
+if [[ -n "${WITNESS_FIRST_ENROLMENT:-}" ]]; then
+  log "enrolling the database with the security archive as ${WITNESS_FIRST_ENROLMENT}"
+  # shellcheck disable=SC2016 # Expanded inside the container only.
+  if ! in_api api sh -euc '
+      [ "$WITNESS_ENVIRONMENT_ID" = "$1" ] || { echo "This is not the environment $1" >&2; exit 1; }
+      node dist/operations/enrol-database.js --describe >/tmp/enrolment.json
+      node dist/operations/enrol-database.js --in-use "$(node -p "JSON.parse(require(\"fs\").readFileSync(\"/tmp/enrolment.json\")).lastActivity")"
+    ' sh "$WITNESS_FIRST_ENROLMENT" </dev/null; then
+    log "enrolment failed. The API stays stopped. See docs/operations/DATABASE_RELEASE_GATES.md" >&2
+    record "enrolment_failed"
+    exit 1
+  fi
+  # The one taken before cannot be recovered: nothing knows what followed it.
+  log "taking the first backup that can be recovered"
+  mkdir -p "$EVIDENCE_DIR/enrolled"
+  bash scripts/pilot/backup.sh "$EVIDENCE_DIR/enrolled"
+fi
+if ! in_api api node dist/operations/check-database.js; then
   log "the database may not be served as it is. The API stays stopped. See docs/operations/DATABASE_RELEASE_GATES.md" >&2
   record "database_refused"
   exit 1
