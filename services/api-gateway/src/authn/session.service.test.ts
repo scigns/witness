@@ -105,7 +105,11 @@ describe('SessionService', () => {
       const service = new SessionService(prisma);
       const { token } = await service.issue('user-1', 60);
 
-      expect(await service.resolveSession(token)).toEqual({ status: 'valid', userId: 'user-1' });
+      expect(await service.resolveSession(token)).toEqual({
+        status: 'valid',
+        userId: 'user-1',
+        sessionId: expect.any(String),
+      });
     });
 
     it('reports not_found for a token that was never issued', async () => {

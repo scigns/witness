@@ -18,12 +18,14 @@ import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js
 import { PolicyEngineService } from '../authz/policy-engine.service.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
+import { ONE_SIGN_IN, SESSION_ID } from '../../test/one-sign-in.js';
 
 const ORGANISATION_A = 'org-a';
 const ADMIN_USER = 'admin-1';
 
 function organisationScopedAdminPrisma(): PrismaService {
   return {
+    ...ONE_SIGN_IN,
     roleAssignment: {
       findMany: async ({
         where,
@@ -53,7 +55,7 @@ function organisationScopedAdminPrisma(): PrismaService {
           where.organisationId_userId.userId === ADMIN_USER &&
           where.organisationId_userId.organisationId === ORGANISATION_A
         ) {
-          return { state: 'active' };
+          return { state: 'active', organisation: { personalOwnerId: null } };
         }
         return null;
       },
@@ -66,6 +68,7 @@ function organisationScopedAdminPrisma(): PrismaService {
 
 function platformAdminPrisma(): PrismaService {
   return {
+    ...ONE_SIGN_IN,
     roleAssignment: {
       findMany: async ({
         where,
@@ -104,6 +107,7 @@ async function realService(prisma: PrismaService): Promise<PolicyEnforcementServ
 
 const ADMIN_PRINCIPAL: Principal = {
   subject: `user:${ADMIN_USER}`,
+  sessionId: SESSION_ID,
   displayName: 'Org Admin',
   kind: 'human',
   roles: [],

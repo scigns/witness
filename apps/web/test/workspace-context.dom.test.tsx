@@ -62,12 +62,17 @@ function workspace(
   };
 }
 
-function signIn(workspaces: CurrentUserWorkspaceView[], id = 'user-1') {
+function signIn(
+  workspaces: CurrentUserWorkspaceView[],
+  id = 'user-1',
+  personalAccess: CurrentUserView['personalAccess'] = 'open',
+) {
   mock.currentUser = {
     id,
     displayName: 'Mele',
     organisations: [],
     workspaces,
+    personalAccess,
   } as unknown as CurrentUserView;
 }
 
@@ -194,6 +199,15 @@ describe('the switcher', () => {
     await userEvent.click(screen.getByRole('button', { name: /switch workspace/iu }));
     expect(screen.queryByRole('button', { name: 'Create my personal workspace' })).toBeNull();
     expect(screen.getByText('Yours alone')).toBeTruthy();
+  });
+
+  it('sends someone with only a work sign-in to set up a personal one first', async () => {
+    signIn([workspace('a')], 'user-1', 'set_up_personal_sign_in');
+    render(tree());
+    await userEvent.click(screen.getByRole('button', { name: /switch workspace/iu }));
+    expect(screen.queryByRole('button', { name: 'Create my personal workspace' })).toBeNull();
+    const link = screen.getByRole('link', { name: 'set up a personal sign-in' });
+    expect(link.getAttribute('href')).toBe('/profile');
   });
 
   it('says who the person is here and when their access ends', () => {

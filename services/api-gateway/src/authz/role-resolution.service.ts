@@ -32,6 +32,9 @@
  *   `admin`, because within that one bounded scope "administers this
  *   organisation" is exactly the grant an `admin` `RoleAssignment` promises.
  *   This is the part of the fail-closed gap this milestone closes.
+ *
+ * Every answer is for one sign-in, not for the account alone (ADR-0036): see
+ * `sign-in-reach.helper.ts`.
  */
 
 import { Injectable } from '@nestjs/common';
@@ -44,6 +47,12 @@ import {
   type WitnessRole,
 } from '@witness/domain';
 
+import {
+  reachesMembership,
+  reachesWorkspaceMembership,
+  signInReach,
+  type SignInReach,
+} from '../infrastructure/sign-in-reach.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 
 export type ResourceScope =
@@ -89,12 +98,17 @@ const ROLE_TO_TIER: Readonly<Record<WitnessRole, string>> = Object.freeze({
 export class RoleResolutionService {
   constructor(private readonly prisma: PrismaService) {}
 
+  /** What the sign-in behind this session may reach, or `null` if it is not live. */
+  reachOf(userId: string, sessionId: string | undefined): Promise<SignInReach | null> {
+    return signInReach(this.prisma, userId, sessionId);
+  }
+
   /**
    * Every tier this user holds anywhere. Used for actions with no
    * organisation or workspace to scope to (`record:*`, `user:*`,
    * `role:read`, `organisation:create`).
    */
-  async globalGrantTiers(userId: string): Promise<string[]> {
+  async globalGrantTiers(userId: string, reach: SignInReach): Promise<string[]> {
     const assignments = await this.prisma.roleAssignment.findMany({
       where: { userId },
       select: { role: true, organisationId: true, workspaceId: true },
@@ -102,7 +116,11 @@ export class RoleResolutionService {
 
     if (assignments.length === 0) return [];
 
-    const { goodOrganisations, goodWorkspaces } = await this.goodStandingSets(userId, assignments);
+    const { goodOrganisations, goodWorkspaces } = await this.goodStandingSets(
+      userId,
+      assignments,
+      reach,
+    );
 
     const tiers = new Set<string>();
     for (const assignment of assignments) {
@@ -113,6 +131,7 @@ export class RoleResolutionService {
       const isPlatformScope = assignment.organisationId === null && assignment.workspaceId === null;
 
       if (isPlatformScope) {
+        if (reach.limited) continue;
         // The one case global resolution grants real `admin` — see the file
         // header. `role_assignment_scope_check` guarantees a row reaching
         // here with both ids null has `scopeType = 'platform'`.
@@ -139,8 +158,12 @@ export class RoleResolutionService {
     return [...tiers];
   }
 
-  /** Platform-only authority for privileged internal operations. */
-  async platformGrantTiers(userId: string): Promise<string[]> {
+  /**
+   * Platform-only authority for privileged internal operations. It was given
+   * to no sign-in in particular, so a limited one does not have it.
+   */
+  async platformGrantTiers(userId: string, reach: SignInReach): Promise<string[]> {
+    if (reach.limited) return [];
     const assignments = await this.prisma.roleAssignment.findMany({
       where: {
         userId,
@@ -172,15 +195,20 @@ export class RoleResolutionService {
   async scopedGrantTiers(
     userId: string,
     scope: Exclude<ResourceScope, { type: 'global' }>,
+    reach: SignInReach,
   ): Promise<string[]> {
     if (scope.type === 'organisation') {
-      return this.tiersForOrganisation(userId, scope.organisationId);
+      return this.tiersForOrganisation(userId, scope.organisationId, reach);
     }
 
-    return this.tiersForWorkspace(userId, scope.workspaceId, scope.withinOrganisationId);
+    return this.tiersForWorkspace(userId, scope.workspaceId, reach, scope.withinOrganisationId);
   }
 
-  private async tiersForOrganisation(userId: string, organisationId: string): Promise<string[]> {
+  private async tiersForOrganisation(
+    userId: string,
+    organisationId: string,
+    reach: SignInReach,
+  ): Promise<string[]> {
     const [assignments, membership] = await Promise.all([
       this.prisma.roleAssignment.findMany({
         where: { userId, organisationId },
@@ -188,12 +216,18 @@ export class RoleResolutionService {
       }),
       this.prisma.organisationMembership.findUnique({
         where: { organisationId_userId: { organisationId, userId } },
-        select: { state: true },
+        select: {
+          state: true,
+          identityLinkId: true,
+          organisation: { select: { personalOwnerId: true } },
+        },
       }),
     ]);
 
     if (assignments.length === 0) return [];
     if (membership === null || !isInGoodStanding(membership.state as MembershipState)) return [];
+    if (membership.organisation.personalOwnerId !== null && !reach.personal) return [];
+    if (!reachesMembership(reach, membership)) return [];
 
     return [...new Set(assignments.map((a) => ROLE_TO_TIER[a.role as WitnessRole]))];
   }
@@ -201,13 +235,15 @@ export class RoleResolutionService {
   private async tiersForWorkspace(
     userId: string,
     workspaceId: string,
+    reach: SignInReach,
     withinOrganisationId?: string,
   ): Promise<string[]> {
     const workspace = await this.prisma.workspace.findUnique({
       where: { id: workspaceId },
-      select: { organisationId: true },
+      select: { organisationId: true, organisation: { select: { personalOwnerId: true } } },
     });
     if (workspace === null) return [];
+    if (workspace.organisation.personalOwnerId !== null && !reach.personal) return [];
     if (withinOrganisationId !== undefined && workspace.organisationId !== withinOrganisationId) {
       return [];
     }
@@ -224,7 +260,7 @@ export class RoleResolutionService {
       }),
       this.prisma.workspaceMembership.findUnique({
         where: { workspaceId_userId: { workspaceId, userId } },
-        select: { state: true, expiresAt: true, affiliationType: true },
+        select: { state: true, expiresAt: true, affiliationType: true, identityLinkId: true },
       }),
       this.prisma.roleAssignment.findMany({
         where: { userId, organisationId: workspace.organisationId },
@@ -234,7 +270,7 @@ export class RoleResolutionService {
         where: {
           organisationId_userId: { organisationId: workspace.organisationId, userId },
         },
-        select: { state: true },
+        select: { state: true, identityLinkId: true },
       }),
     ]);
 
@@ -254,14 +290,18 @@ export class RoleResolutionService {
 
     const tiers = new Set<string>();
 
-    if (directMembership !== null) {
+    if (
+      workspaceMembership !== null &&
+      reachesWorkspaceMembership(reach, workspaceMembership, organisationMembership)
+    ) {
       for (const a of workspaceAssignments) tiers.add(ROLE_TO_TIER[a.role as WitnessRole]);
     }
 
     if (
       organisationAssignments.length > 0 &&
       organisationMembership !== null &&
-      isInGoodStanding(organisationMembership.state as MembershipState)
+      isInGoodStanding(organisationMembership.state as MembershipState) &&
+      reachesMembership(reach, organisationMembership)
     ) {
       for (const a of organisationAssignments) tiers.add(ROLE_TO_TIER[a.role as WitnessRole]);
     }
@@ -272,6 +312,7 @@ export class RoleResolutionService {
   private async goodStandingSets(
     userId: string,
     assignments: { organisationId: string | null; workspaceId: string | null }[],
+    reach: SignInReach,
   ): Promise<{ goodOrganisations: Set<string>; goodWorkspaces: Set<string> }> {
     const organisationIds = [
       ...new Set(
@@ -287,7 +328,12 @@ export class RoleResolutionService {
         ? Promise.resolve([])
         : this.prisma.organisationMembership.findMany({
             where: { userId, organisationId: { in: organisationIds } },
-            select: { organisationId: true, state: true },
+            select: {
+              organisationId: true,
+              state: true,
+              identityLinkId: true,
+              organisation: { select: { personalOwnerId: true } },
+            },
           }),
       workspaceIds.length === 0
         ? Promise.resolve([])
@@ -298,11 +344,18 @@ export class RoleResolutionService {
               state: true,
               expiresAt: true,
               affiliationType: true,
+              identityLinkId: true,
               // Only this user's own membership of the workspace's organisation.
               workspace: {
                 select: {
                   organisation: {
-                    select: { memberships: { where: { userId }, select: { state: true } } },
+                    select: {
+                      personalOwnerId: true,
+                      memberships: {
+                        where: { userId },
+                        select: { state: true, identityLinkId: true },
+                      },
+                    },
                   },
                 },
               },
@@ -315,11 +368,21 @@ export class RoleResolutionService {
     return {
       goodOrganisations: new Set(
         organisationMemberships
-          .filter((m) => isInGoodStanding(m.state as MembershipState))
+          .filter(
+            (m) =>
+              isInGoodStanding(m.state as MembershipState) &&
+              (m.organisation.personalOwnerId === null || reach.personal) &&
+              reachesMembership(reach, m),
+          )
           .map((m) => m.organisationId),
       ),
       goodWorkspaces: new Set(
         workspaceMemberships
+          .filter(
+            ({ workspace: { organisation }, ...m }) =>
+              (organisation.personalOwnerId === null || reach.personal) &&
+              reachesWorkspaceMembership(reach, m, organisation.memberships[0] ?? null),
+          )
           .filter((m) =>
             isWorkspaceMembershipUsable(
               {

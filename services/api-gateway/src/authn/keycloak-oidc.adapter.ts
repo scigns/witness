@@ -20,6 +20,7 @@ import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import {
   IdentityProviderPort,
   type AuthorizationRequest,
+  type SignInPrompt,
   type VerifiedIdentity,
 } from './identity-provider.port.js';
 
@@ -137,7 +138,7 @@ export class KeycloakOidcAdapter extends IdentityProviderPort {
     nonce: string;
     codeChallenge: string;
     redirectUri: string;
-    prompt?: 'create';
+    prompt?: SignInPrompt;
   }): Promise<AuthorizationRequest> {
     const discovery = await this.discover();
 
@@ -237,9 +238,15 @@ export class KeycloakOidcAdapter extends IdentityProviderPort {
 
     return {
       subject: payload.sub,
-      email: typeof payload['email'] === 'string' ? payload['email'] : null,
+      // Without saying whether it is verified, it says nothing about an address.
+      email:
+        typeof payload['email'] === 'string' && typeof payload['email_verified'] === 'boolean'
+          ? payload['email']
+          : null,
       emailVerified: payload['email_verified'] === true,
       name: typeof payload['name'] === 'string' ? payload['name'] : null,
+      authenticatedAt:
+        typeof payload['auth_time'] === 'number' ? new Date(payload['auth_time'] * 1000) : null,
     };
   }
 }

@@ -64,7 +64,10 @@ import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
+import { assertMayBeWrittenTo, lockAddresses } from '../infrastructure/addresses.helper.js';
+import { sessionEnded, signInReach } from '../infrastructure/sign-in-reach.helper.js';
 import { MailerService } from '../infrastructure/mailer.js';
+import { describeFailure } from '../observability/safe-error.js';
 import { roleLabel } from '../infrastructure/role.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { WITNESS_CONFIG } from '../tokens.js';
@@ -140,6 +143,8 @@ export class WorkspaceInvitationsService {
 
     await this.prisma.$transaction(async (tx) => {
       await assertHasNotLeft(tx, workspace.organisationId, inviterUserId);
+      await lockAddresses(tx, [request.invitedEmail]);
+      await assertMayBeWrittenTo(tx, request.invitedEmail);
       await tx.workspaceInvitation.create({ data: toRow(outcome.invitation) });
       await appendAuditEvent(tx, 'workspace_invitation', outcome.invitation.id, outcome.event, now);
     });
@@ -164,7 +169,7 @@ export class WorkspaceInvitationsService {
     invitationId: string,
     principal: Principal,
   ): Promise<WorkspaceInvitationView> {
-    await this.requireInvitation(workspaceId, invitationId);
+    const { invitedEmail } = await this.requireInvitation(workspaceId, invitationId);
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
     const token = newToken();
@@ -172,6 +177,8 @@ export class WorkspaceInvitationsService {
     await this.prisma.$transaction(async (tx) => {
       // Decided from the locked row: a resend must not revive an invitation
       // that was cancelled a moment earlier.
+      await lockAddresses(tx, [invitedEmail]);
+      await assertMayBeWrittenTo(tx, invitedEmail);
       await lockInvitation(tx, invitationId);
       const outcome = resendWorkspaceInvitation(
         toDomainInvitation(
@@ -306,76 +313,60 @@ export class WorkspaceInvitationsService {
   }
 
   /**
-   * Accept — `sessionUserId`/`sessionEmail` come from the caller's resolved
-   * session (controller layer), never from the request body: reading
+   * Accept — `account` comes from the caller's resolved session (controller
+   * layer), never from the request body: reading
    * `workspaceId`/`role` only from the invitation row, and the acting
    * identity only from the session, is what makes tampering structurally
    * impossible rather than merely checked (ADR-0028).
    */
   async accept(
     rawToken: string,
-    sessionUserId: string,
-    sessionEmail: string,
+    account: { readonly userId: string; readonly sessionId: string },
     principal: Principal,
   ): Promise<{ workspaceId: string; role: WitnessRole }> {
-    const invitation = await this.findByToken(rawToken);
+    const { userId: sessionUserId, sessionId } = account;
+    const found = await this.findByToken(rawToken);
     const actor = await resolveActor(this.prisma, principal);
     const now = new Date();
 
-    const emailMatches =
-      invitation.invitedEmail.toLowerCase() === sessionEmail.trim().toLowerCase();
-
-    let outcome;
-    try {
-      outcome = acceptWorkspaceInvitation(
-        toDomainInvitation(invitation),
-        toUserId(sessionUserId),
-        emailMatches,
-        actor,
-        now,
+    return this.prisma.$transaction(async (tx) => {
+      // Removing a sign-in holds the account while it ends sessions and gives
+      // up an address, so this comes wholly before that, or sees it done.
+      await tx.$queryRaw`SELECT 1 FROM "witness_user" WHERE "id" = ${sessionUserId}::uuid FOR UPDATE`;
+      const identityLinkId = await this.requireInvited(
+        tx,
+        sessionUserId,
+        sessionId,
+        found.invitedEmail,
       );
-    } catch (error) {
-      if (error instanceof Error && error.message.includes('does not match')) {
-        throw new ForbiddenException({
-          error: {
-            code: 'INVITATION_EMAIL_MISMATCH',
-            message:
-              'This invitation was sent to a different email address than the one you are signed in with.',
-          },
-        });
-      }
-      if (error instanceof Error && error.message.includes('expired')) {
-        throw new ConflictException({
-          error: { code: 'INVITATION_EXPIRED', message: 'This invitation has expired.' },
-        });
-      }
-      throw new ConflictException({
-        error: { code: 'INVITATION_NOT_PENDING', message: 'This invitation is no longer pending.' },
+      await lockInvitation(tx, found.id);
+      const invitation = await tx.workspaceInvitation.findUniqueOrThrow({
+        where: { id: found.id },
       });
-    }
+      if (invitation.tokenHash !== found.tokenHash) throw invitationNotPending();
+      const outcome = acceptOrRefuse(invitation, sessionUserId, actor, now);
 
-    const collaboration = addExternalWorkspaceCollaborator({
-      id: toWorkspaceMembershipId(randomUUID()),
-      workspaceId: toWorkspaceId(invitation.workspaceId),
-      userId: toUserId(sessionUserId),
-      affiliationType: invitation.affiliationType,
-      affiliationLabel: invitation.affiliationLabel,
-      viaInvitationId: toWorkspaceInvitationId(invitation.id),
-      addedBy: actor,
-      at: now,
-    });
+      const collaboration = addExternalWorkspaceCollaborator({
+        id: toWorkspaceMembershipId(randomUUID()),
+        workspaceId: toWorkspaceId(invitation.workspaceId),
+        userId: toUserId(sessionUserId),
+        affiliationType: invitation.affiliationType,
+        affiliationLabel: invitation.affiliationLabel,
+        viaInvitationId: toWorkspaceInvitationId(invitation.id),
+        addedBy: actor,
+        at: now,
+      });
 
-    const roleOutcome = assignExternalWorkspaceRole({
-      id: toRoleAssignmentId(randomUUID()),
-      userId: toUserId(sessionUserId),
-      role: invitation.role,
-      workspaceId: toWorkspaceId(invitation.workspaceId),
-      viaInvitationId: toWorkspaceInvitationId(invitation.id),
-      assignedBy: actor,
-      at: now,
-    });
+      const roleOutcome = assignExternalWorkspaceRole({
+        id: toRoleAssignmentId(randomUUID()),
+        userId: toUserId(sessionUserId),
+        role: invitation.role,
+        workspaceId: toWorkspaceId(invitation.workspaceId),
+        viaInvitationId: toWorkspaceInvitationId(invitation.id),
+        assignedBy: actor,
+        at: now,
+      });
 
-    await this.prisma.$transaction(async (tx) => {
       // Leaving cancels what a person issued; this refuses it as well while
       // they are suspended or no longer hold a role that could have sent it.
       const answeredForBy = invitation.accountableUserId ?? invitation.inviterId;
@@ -407,18 +398,11 @@ export class WorkspaceInvitationsService {
           updatedAt: now,
         },
       });
-      if (updated.count === 0) {
-        throw new ConflictException({
-          error: {
-            code: 'INVITATION_NOT_PENDING',
-            message: 'This invitation is no longer pending.',
-          },
-        });
-      }
+      if (updated.count === 0) throw invitationNotPending();
 
       await appendAuditEvent(tx, 'workspace_invitation', invitation.id, outcome.event, now);
 
-      const membershipOutcome = await this.admit(tx, collaboration);
+      const membershipOutcome = await this.admit(tx, collaboration, identityLinkId);
       await appendAuditEvent(
         tx,
         'workspace_membership',
@@ -472,15 +456,51 @@ export class WorkspaceInvitationsService {
             },
         now,
       );
+      return { workspaceId: invitation.workspaceId, role: invitation.role as WitnessRole };
     });
+  }
 
-    return { workspaceId: invitation.workspaceId, role: invitation.role as WitnessRole };
+  /**
+   * That a live session of a working account is asking, and that the address
+   * invited is one its sign-in may answer for. Returns the sign-in with that
+   * address, which is the one the membership is given to.
+   */
+  private async requireInvited(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    sessionId: string,
+    invitedEmail: string,
+  ): Promise<string> {
+    const reach = await signInReach(tx, userId, sessionId);
+    const user = await tx.user.findUnique({
+      where: { id: userId },
+      select: { accountState: true },
+    });
+    if (reach === null || user?.accountState !== 'active') throw sessionEnded();
+    const link = await tx.identityLink.findFirst({
+      where: {
+        userId,
+        email: { equals: invitedEmail.trim(), mode: 'insensitive' },
+        emailConfirmed: true,
+        ...(reach.limited ? { id: reach.signInId ?? '' } : {}),
+      },
+      orderBy: [{ linkedAt: 'asc' }, { id: 'asc' }],
+    });
+    if (link !== null) return link.id;
+    throw new ForbiddenException({
+      error: {
+        code: 'INVITATION_EMAIL_MISMATCH',
+        message:
+          'This invitation was sent to a different email address than the one you are signed in with.',
+      },
+    });
   }
 
   /** Create the collaborator's membership, or take over one whose institutional basis ended. */
   private async admit(
     tx: Prisma.TransactionClient,
     collaboration: WorkspaceMembershipOutcome,
+    identityLinkId: string,
   ): Promise<WorkspaceMembershipOutcome> {
     const { workspaceId, userId } = collaboration.membership;
     const found = await tx.workspaceMembership.findUnique({
@@ -499,6 +519,7 @@ export class WorkspaceInvitationsService {
           affiliationType: membership.affiliationType,
           affiliationLabel: membership.affiliationLabel,
           viaInvitationId: membership.viaInvitationId,
+          identityLinkId,
           createdAt: membership.createdAt,
           updatedAt: membership.updatedAt,
         },
@@ -551,6 +572,7 @@ export class WorkspaceInvitationsService {
         affiliationType: outcome.membership.affiliationType,
         affiliationLabel: outcome.membership.affiliationLabel,
         viaInvitationId: outcome.membership.viaInvitationId,
+        identityLinkId,
         expiresAt: outcome.membership.expiresAt,
         updatedAt: outcome.membership.updatedAt,
       },
@@ -609,6 +631,12 @@ export class WorkspaceInvitationsService {
 
     let result: { readonly messageId: string | null };
     try {
+      // As it is now: it may have been cancelled, or sent again, or the
+      // address taken off its account.
+      if (invitation.status !== 'pending' || invitation.tokenHash !== sha256(rawToken)) {
+        throw new Error('The invitation has ended.');
+      }
+      await assertMayBeWrittenTo(this.prisma, invitation.invitedEmail);
       result = await this.mailer.sendWorkspaceInvitation({
         to: invitation.invitedEmail,
         organisationName: invitation.organisation.name,
@@ -620,8 +648,7 @@ export class WorkspaceInvitationsService {
         message: invitation.message,
       });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message.slice(0, 500) : 'SMTP delivery failed.';
+      const message = describeFailure(error);
       const outcome = recordWorkspaceInvitationDelivery(
         toDomainInvitation(invitation),
         { status: 'failed', error: message },
@@ -748,6 +775,32 @@ export class WorkspaceInvitationsService {
       });
     }
     return invitation;
+  }
+}
+
+function invitationNotPending(): ConflictException {
+  return new ConflictException({
+    error: { code: 'INVITATION_NOT_PENDING', message: 'This invitation is no longer pending.' },
+  });
+}
+
+/** Whose it is has been checked by now. */
+function acceptOrRefuse(invitation: InvitationRow, userId: string, actor: Actor, at: Date) {
+  try {
+    return acceptWorkspaceInvitation(
+      toDomainInvitation(invitation),
+      toUserId(userId),
+      true,
+      actor,
+      at,
+    );
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('expired')) {
+      throw new ConflictException({
+        error: { code: 'INVITATION_EXPIRED', message: 'This invitation has expired.' },
+      });
+    }
+    throw invitationNotPending();
   }
 }
 

@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { OrganisationMembershipsService } from './organisation-memberships.service.js';
+import { ONE_SIGN_IN } from '../../test/one-sign-in.js';
 
 const ADMIN: Principal = {
   subject: 'dev:admin',
@@ -35,6 +36,7 @@ function fakePrisma() {
   const auditEvents: Record<string, unknown>[] = [];
 
   const prisma = {
+    ...ONE_SIGN_IN,
     organisation: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = organisations.find((o) => o['id'] === where.id);

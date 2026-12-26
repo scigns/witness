@@ -45,6 +45,7 @@ import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import { lockKnowledge } from '../infrastructure/knowledge-lock.helper.js';
 import { appendOutboxEvent } from '../infrastructure/outbox.helper.js';
+import { signInReach } from '../infrastructure/sign-in-reach.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { StoragePort } from '../storage/storage.port.js';
 import { ErasureCleanupService } from './erasure-cleanup.service.js';
@@ -215,7 +216,11 @@ export class ErasureService {
     place: Place,
     accountId: string,
   ): Promise<boolean> {
-    if (typeof place !== 'string') return place.ownerId === accountId;
+    if (typeof place !== 'string') {
+      // The session is asked again too: its sign-in may have just been removed.
+      const reach = await signInReach(tx, accountId, principal.sessionId);
+      return place.ownerId === accountId && reach?.personal === true;
+    }
     const { allowed } = await this.authorization
       .within(tx)
       .decide(principal, 'workspace:erase', { type: 'workspace', workspaceId: place });

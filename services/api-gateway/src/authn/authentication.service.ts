@@ -55,8 +55,21 @@ import { lockOrganisationMembership } from '../infrastructure/membership-lock.he
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
-import { IdentityProviderPort } from './identity-provider.port.js';
+import { notificationAddress, verifiedAddresses } from '../infrastructure/addresses.helper.js';
+import { wasInvitedByAnOrganisation } from '../infrastructure/sign-in-independence.helper.js';
+import {
+  reachesMembership,
+  reachesWorkspaceMembership,
+  requireWholeAccount,
+  signInReach,
+} from '../infrastructure/sign-in-reach.helper.js';
+import {
+  IdentityProviderPort,
+  type SignInPrompt,
+  type VerifiedIdentity,
+} from './identity-provider.port.js';
 import { SessionService, type IssuedSession } from './session.service.js';
+import { normalisedAddress, SignInsService } from './sign-ins.service.js';
 import {
   codeChallengeFor,
   generateCodeVerifier,
@@ -69,6 +82,7 @@ export class AuthenticationDeniedError extends Error {
     message: string,
     public readonly reason:
       | 'unknown_identity'
+      | 'identity_retired'
       | 'account_suspended'
       | 'account_deactivated'
       | 'invalid_callback'
@@ -119,9 +133,15 @@ export class AuthenticationService {
     private readonly sessions: SessionService,
     private readonly redirectUri: string,
     private readonly sessionTtlMinutes: number,
+    private readonly signIns: SignInsService = new SignInsService(prisma),
   ) {}
 
-  async startLogin(prompt?: 'create', returnPath?: string): Promise<{ redirectUrl: string }> {
+  /** `adding` is somebody adding a sign-in to their own account, not signing in. */
+  async startLogin(
+    prompt?: SignInPrompt,
+    returnPath?: string,
+    adding?: { readonly linkingSessionId: string; readonly linkingPersonal: boolean },
+  ): Promise<{ redirectUrl: string }> {
     const safeReturnPath = validateApplicationReturnPath(returnPath);
     const state = generateState();
     const nonce = generateNonce();
@@ -144,6 +164,7 @@ export class AuthenticationService {
         codeVerifier,
         redirectUri: this.redirectUri,
         returnPath: safeReturnPath,
+        ...adding,
         expiresAt: new Date(Date.now() + LOGIN_ATTEMPT_TTL_MINUTES * 60_000),
       },
     });
@@ -186,10 +207,12 @@ export class AuthenticationService {
     };
   }
 
+  /** Signs somebody in, unless they were adding a sign-in: they already are, so `token` is `null`. */
   async handleCallback(
     code: string,
     state: string,
-  ): Promise<IssuedSession & { returnPath: string }> {
+    currentToken: string | null = null,
+  ): Promise<(IssuedSession | { readonly token: null }) & { returnPath: string }> {
     if (code.trim() === '' || state.trim() === '') {
       throw new AuthenticationDeniedError('Missing code or state.', 'invalid_callback');
     }
@@ -241,6 +264,19 @@ export class AuthenticationService {
       );
     }
 
+    if (attempt.linkingSessionId != null) {
+      const startedAt = new Date(attempt.expiresAt.getTime() - LOGIN_ATTEMPT_TTL_MINUTES * 60_000);
+      const result = await this.signIns.add({
+        sessionId: attempt.linkingSessionId,
+        sessionToken: currentToken,
+        provider: this.identityProvider.provider,
+        verified,
+        personal: attempt.linkingPersonal ?? false,
+        startedAt,
+      });
+      return { token: null, returnPath: `/profile?signIn=${result}` };
+    }
+
     const user = await this.resolveWitnessUser(verified);
 
     try {
@@ -256,7 +292,10 @@ export class AuthenticationService {
     }
 
     return {
-      ...(await this.sessions.issue(user.id, this.sessionTtlMinutes)),
+      ...(await this.sessions.issue(user.id, this.sessionTtlMinutes, {
+        identityLinkId: user.linkId,
+        authenticatedAt: verified.authenticatedAt,
+      })),
       returnPath: validateApplicationReturnPath(attempt.returnPath),
     };
   }
@@ -266,12 +305,9 @@ export class AuthenticationService {
    * link, or a controlled first-sign-in activation, never an auto-created
    * account.
    */
-  private async resolveWitnessUser(verified: {
-    subject: string;
-    email: string | null;
-    emailVerified: boolean;
-    name: string | null;
-  }): Promise<{ id: string; accountState: string }> {
+  private async resolveWitnessUser(
+    verified: VerifiedIdentity,
+  ): Promise<{ id: string; accountState: string; linkId: string }> {
     const existingLinkRow = await this.prisma.identityLink.findUnique({
       where: {
         provider_providerSubject: {
@@ -296,14 +332,28 @@ export class AuthenticationService {
         where: { id: existingLinkRow.id },
         data: { lastSignInAt: updated.lastSignInAt },
       });
-
       const user = await this.prisma.user.findUniqueOrThrow({
         where: { id: existingLinkRow.userId },
       });
+      const address = verified.emailVerified ? normalisedAddress(verified.email) : null;
+      if (verified.email === null) {
+        // Saying nothing about an address is not saying that it has gone. It
+        // stays this account's, and is not used until there is word of it.
+        await this.signIns.withholdAddress(existingLinkRow.userId, existingLinkRow.id);
+      } else if (
+        (address === null || user.accountState === 'active') &&
+        (address !== existingLinkRow.email || !existingLinkRow.emailConfirmed)
+      ) {
+        // One it no longer vouches for goes, whatever the account's state.
+        await this.signIns.recordAddress(existingLinkRow.userId, existingLinkRow.id, address);
+      }
       const held = await this.prisma.organisationMembership.count({
         where: { userId: user.id, state: 'on_hold' },
       });
-      if (held > 0 && user.accountState === 'active') {
+      // Taking up an invitation needs an address that is vouched for now.
+      const vouched =
+        address !== null && (await verifiedAddresses(this.prisma, user.id)).includes(address);
+      if (held > 0 && user.accountState === 'active' && vouched) {
         const actor = await resolveActor(this.prisma, {
           subject: `user:${user.id}`,
           displayName: user.displayName,
@@ -314,7 +364,25 @@ export class AuthenticationService {
           this.settleOrganisationInvitations(tx, user, false, actor, new Date()),
         );
       }
-      return user;
+      return { id: user.id, accountState: user.accountState, linkId: existingLinkRow.id };
+    }
+
+    // Removed from an account at some time. Whoever proves it now may only
+    // have the old password, a session, or the mailbox its reset goes to, so
+    // it opens nothing again, however long ago that was.
+    const identity = {
+      provider: this.identityProvider.provider,
+      providerSubject: verified.subject,
+    };
+    if (
+      (await this.prisma.retiredIdentity.findUnique({
+        where: { provider_providerSubject: identity },
+      })) !== null
+    ) {
+      throw new AuthenticationDeniedError(
+        'This identity was removed from a Witness account.',
+        'identity_retired',
+      );
     }
 
     // No existing link. Controlled first-sign-in activation only: the email
@@ -336,13 +404,18 @@ export class AuthenticationService {
       where: { email: normaliseEmail(verified.email) },
     });
 
-    if (candidateRow === null || candidateRow.accountState !== 'invited') {
+    if (
+      candidateRow === null ||
+      candidateRow.email === null ||
+      candidateRow.accountState !== 'invited'
+    ) {
       throw new AuthenticationDeniedError(
         'No Witness account is linked to this identity, and no invited account matches its email.',
         'unknown_identity',
       );
     }
 
+    const invited = { id: candidateRow.id, email: candidateRow.email };
     const now = new Date();
     const actor = await resolveActor(this.prisma, {
       // The account being linked, not the provider's subject: otherwise a
@@ -355,7 +428,7 @@ export class AuthenticationService {
 
     const candidate: User = {
       id: toUserId(candidateRow.id),
-      email: candidateRow.email,
+      email: invited.email,
       displayName: candidateRow.displayName,
       bio: candidateRow.bio,
       accountState: 'invited',
@@ -375,18 +448,36 @@ export class AuthenticationService {
     const activationOutcome = activateAccount(candidate, actor, now);
 
     await this.prisma.$transaction(async (tx) => {
-      await this.settleOrganisationInvitations(tx, candidateRow, true, actor, now);
+      // Two people may both have verified the address, one after the other.
+      await tx.$queryRaw`SELECT 1 FROM "witness_user" WHERE "id" = ${candidateRow.id}::uuid FOR UPDATE`;
+      const still = await tx.user.findUnique({
+        where: { id: candidateRow.id },
+        select: { email: true, accountState: true },
+      });
+      if (still?.accountState !== 'invited' || still.email !== invited.email) {
+        throw new AuthenticationDeniedError(
+          'That invitation has just been taken up.',
+          'unknown_identity',
+        );
+      }
+      await this.settleOrganisationInvitations(tx, invited, true, actor, now);
       await tx.identityLink.create({
         data: {
           id: linkOutcome.link.id,
           provider: linkOutcome.link.provider,
           providerSubject: linkOutcome.link.providerSubject,
           userId: linkOutcome.link.userId,
+          email: invited.email,
+          institutional: await wasInvitedByAnOrganisation(tx, invited.email),
           linkedAt: linkOutcome.link.linkedAt,
           lastSignInAt: linkOutcome.link.lastSignInAt,
         },
       });
       await appendAuditEvent(tx, 'identity_link', linkOutcome.link.id, linkOutcome.event, now);
+      await tx.organisationMembership.updateMany({
+        where: { userId: candidateRow.id, identityLinkId: null },
+        data: { identityLinkId: linkOutcome.link.id },
+      });
 
       await tx.user.update({
         where: { id: candidateRow.id },
@@ -395,7 +486,7 @@ export class AuthenticationService {
       await appendAuditEvent(tx, 'user', candidateRow.id, activationOutcome.event, now);
     });
 
-    return { id: candidateRow.id, accountState: 'active' };
+    return { id: candidateRow.id, accountState: 'active', linkId: linkOutcome.link.id };
   }
 
   /**
@@ -407,7 +498,7 @@ export class AuthenticationService {
    */
   private async settleOrganisationInvitations(
     tx: Prisma.TransactionClient,
-    user: { readonly id: string; readonly email: string },
+    user: { readonly id: string; readonly email: string | null },
     firstSignIn: boolean,
     actor: Actor,
     at: Date,
@@ -475,9 +566,10 @@ export class AuthenticationService {
 
   private async hasUsableWorkspaceInvitation(
     tx: Prisma.TransactionClient,
-    email: string,
+    email: string | null,
     at: Date,
   ): Promise<boolean> {
+    if (email === null) return false;
     const invitations = await tx.workspaceInvitation.findMany({
       where: { invitedEmail: email, status: 'pending', expiresAt: { gt: at } },
       select: {
@@ -526,12 +618,18 @@ export class AuthenticationService {
    * `CurrentUserController` tell a suspended user something true instead of
    * a generic "sign in again".
    */
-  async getCurrentUser(userId: string): Promise<CurrentUserResult> {
+  async getCurrentUser(userId: string, sessionId: string): Promise<CurrentUserResult> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (user === null) return { status: 'not_found' };
     if (user.accountState === 'suspended') return { status: 'suspended' };
     if (user.accountState === 'deactivated') return { status: 'deactivated' };
 
+    const reach = await signInReach(this.prisma, userId, sessionId);
+    if (reach === null) return { status: 'signed_out' };
+    // A work sign-in is told its own address, and not that there are others.
+    const addresses = reach.limited
+      ? await this.addressOf(reach.signInId)
+      : await verifiedAddresses(this.prisma, userId);
     const [organisationMemberships, workspaceMemberships, roleAssignments] = await Promise.all([
       this.prisma.organisationMembership.findMany({
         where: { userId },
@@ -575,7 +673,7 @@ export class AuthenticationService {
     // check this set, exactly as the real authorization decision does.
     const goodStandingOrganisationIds = new Set(
       organisationMemberships
-        .filter((m) => isInGoodStanding(m.state as MembershipState))
+        .filter((m) => isInGoodStanding(m.state as MembershipState) && reachesMembership(reach, m))
         .map((m) => m.organisation.id),
     );
 
@@ -595,7 +693,17 @@ export class AuthenticationService {
       affiliationType: m.affiliationType,
       organisationState: organisationStates.get(m.workspace.organisationId) ?? null,
     });
+    const inOrganisation = new Map(organisationMemberships.map((m) => [m.organisationId, m]));
     const explicitWorkspaces = workspaceMemberships
+      .filter(
+        (m) =>
+          (m.workspace.organisation.personalOwnerId === null || reach.personal) &&
+          reachesWorkspaceMembership(
+            reach,
+            m,
+            inOrganisation.get(m.workspace.organisationId) ?? null,
+          ),
+      )
       .filter((m) => !isWorkspaceAccessRestricted(standingOf(m), now))
       .map((m) => ({
         id: m.workspace.id,
@@ -646,7 +754,10 @@ export class AuthenticationService {
       cascadeOrganisationIds.length === 0
         ? []
         : await this.prisma.workspace.findMany({
-            where: { organisationId: { in: cascadeOrganisationIds } },
+            where: {
+              organisationId: { in: cascadeOrganisationIds },
+              ...(reach.personal ? {} : { organisation: { personalOwnerId: null } }),
+            },
             include: { organisation: { select: { name: true, personalOwnerId: true } } },
           });
 
@@ -675,19 +786,31 @@ export class AuthenticationService {
         id: user.id,
         operatorAccess: roleAssignments.some(
           (assignment) =>
+            !reach.limited &&
             assignment.scopeType === 'platform' &&
             assignment.organisationId === null &&
             assignment.workspaceId === null &&
             ROLE_GRANTS[assignment.role]?.includes('operator:read'),
         ),
         displayName: user.displayName,
-        email: user.email,
+        email: reach.limited
+          ? (addresses[0] ?? '')
+          : ((await notificationAddress(this.prisma, userId)) ?? ''),
+        personalAccess: reach.personal
+          ? 'open'
+          : reach.lapsed
+            ? 'verify_personal_address'
+            : reach.limited
+              ? 'use_personal_sign_in'
+              : 'set_up_personal_sign_in',
+        addresses,
         bio: user.bio,
         accountState: user.accountState as AccountState,
         organisations: organisationMemberships
           .filter(
             (m) =>
               isInGoodStanding(m.state as MembershipState) &&
+              reachesMembership(reach, m) &&
               m.organisation.personalOwnerId === null,
           )
           .map((m) => ({
@@ -707,15 +830,21 @@ export class AuthenticationService {
    * same "may describe yourself" reasoning as `getCurrentUser` — so this
    * takes a raw `userId` from the caller's own session, not a `Principal`.
    */
-  async updateProfile(userId: string, input: UpdateOwnProfileRequest): Promise<CurrentUserResult> {
+  async updateProfile(
+    userId: string,
+    sessionId: string,
+    input: UpdateOwnProfileRequest,
+  ): Promise<CurrentUserResult> {
     const row = await this.prisma.user.findUnique({ where: { id: userId } });
     if (row === null) return { status: 'not_found' };
     if (row.accountState === 'suspended') return { status: 'suspended' };
     if (row.accountState === 'deactivated') return { status: 'deactivated' };
+    // Shown everywhere they take part, so not for one employer to write.
+    await requireWholeAccount(this.prisma, userId, sessionId);
 
     const user: User = {
       id: toUserId(row.id),
-      email: row.email,
+      email: row.email ?? '',
       displayName: row.displayName,
       bio: row.bio,
       accountState: row.accountState as AccountState,
@@ -737,7 +866,13 @@ export class AuthenticationService {
       await appendAuditEvent(tx, 'user', outcome.user.id, outcome.event, now);
     });
 
-    return this.getCurrentUser(userId);
+    return this.getCurrentUser(userId, sessionId);
+  }
+
+  private async addressOf(signInId: string | null): Promise<string[]> {
+    if (signInId === null) return [];
+    const link = await this.prisma.identityLink.findUnique({ where: { id: signInId } });
+    return link === null || link.email === null || !link.emailConfirmed ? [] : [link.email];
   }
 }
 
@@ -750,5 +885,7 @@ function hostName(organisation: { name: string; personalOwnerId: string | null }
 export type CurrentUserResult =
   | { readonly status: 'ok'; readonly view: CurrentUserView }
   | { readonly status: 'not_found' }
+  /** The session ended while this was being read. */
+  | { readonly status: 'signed_out' }
   | { readonly status: 'suspended' }
   | { readonly status: 'deactivated' };

@@ -103,6 +103,116 @@ What is erased, what stays in the audit history, the check that it is still what
 retries until every file is gone, and the refusal where a community has restricted the knowledge
 drawn from a session are the same as for an institution. Backups are not reached.
 
+### Keeping the account
+
+A personal workspace is only as safe as the sign-in to it. Many people sign in with a work address,
+and whoever keeps that mailbox can reset the password. So people can add a second sign-in, and remove
+the first (founder's decision, 2026-12-25).
+
+**What each sign-in reaches**
+
+The founder approved the personal sign-in as a boundary around private data, not only around the
+sign-ins (2026-12-25), and refined it the next day: work sign-ins reach only their own memberships,
+one that an organisation provided is never personal, and a personal one has to be separate.
+
+- A sign-in is personal when its owner says that they alone control it, whoever employs them.
+- Only a personal sign-in reaches what is private to the account: the personal workspace by any route,
+  the personal export, deletion and retention, every address but its own, and the account's settings.
+- Beside a personal one, any other sign-in reaches only the memberships given to it. A membership is
+  given to the sign-in with the address the organisation knows the person by, or that an invitation
+  was sent to. Unrelated institutions, and any platform role, need the personal one.
+- The personal one reaches everything on the account, institutions included. Losing a work sign-in
+  does not end a membership. That stays the institution's decision.
+- With only a work sign-in, nothing private opens. The personal workspace is kept as it is, and the
+  profile page says why.
+- The session decides, not the account, and it is read again for every decision. So marking or
+  removing a sign-in takes effect at once in sessions already open. A session without a known sign-in
+  counts as one that is not personal. Changes check it again inside their transaction.
+
+**What can be a personal sign-in**
+
+- Not one that an organisation provided. That is any sign-in given a membership of an organisation or
+  one of its workspaces, or whose address either ever invited, guests included. It is recorded on the
+  sign-in by the database and stays after the membership ends or another sign-in is added. The owner
+  has to add another. One that was personal before an organisation invited it stays personal.
+- Its address is verified, and separate from every work address the account has or had: another
+  mailbox, and not at the same organisation. Addresses at one domain, or parts of it, count as one
+  organisation, except at public mail providers. Where the domain is unclear, Witness refuses.
+- If the identity provider later reports an address for it that is not separate, or not verified, what
+  is private closes. It is audited, and opens again once the provider reports a separate, verified
+  one. Work sign-ins gain nothing meanwhile. If instead a work sign-in's address changes to one that
+  is not separate, only the work sign-in loses it. An employer cannot shut the owner out that way.
+
+**Who can change sign-ins**
+
+- Only the account's owner. No route names another person's account, whatever the caller's role, and
+  none moves a personal workspace to another account.
+- Once there is a personal sign-in, only a personal one can add or remove one, or choose where Witness
+  writes. So holding a former employee's mailbox is not enough to push the owner out.
+- Every change needs the identity provider to have checked who they are in the last ten minutes, by
+  its own signed `auth_time`. A session left open is not enough. A provider that sends no `auth_time`
+  lets nobody change a sign-in.
+- The one being added has to be proved then and there, with a verified address, in the very session
+  that asked. When they come back the account, the session, how recent the proof is and what the
+  sign-in may do are all checked again, held still until it is added. Ending the session ends the
+  attempt.
+- The one in use cannot be removed, so one that works is always left.
+- A suspended or closed account cannot be opened by any of its sign-ins, and keeps its addresses.
+
+**Whose an address is**
+
+- One account's, or nobody's, whichever of its sign-ins has it. The database enforces it for every
+  way of writing, so two claims at once cannot both succeed.
+- Accounts are never joined, and a sign-in never moves, because an address matches. If the identity
+  provider reports an address that another account has, this sign-in is left with none.
+- Pending invitations end with the address they were sent to, on whichever sign-in it was. Accepting
+  one checks the live session and that this sign-in has the address, inside the same transaction.
+- For 90 days after an address is removed, nobody can invite it or open an account for it, unless
+  somebody proves it on an account again with a new identity. The operator can set another number of
+  days (`WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS`), which applies to later removals. Then it may be
+  given to a new person, whose account starts empty. The end of it restores nothing by itself.
+- When the provider says nothing about an address, or not whether it is verified, the address stays
+  on the account but is used for nothing: no message is sent to it, no invitation is matched or taken
+  up with it, and the owner cannot choose it. What the sign-in opens does not change, because the
+  person did prove that sign-in. It is used again once the provider vouches for it. An address the
+  provider says is not verified comes off the account.
+
+**What removing one ends**
+
+- The identity itself, for good. Witness keeps the provider's id for it, without an end date, and the
+  database refuses to link it again to any account, the same one included. So the old password, a
+  session still open at the provider and an old or new reset link open nothing, also after the address
+  is invited again. The new person needs a new identity that verifies the address, which means that
+  whoever runs the identity provider deletes the old one first.
+- Every other session, sign-ins being added, and recording links made for the account. Which of them
+  came from the removed one is not always known, so all go. Setting up the first personal sign-in by
+  adding one ends recording links too. Witness issues no refresh tokens.
+- A password reset link belongs to the identity provider and can still be used there. It opens nothing
+  in Witness, before or after the reset.
+- The account, its workspaces, memberships and audit identity stay as they were.
+
+**Where Witness writes**
+
+- The notification address is kept apart from the sign-ins. The owner picks it from the addresses
+  they have verified. It is read when a message is sent, not when it is queued, and an address that
+  no sign-in still has verified is never used. If a personal one goes, no work one takes its place.
+- An address taken off an account is remembered as a hash, so that Witness sends nothing more to it.
+  The one exception is a single notice that something changed, with the same words the owner gets and
+  no name, content or address. It is how an owner would learn that somebody else made the change.
+- Organisations see no address for that person afterwards. They are not shown the private one.
+
+**What this leaves open**
+
+R-23 in the [risk register](../../docs/governance/RISK_REGISTER.md) lists it. The main ones:
+
+- Witness cannot check that a personal sign-in is personal. On an account with only a work sign-in,
+  whoever holds that mailbox could set up one of their own before the owner does.
+- Separate addresses do not prove separate control. A mailbox can forward to work, and an employer can
+  own a domain that nobody on the account signs in to work with.
+- An address that is no longer verified is learned of when that sign-in is next used.
+- A message already handed to the mail server when an address is removed cannot be called back.
+  Security notices are sent once and not retried.
+
 ### What the isolation covers
 
 - **Through Witness:** no other account can open a personal workspace. That includes an employer, a
@@ -121,11 +231,14 @@ it must not be handed to an institution as its export.
 
 ### Outstanding requirements
 
-The founder requires this. It is not built, so no test covers it, and passing isolation tests say
-nothing about it:
+The founder requires these. They are not built, so no test covers them, and passing isolation tests
+say nothing about them:
 
-- **Ownership continuity:** what happens to the workspace when its owner loses their sign-in, or
-  their account is suspended or closed.
+- **Assisted recovery:** someone who loses every sign-in cannot get back in. Nothing is deleted,
+  reassigned or opened to an institution because of it. Help from Witness staff waits for a governance
+  policy of its own, to be decided with exceptional support access.
+- **Suspended or closed accounts:** Witness has no way to suspend or close an account yet. When it
+  does, it must say what the owner can still take with them.
 
 These concern infrastructure access and are required before commercial release:
 
@@ -140,3 +253,6 @@ These concern infrastructure access and are required before commercial release:
 
 The column is nullable and additive. The previous release would run, but would list a personal
 container to its owner as an organisation, so prefer a forward fix.
+
+Once anyone has removed a sign-in, their account may have no address of its own, which an API from
+before second sign-ins cannot read. Roll forward from then on.

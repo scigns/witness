@@ -18,6 +18,7 @@ import { PolicyEngineService } from '../authz/policy-engine.service.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { endSignIns, liveSession } from '../../test/live-session.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import { KnowledgeCandidatesService } from '../knowledge/knowledge-candidates.service.js';
 import { KnowledgeEntitiesService } from '../knowledge/knowledge-entities.service.js';
@@ -82,7 +83,7 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
   const elsewhere = randomUUID();
   const scope: { organisationId: string; workspaceId: string } = { organisationId, workspaceId };
   const user = { id: randomUUID(), displayName: 'Admin Person' };
-  const principal: Principal = {
+  let principal: Principal = {
     subject: `user:${user.id}`,
     displayName: user.displayName,
     kind: 'human',
@@ -99,6 +100,8 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     await db.user.create({
       data: { ...user, email: `${user.id}@test.example`, accountState: 'active' },
     });
+    const { sessionId } = await liveSession(db, user.id, { personal: true });
+    principal = { ...principal, sessionId };
     await db.organisation.create({ data: { id: organisationId, name: `Org ${organisationId}` } });
     for (const id of [workspaceId, elsewhere]) {
       await db.workspace.create({
@@ -157,6 +160,7 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     await db.organisationMembership.deleteMany({ where: inside });
     await db.workspace.deleteMany({ where: inside });
     await db.organisation.deleteMany({ where: { id: organisationId } });
+    await endSignIns(db, [user.id]);
     await db.user.deleteMany({ where: { id: user.id } });
     await db.actor.deleteMany({ where: actors });
     await db.$disconnect();

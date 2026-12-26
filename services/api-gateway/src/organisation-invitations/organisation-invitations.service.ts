@@ -48,6 +48,13 @@ import type { Prisma } from '@prisma/client';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
+import {
+  assertMayOpenAccount,
+  lockAddresses,
+  notificationAddress,
+  ownerOf,
+  signInGivenTo,
+} from '../infrastructure/addresses.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import {
   assertHasNotLeft,
@@ -56,6 +63,7 @@ import {
 } from '../infrastructure/institutional-authority.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { MailerService } from '../infrastructure/mailer.js';
+import { describeFailure } from '../observability/safe-error.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 import type { WitnessConfig } from '@witness/config';
 
@@ -100,7 +108,7 @@ export class OrganisationInvitationsService {
       if (invitable) {
         return this.attachExistingInvitation(
           organisation,
-          existing,
+          { ...existing, email },
           orphanMembership,
           request,
           principal,
@@ -151,6 +159,8 @@ export class OrganisationInvitationsService {
       if (accountableUserId !== null) {
         await assertHasNotLeft(tx, organisationId, accountableUserId);
       }
+      await lockAddresses(tx, [email]);
+      await assertMayOpenAccount(tx, email);
       await tx.user.create({
         data: {
           id: userOutcome.user.id,
@@ -219,7 +229,6 @@ export class OrganisationInvitationsService {
     const notificationStatus = await this.deliver(
       organisationId,
       userOutcome.user.id,
-      userOutcome.user.email,
       organisation.name,
       roleOutcome.assignment.role,
       membershipOutcome.membership.id,
@@ -295,12 +304,16 @@ export class OrganisationInvitationsService {
       if (accountableUserId !== null) {
         await assertHasNotLeft(tx, organisation.id, accountableUserId);
       }
+      // They may have taken the address off their account a moment ago.
+      await lockAddresses(tx, [existing.email]);
+      if ((await ownerOf(tx, existing.email)) !== existing.id) throw invitationNotPending();
+      const identityLinkId = await signInGivenTo(tx, existing.id);
       if (cancelled === null) {
-        await tx.organisationMembership.create({ data: { ...membership } });
+        await tx.organisationMembership.create({ data: { ...membership, identityLinkId } });
       } else {
         const { count } = await tx.organisationMembership.updateMany({
           where: { id: membership.id, state: 'revoked' },
-          data: { state: membership.state, updatedAt: now },
+          data: { state: membership.state, identityLinkId, updatedAt: now },
         });
         if (count === 0) throw invitationNotPending();
       }
@@ -357,7 +370,6 @@ export class OrganisationInvitationsService {
     const notificationStatus = await this.deliver(
       organisation.id,
       existing.id,
-      existing.email,
       organisation.name,
       roleOutcome.assignment.role,
       membershipOutcome.membership.id,
@@ -496,7 +508,6 @@ export class OrganisationInvitationsService {
     const status = await this.deliver(
       organisationId,
       userId,
-      row.user.email,
       organisation.name,
       role.role,
       row.membershipId,
@@ -547,7 +558,7 @@ export class OrganisationInvitationsService {
           organisationId,
           userId,
           membershipId: membership.id,
-          recipientEmail: membership.user.email,
+          recipientEmail: membership.user.email ?? '',
           accountableUserId: administrator,
           status: 'pending',
           attemptCount: 0,
@@ -598,7 +609,6 @@ export class OrganisationInvitationsService {
   private async deliver(
     organisationId: string,
     userId: string,
-    email: string,
     organisationName: string,
     role: string,
     membershipId: string,
@@ -613,16 +623,24 @@ export class OrganisationInvitationsService {
     const attemptCount = (current?.attemptCount ?? 0) + 1;
     let result: { readonly messageId: string | null };
     try {
+      // Both as they are now: it may have been cancelled, or the address taken off.
+      const { state } = await this.prisma.organisationMembership.findUniqueOrThrow({
+        where: { id: membershipId },
+        select: { state: true },
+      });
+      if (state === 'revoked') throw new Error('The invitation has ended.');
+      const to = await notificationAddress(this.prisma, userId);
+      if (to === null) throw new Error('The account has no address.');
       result = await this.mailer.sendInvitation({
-        to: email,
+        to,
         organisationName,
-        invitedEmail: email,
+        invitedEmail: to,
         role,
         activationUrl,
       });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message.slice(0, 500) : 'SMTP delivery failed.';
+      // Never the error's own message: a mail server's often quotes the address.
+      const message = describeFailure(error);
       await this.prisma.invitationNotification.update({
         where: { organisationId_userId: { organisationId, userId } },
         data: { status: 'failed', attemptCount, lastError: message, updatedAt: now },

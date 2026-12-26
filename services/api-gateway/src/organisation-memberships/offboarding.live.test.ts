@@ -18,6 +18,8 @@ import { SessionService } from '../authn/session.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { WHOLE_ACCOUNT } from '../infrastructure/sign-in-reach.helper.js';
+import { endSignIns, liveSession } from '../../test/live-session.js';
 import { OrganisationInvitationsService } from '../organisation-invitations/organisation-invitations.service.js';
 import { SessionJoinService } from '../session-join/session-join.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
@@ -79,15 +81,29 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
   let leaver: Principal;
   let colleague: Principal;
 
+  const bearers = new Map<string, string>();
   const idOf = (principal: Principal) => principal.subject.slice('user:'.length);
 
-  async function person(name: string, accountState = 'active'): Promise<Principal> {
+  async function person(
+    name: string,
+    accountState = 'active',
+    email = `${name}-${randomUUID()}@test.example`,
+  ): Promise<Principal> {
     const id = randomUUID();
     userIds.push(id);
     await db.user.create({
-      data: { id, email: `${name}-${id}@test.example`, displayName: name, accountState },
+      data: { id, email, displayName: name, accountState },
     });
-    return { subject: `user:${id}`, displayName: name, kind: 'human', roles: [] };
+    const principal = {
+      subject: `user:${id}`,
+      displayName: name,
+      kind: 'human',
+      roles: [],
+    } as const;
+    if (accountState === 'invited') return principal;
+    const { sessionId, token } = await liveSession(db, id, { email });
+    bearers.set(id, token);
+    return { ...principal, sessionId };
   }
 
   async function belongs(who: Principal, organisation: string, role: WitnessRole): Promise<void> {
@@ -157,9 +173,13 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
   const invitationStatus = async (id: string) =>
     (await db.workspaceInvitation.findUniqueOrThrow({ where: { id } })).status;
 
+  const guests = new Map<string, Principal>();
   async function accept(invitation: { email: string; token: string }) {
-    const guest = await person('Guest');
-    return invitations.accept(invitation.token, idOf(guest), invitation.email, guest);
+    const guest =
+      guests.get(invitation.email) ?? (await person('Guest', 'active', invitation.email));
+    guests.set(invitation.email, guest);
+    const account = { userId: idOf(guest), sessionId: guest.sessionId! };
+    return invitations.accept(invitation.token, account, guest);
   }
 
   async function captureToken(
@@ -279,7 +299,7 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
     await db.identityLink.deleteMany({
       where: { userId: { in: invited.map((row) => row.userId) } },
     });
-    await db.authSession.deleteMany({ where: { userId: { in: userIds } } });
+    await endSignIns(db, userIds);
     await db.auditEvent.deleteMany({ where: { actor: actors } });
     await db.workspace.deleteMany({ where: { id: { in: [workspaceId, otherWorkspaceId] } } });
     await db.organisation.deleteMany({ where: { id: organisations } });
@@ -672,10 +692,11 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
       await signIn();
       expect(await stateOf(membershipId)).toBe('invited');
       expect(
-        await new RoleResolutionService(db).scopedGrantTiers(userId, {
-          type: 'organisation',
-          organisationId,
-        }),
+        await new RoleResolutionService(db).scopedGrantTiers(
+          userId,
+          { type: 'organisation', organisationId },
+          WHOLE_ACCOUNT,
+        ),
       ).toEqual(['reader']);
       await expect(
         organisationInvitations.takeOver(organisationId, userId, admin),
@@ -1005,7 +1026,7 @@ describe.skipIf(prisma === null)('organisation offboarding (live PostgreSQL)', (
             who === null
               ? {}
               : {
-                  authorization: `Bearer ${(await new SessionService(db).issue(idOf(who), 30)).token}`,
+                  authorization: `Bearer ${bearers.get(idOf(who))}`,
                 },
           socket: {},
         }) as never;

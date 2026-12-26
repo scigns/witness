@@ -11,6 +11,7 @@ import type { PrismaService } from '../infrastructure/prisma.service.js';
 import { IdentityProviderPort, type VerifiedIdentity } from './identity-provider.port.js';
 import { AuthenticationDeniedError, AuthenticationService } from './authentication.service.js';
 import { SessionService } from './session.service.js';
+import { ONE_SIGN_IN, SESSION_ID } from '../../test/one-sign-in.js';
 
 const REDIRECT_URI = 'http://localhost:3001/api/v1/auth/callback';
 const INVITED_USER = '11111111-1111-4111-8111-111111111111';
@@ -49,6 +50,7 @@ function fakePrisma() {
     {
       id: INVITED_USER,
       email: 'invited@example.com',
+      notificationEmail: null,
       displayName: 'Invited Person',
       accountState: 'invited',
       createdAt: new Date(),
@@ -100,7 +102,9 @@ function fakePrisma() {
         return { count: before - authLoginAttempts.length };
       },
     },
+    accountAddress: ONE_SIGN_IN.accountAddress,
     identityLink: {
+      count: ONE_SIGN_IN.identityLink.count,
       findUnique: async ({
         where,
       }: {
@@ -113,9 +117,22 @@ function fakePrisma() {
         return row === undefined ? null : { ...row };
       },
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        identityLinks.push({ ...data });
+        identityLinks.push({ emailConfirmed: true, personal: false, ...data });
         return { ...data };
       },
+      findFirst: async ({ where }: { where: { id: string } }) =>
+        identityLinks.find((l) => l['id'] === where.id) ?? null,
+      findMany: async ({
+        where,
+      }: {
+        where: { userId: string; personal?: boolean; id?: { not: string } };
+      }) =>
+        identityLinks.filter(
+          (l) =>
+            l['userId'] === where.userId &&
+            (where.personal === undefined || l['personal'] === where.personal) &&
+            l['id'] !== where.id?.not,
+        ),
       update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         const row = identityLinks.find((l) => l['id'] === where.id);
         Object.assign(row!, data);
@@ -171,6 +188,7 @@ function fakePrisma() {
         const row = authSessions.find((s) => s['tokenHash'] === where.tokenHash);
         return row === undefined ? null : { ...row };
       },
+      findFirst: ONE_SIGN_IN.authSession.findFirst,
       deleteMany: async ({ where }: { where: { tokenHash: string } }) => {
         const before = authSessions.length;
         for (let i = authSessions.length - 1; i >= 0; i -= 1) {
@@ -179,8 +197,14 @@ function fakePrisma() {
         return { count: before - authSessions.length };
       },
     },
-    invitationNotification: { findMany: async () => [] },
+    invitationNotification: { findMany: async () => [], count: async () => 0 },
+    workspaceInvitation: { count: async () => 0 },
+    formerWorkAddress: { count: async () => 0, upsert: async () => ({}) },
+    retiredIdentity: { findUnique: async () => null },
+    removedAddress: { upsert: async () => ({}), deleteMany: async () => ({ count: 0 }) },
+    $queryRaw: async () => [],
     organisationMembership: {
+      updateMany: async () => ({ count: 0 }),
       count: async ({ where }: { where: { userId: string; state: string } }) =>
         organisationMemberships.filter(
           (m) => m['userId'] === where.userId && m['state'] === where.state,
@@ -278,6 +302,8 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     await service.handleCallback('code-2', 'state-2');
 
     expect(users).toHaveLength(2); // invited-user + suspended-user, no third created
+    // The old address is somebody else's now, and nobody is shown the new one.
+    expect(users[0]).toMatchObject({ email: null, notificationEmail: 'newaddress@example.com' });
   });
 
   it('ATTACK — denies an unknown identity (no link, no matching invited account)', async () => {
@@ -411,7 +437,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     const service = new AuthenticationService(prisma, idp, sessions, REDIRECT_URI, 480);
 
     // No memberships wired into this fake — asserts the shape degrades to empty lists cleanly.
-    const current = await service.getCurrentUser(INVITED_USER);
+    const current = await service.getCurrentUser(INVITED_USER, SESSION_ID);
     if (current.status !== 'ok') throw new Error(`expected 'ok', got '${current.status}'`);
     expect(current.view.organisations).toEqual([]);
     expect(current.view.workspaces).toEqual([]);
@@ -461,7 +487,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       workspaceId: null,
     });
 
-    const current = await service.getCurrentUser(INVITED_USER);
+    const current = await service.getCurrentUser(INVITED_USER, SESSION_ID);
     if (current.status !== 'ok') throw new Error(`expected 'ok', got '${current.status}'`);
     expect(current.view.organisations).toEqual([
       expect.objectContaining({ id: 'org-1', role: 'admin' }),
@@ -505,7 +531,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       version: 1,
     });
 
-    const current = await service.getCurrentUser(INVITED_USER);
+    const current = await service.getCurrentUser(INVITED_USER, SESSION_ID);
     if (current.status !== 'ok') throw new Error(`expected 'ok', got '${current.status}'`);
     expect(current.view.workspaces).toEqual([
       expect.objectContaining({ id: 'workspace-1', role: 'facilitator' }),
@@ -547,7 +573,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       },
     );
 
-    const current = await service.getCurrentUser(INVITED_USER);
+    const current = await service.getCurrentUser(INVITED_USER, SESSION_ID);
     if (current.status !== 'ok') throw new Error(`expected 'ok', got '${current.status}'`);
     expect(current.view.workspaces).toEqual([
       expect.objectContaining({ id: 'workspace-1', role: 'facilitator' }),
@@ -583,7 +609,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       version: 1,
     });
 
-    const current = await service.getCurrentUser(INVITED_USER);
+    const current = await service.getCurrentUser(INVITED_USER, SESSION_ID);
     if (current.status !== 'ok') throw new Error(`expected 'ok', got '${current.status}'`);
     expect(current.view.organisations).toEqual([]);
     expect(current.view.workspaces).toEqual([]);
@@ -627,7 +653,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       workspaceId: null,
     });
 
-    const current = await service.getCurrentUser(INVITED_USER);
+    const current = await service.getCurrentUser(INVITED_USER, SESSION_ID);
     if (current.status !== 'ok') throw new Error(`expected 'ok', got '${current.status}'`);
     expect(current.view.workspaces).toEqual([
       expect.objectContaining({ id: 'workspace-1', role: null }),
@@ -677,7 +703,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       });
     }
 
-    const current = await service.getCurrentUser(INVITED_USER);
+    const current = await service.getCurrentUser(INVITED_USER, SESSION_ID);
     if (current.status !== 'ok') throw new Error(`expected 'ok', got '${current.status}'`);
 
     // An external collaborator: no organisation of their own, but the host is named.
@@ -724,7 +750,7 @@ describe('AuthenticationService — sign-in and user mapping', () => {
       version: 1,
     });
 
-    const current = await service.getCurrentUser(INVITED_USER);
+    const current = await service.getCurrentUser(INVITED_USER, SESSION_ID);
     if (current.status !== 'ok') throw new Error(`expected 'ok', got '${current.status}'`);
     expect(current.view.workspaces).toEqual([]);
   });
@@ -735,7 +761,9 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     const sessions = new SessionService(prisma);
     const service = new AuthenticationService(prisma, idp, sessions, REDIRECT_URI, 480);
 
-    expect(await service.getCurrentUser('nonexistent')).toEqual({ status: 'not_found' });
+    expect(await service.getCurrentUser('nonexistent', SESSION_ID)).toEqual({
+      status: 'not_found',
+    });
   });
 
   it('getCurrentUser reports suspended for a suspended account, without leaking membership data', async () => {
@@ -744,7 +772,9 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     const sessions = new SessionService(prisma);
     const service = new AuthenticationService(prisma, idp, sessions, REDIRECT_URI, 480);
 
-    expect(await service.getCurrentUser(SUSPENDED_USER)).toEqual({ status: 'suspended' });
+    expect(await service.getCurrentUser(SUSPENDED_USER, SESSION_ID)).toEqual({
+      status: 'suspended',
+    });
   });
 });
 
@@ -907,7 +937,7 @@ describe('current user operator capability', () => {
         REDIRECT_URI,
         480,
       );
-      const result = await service.getCurrentUser(INVITED_USER);
+      const result = await service.getCurrentUser(INVITED_USER, SESSION_ID);
       expect(result.status).toBe('ok');
       if (result.status === 'ok') expect(result.view.operatorAccess).toBe(expected);
     },

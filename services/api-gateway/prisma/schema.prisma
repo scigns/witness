@@ -738,7 +738,13 @@ model Workspace {
 /// and there is no reason this one shouldn't too.
 model User {
   id           String   @id @db.Uuid
-  email        String   @unique @db.VarChar(320)
+  /// What organisations know the account by. Never a way to sign in, except
+  /// that an invited account is found by it once. NULL once its owner has
+  /// removed the sign-in it came with: whoever has it now is somebody else.
+  email        String?  @unique @db.VarChar(320)
+  /// Where Witness writes to, if not to `email`. One of the verified addresses
+  /// of the account's own sign-ins, shown to nobody but its owner.
+  notificationEmail String? @map("notification_email") @db.VarChar(320)
   displayName  String   @map("display_name") @db.VarChar(200)
   /// Self-authored: "what I bring to this conversation" — see
   /// packages/domain/src/user.ts's updateOwnProfile. Never set by an
@@ -754,6 +760,8 @@ model User {
   roleAssignments           RoleAssignment[]
   identityLinks             IdentityLink[]
   authSessions              AuthSession[]
+  addresses                 AccountAddress[]
+  formerWorkAddresses       FormerWorkAddress[]
   facilitatedSessions       CoDesignSession[]
   linkedSessionParticipants SessionParticipant[]
   reviewAssignments         ReviewAssignment[]       @relation("ReviewAssignmentReviewer")
@@ -815,8 +823,26 @@ model IdentityLink {
   userId String @map("user_id") @db.Uuid
   user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
 
+  /// Shown to the account's owner so they can tell their sign-ins apart.
+  /// Never a key: see packages/domain/src/identity-link.ts. NULL when the
+  /// provider does not vouch for one, or it belongs to another account.
+  email        String?   @db.VarChar(320)
+  /// False when the provider last said nothing about an address. It is still
+  /// this account's, but nothing is sent to it or matched against it.
+  emailConfirmed Boolean @default(true) @map("email_confirmed")
+  /// The owner says they alone control it, whoever employs them. Only such a
+  /// sign-in reaches what is private to the account, and once there is one,
+  /// any other reaches just the memberships that were given to it.
+  personal     Boolean   @default(false)
+  /// An organisation provided it: it was invited, or given a membership. Set
+  /// by a trigger, never taken back, and never true of a personal one.
+  institutional Boolean  @default(false)
   linkedAt     DateTime  @map("linked_at") @db.Timestamptz(6)
   lastSignInAt DateTime? @map("last_sign_in_at") @db.Timestamptz(6)
+
+  sessions                AuthSession[]
+  organisationMemberships OrganisationMembership[]
+  workspaceMemberships    WorkspaceMembership[]
 
   @@unique([provider, providerSubject])
   @@index([userId])
@@ -838,12 +864,70 @@ model AuthSession {
   userId String @map("user_id") @db.Uuid
   user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
 
+  /// The sign-in it came from. Removing that one ends the session.
+  identityLinkId String?       @map("identity_link_id") @db.Uuid
+  identityLink   IdentityLink? @relation(fields: [identityLinkId], references: [id], onDelete: Cascade)
+  /// When the provider last checked who this is, by its own account. Not
+  /// `createdAt`: a provider that remembers the browser asks nothing.
+  authenticatedAt DateTime? @map("authenticated_at") @db.Timestamptz(6)
+  signInsBeingAdded AuthLoginAttempt[]
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
 
   @@index([userId])
+  @@index([identityLinkId])
   @@index([expiresAt])
   @@map("auth_session")
+}
+
+/// Whose each address is: one account's at most. Written only by the database
+/// triggers on `witness_user` and `identity_link`, whichever code changes them.
+model AccountAddress {
+  address String @id @db.VarChar(320)
+  userId  String @map("user_id") @db.Uuid
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("account_address")
+}
+
+/// An address its owner took off their account. Nothing is sent to it, and no
+/// invitation or account is opened for it, until somebody proves it again.
+model RemovedAddress {
+  /// SHA-256 of the address: enough to recognise it, not to list it.
+  addressHash String   @id @map("address_hash") @db.VarChar(64)
+  removedAt   DateTime @map("removed_at") @db.Timestamptz(6)
+  /// Until then it is invited by nobody. Its passing restores nothing.
+  quarantinedUntil DateTime @map("quarantined_until") @db.Timestamptz(6)
+
+  @@map("removed_address")
+}
+
+/// A work address an account no longer has, as hashes, so that a personal one
+/// can still be told apart from it. `domainHash` is NULL for a public mail
+/// provider, whose customers have nothing to do with each other.
+model FormerWorkAddress {
+  userId      String   @map("user_id") @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mailboxHash String   @map("mailbox_hash") @db.VarChar(64)
+  domainHash  String?  @map("domain_hash") @db.VarChar(64)
+  recordedAt  DateTime @map("recorded_at") @db.Timestamptz(6)
+
+  @@id([userId, mailboxHash])
+  @@map("former_work_address")
+}
+
+/// An identity at the provider that was removed from an account. A trigger
+/// writes it whenever a link is deleted, and another refuses to link it again.
+/// It has no end date: whoever has the old password there still proves it.
+model RetiredIdentity {
+  provider        String   @db.VarChar(32)
+  providerSubject String   @map("provider_subject") @db.VarChar(255)
+  retiredAt       DateTime @default(now()) @map("retired_at") @db.Timestamptz(6)
+
+  @@id([provider, providerSubject])
+  @@map("retired_identity")
 }
 
 /// A single in-flight OIDC authorization-code-with-PKCE exchange. Short-lived
@@ -861,6 +945,12 @@ model AuthLoginAttempt {
   codeVerifier String @map("code_verifier") @db.VarChar(128)
   redirectUri  String @map("redirect_uri") @db.VarChar(500)
   returnPath   String? @map("return_path") @db.VarChar(2048)
+  /// Set when this is somebody adding a sign-in to their account, not signing in.
+  /// It has to be finished in the very session that began it.
+  linkingSessionId String? @map("linking_session_id") @db.Uuid
+  /// Whether the one being added is the personal one, or else the one in use.
+  linkingPersonal Boolean? @map("linking_personal")
+  linkingSession  AuthSession? @relation(fields: [linkingSessionId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
@@ -886,12 +976,17 @@ model OrganisationMembership {
 
   state String @db.VarChar(24)
 
+  /// The sign-in it was given to. See `IdentityLink.personal`.
+  identityLinkId String?       @map("identity_link_id") @db.Uuid
+  identityLink   IdentityLink? @relation(fields: [identityLinkId], references: [id], onDelete: SetNull)
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@unique([organisationId, userId])
   @@index([organisationId, state])
   @@index([userId])
+  @@index([identityLinkId])
   @@map("organisation_membership")
 }
 
@@ -959,6 +1054,10 @@ model WorkspaceMembership {
   /// written back to `state` by a job.
   expiresAt DateTime? @map("expires_at") @db.Timestamptz(6)
 
+  /// The sign-in it was given to. See `IdentityLink.personal`.
+  identityLinkId String?       @map("identity_link_id") @db.Uuid
+  identityLink   IdentityLink? @relation(fields: [identityLinkId], references: [id], onDelete: SetNull)
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -966,6 +1065,7 @@ model WorkspaceMembership {
   @@index([workspaceId, state])
   @@index([userId])
   @@index([viaInvitationId])
+  @@index([identityLinkId])
   @@map("workspace_membership")
 }
 

@@ -26,6 +26,7 @@ import { ROLE_GRANTS } from '../authz/role-grants.js';
 import { RoleResolutionService, type ResourceScope } from '../authz/role-resolution.service.js';
 import { appendAuditEvent } from './audit.helper.js';
 import type { PrismaService } from './prisma.service.js';
+import { reachesMembership, signInReach, WHOLE_ACCOUNT } from './sign-in-reach.helper.js';
 import { workspaceStanding } from './workspace-standing.helper.js';
 
 type PrismaTransaction = Parameters<Parameters<PrismaService['$transaction']>[0]>[0];
@@ -81,6 +82,23 @@ export async function assertHasNotLeft(
   }
 }
 
+/** Whether the sign-in in use is one this person's membership was given to. */
+export async function reachesOrganisation(
+  tx: PrismaTransaction,
+  organisationId: string,
+  userId: string,
+  sessionId: string | undefined,
+): Promise<boolean> {
+  const [reach, membership] = [
+    await signInReach(tx, userId, sessionId),
+    await tx.organisationMembership.findUnique({
+      where: { organisationId_userId: { organisationId, userId } },
+      select: { identityLinkId: true },
+    }),
+  ];
+  return reach !== null && membership !== null && reachesMembership(reach, membership);
+}
+
 /**
  * The account of an administrator of this very organisation. A role in one
  * workspace, or at the platform, is not enough to answer for the institution.
@@ -93,7 +111,11 @@ export async function requireInstitutionalAdministrator(
   const userId = principalUserId(principal);
   if (userId !== null) {
     const state = await lockedOrganisationState(tx, organisationId, userId);
-    if (state !== null && isInGoodStanding(state)) {
+    if (
+      state !== null &&
+      isInGoodStanding(state) &&
+      (await reachesOrganisation(tx, organisationId, userId, principal.sessionId))
+    ) {
       const role = await tx.roleAssignment.findFirst({
         where: { organisationId, userId, scopeType: 'organisation', role: 'admin' },
         select: { id: true },
@@ -123,6 +145,7 @@ async function holdsPermission(
   const tiers = await new RoleResolutionService(prisma as PrismaService).scopedGrantTiers(
     userId,
     scope,
+    WHOLE_ACCOUNT,
   );
   return tiers.some((tier) => ROLE_GRANTS[tier]?.includes(action));
 }

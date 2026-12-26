@@ -129,7 +129,9 @@ export default function OrganisationInvitationsPage({
     setError(null);
     try {
       const result = await api.resendOrganisationInvitation(id, invitation.userId, user);
-      setInviteMessage(`Invitation notification for ${invitation.email}: ${result.status}.`);
+      setInviteMessage(
+        `Invitation notification for ${invitation.email ?? invitation.displayName}: ${result.status}.`,
+      );
       await load({ current: false });
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Something went wrong.');
@@ -143,7 +145,9 @@ export default function OrganisationInvitationsPage({
     setError(null);
     try {
       await api.takeOverOrganisationInvitation(id, invitation.userId, user);
-      setInviteMessage(`You are now responsible for the invitation to ${invitation.email}.`);
+      setInviteMessage(
+        `You are now responsible for the invitation to ${invitation.email ?? invitation.displayName}.`,
+      );
       await load({ current: false });
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Something went wrong.');

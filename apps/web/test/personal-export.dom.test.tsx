@@ -6,13 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ProfilePage from '@/app/profile/page';
 import { ApiError, authApi } from '@/lib/api';
 
-const account = vi.hoisted(() => ({ workspaces: [] as { personal: boolean }[] }));
+const account = vi.hoisted(() => ({
+  workspaces: [] as { personal: boolean }[],
+  personalAccess: 'open',
+}));
 vi.mock('@/lib/auth', () => {
   const currentUser = { displayName: 'Ana', email: 'ana@example.org', bio: null, ...account };
   return {
     useAuth: () => ({
       status: 'authenticated',
-      currentUser: Object.assign(currentUser, { workspaces: account.workspaces }),
+      currentUser: Object.assign(currentUser, account),
     }),
   };
 });
@@ -30,6 +33,7 @@ describe('personal data export', () => {
   afterEach(() => {
     cleanup();
     account.workspaces = [];
+    account.personalAccess = 'open';
     vi.restoreAllMocks();
     saved.mockReset();
   });
@@ -43,6 +47,17 @@ describe('personal data export', () => {
     account.workspaces = [{ personal: true }];
     render(<ProfilePage />);
     expect(screen.getByText(/everything in your personal workspace/u)).toBeTruthy();
+  });
+
+  it.each([
+    ['set_up_personal_sign_in', /Anything already there is kept/u],
+    ['verify_personal_address', /no verified address separate from your work/u],
+    ['use_personal_sign_in', /Sign in with your personal sign-in to open/u],
+  ])('offers no download from a work sign-in: %s', (personalAccess, message) => {
+    account.personalAccess = personalAccess;
+    render(<ProfilePage />);
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Download my data' })).toBeNull();
   });
 
   it('saves the copy and says so', async () => {
