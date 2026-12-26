@@ -134,9 +134,9 @@ transfer a personal workspace (ADR-0036).
 
 **What else remains.** Someone who loses every sign-in is locked out. Staff-assisted recovery is not
 built and waits for its own policy · a message already handed to the mail server cannot be called
-back · a restored backup is not served until what was revoked since is applied, but whatever was
-revoked after the last record of it comes back, and a copy of the server's files is not recognised
-([release gates](../operations/DATABASE_RELEASE_GATES.md)).
+back · a restored backup or disk snapshot is not served until what was taken away since is applied.
+That depends on an archive outside production that is not set up yet, and what had not reached it when
+a host was destroyed comes back ([release gates](../operations/DATABASE_RELEASE_GATES.md)).
 
 **Must keep passing.** `sign-ins.live.test.ts`, `address-ownership.live.test.ts`,
 `restoration.live.test.ts`, and the tests of sign-ins in `authorization-boundary.live.test.ts` and

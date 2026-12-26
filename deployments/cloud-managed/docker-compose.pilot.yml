@@ -18,6 +18,8 @@
 #
 # The first deployment additionally needs, once:
 #   docker compose … run --rm api pnpm --filter @witness/api exec prisma migrate deploy
+#   docker compose … run --rm api node dist/operations/enrol-database.js --describe
+#   docker compose … run --rm api node dist/operations/enrol-database.js --in-use <lastActivity>
 #   docker compose … run --rm -e WITNESS_BOOTSTRAP_… api pnpm bootstrap
 
 name: witness-pilot

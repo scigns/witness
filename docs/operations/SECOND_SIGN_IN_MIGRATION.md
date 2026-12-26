@@ -76,8 +76,9 @@ sign-ins are personal and which addresses were removed.
 
 **The database has to be restored from a backup.** A backup is from before some people removed a
 sign-in, so restoring it lets a former employer back in. Follow
-[Database release gates](DATABASE_RELEASE_GATES.md#restore). The API does not start on a restored
-database until that is done.
+[Database release gates](DATABASE_RELEASE_GATES.md#recovering-after-any-restoration). The API does not
+start on a restored database until that is done. It cannot be done for a backup from before the
+database was enrolled, so take one straight after enrolling.
 
 ## Limits
 

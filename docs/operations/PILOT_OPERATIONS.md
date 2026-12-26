@@ -43,7 +43,9 @@ ones it cannot start without:
 `WITNESS_WEB_HOST`, `WITNESS_API_HOST`, `WITNESS_OIDC_HOST`,
 `OIDC_PUBLIC_URL`, `WITNESS_ACME_EMAIL`, `POSTGRES_PASSWORD`,
 `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD`, `KEYCLOAK_DB_USER`,
-`KEYCLOAK_DB_PASSWORD`, `WITNESS_REALM_SEED_PASSWORD`.
+`KEYCLOAK_DB_PASSWORD`, `WITNESS_REALM_SEED_PASSWORD`, `WITNESS_ENVIRONMENT_ID`
+and the `WITNESS_SECURITY_ARCHIVE_…` settings
+([release gates](DATABASE_RELEASE_GATES.md#setting-up-the-archive)).
 
 Outside the `development` profile the API **refuses to start** if the OIDC
 values are missing, or if `WITNESS_WEB_ORIGIN` / `WITNESS_OIDC_REDIRECT_URI` is
@@ -274,11 +276,12 @@ database exactly. Restoring over a live instance destroys institutional memory
 people consented to have kept; the guard against it should not be a habit of
 care.
 
-A restored database brings back sign-ins and invitations that were revoked since,
-so the API refuses to start on it until it is settled. Follow
-[Database release gates](DATABASE_RELEASE_GATES.md#restore), and keep the record it
-needs, from now on. An untested backup is a hypothesis — run a restore drill
-into a scratch database quarterly.
+A restored database brings back access, consent and content that were taken away
+since, so the API refuses to start on it until it is recovered. Follow
+[Database release gates](DATABASE_RELEASE_GATES.md#recovering-after-any-restoration).
+It needs the security archive, so set that up and enrol the database before the
+first release. An untested backup is a hypothesis — run a restore drill into a
+scratch database quarterly.
 
 ## Retention
 
