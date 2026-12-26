@@ -81,6 +81,11 @@ personal workspace in the database. Someone who has lost every sign-in cannot be
 there is no approved procedure. Say so, record the request, and change nothing. Their workspace stays
 as it is.
 
+An invitation to a workspace is refused with "Witness cannot confirm who reads this address at
+present" when an account has the address and the provider does not vouch for it now. Ask the person
+to sign in with it again, or for another address. If someone's invitation stays on hold after they sign
+in, they probably used another sign-in: they need the one with the address it was sent to.
+
 After somebody removes a sign-in:
 
 - Keycloak still has that identity and will still send it reset emails when asked. It opens no Witness

@@ -64,7 +64,7 @@ import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
-import { assertMayBeWrittenTo, lockAddresses } from '../infrastructure/addresses.helper.js';
+import { assertMayBeInvited, lockAddresses } from '../infrastructure/addresses.helper.js';
 import { sessionEnded, signInReach } from '../infrastructure/sign-in-reach.helper.js';
 import { MailerService } from '../infrastructure/mailer.js';
 import { describeFailure } from '../observability/safe-error.js';
@@ -144,7 +144,7 @@ export class WorkspaceInvitationsService {
     await this.prisma.$transaction(async (tx) => {
       await assertHasNotLeft(tx, workspace.organisationId, inviterUserId);
       await lockAddresses(tx, [request.invitedEmail]);
-      await assertMayBeWrittenTo(tx, request.invitedEmail);
+      await assertMayBeInvited(tx, request.invitedEmail);
       await tx.workspaceInvitation.create({ data: toRow(outcome.invitation) });
       await appendAuditEvent(tx, 'workspace_invitation', outcome.invitation.id, outcome.event, now);
     });
@@ -178,7 +178,7 @@ export class WorkspaceInvitationsService {
       // Decided from the locked row: a resend must not revive an invitation
       // that was cancelled a moment earlier.
       await lockAddresses(tx, [invitedEmail]);
-      await assertMayBeWrittenTo(tx, invitedEmail);
+      await assertMayBeInvited(tx, invitedEmail);
       await lockInvitation(tx, invitationId);
       const outcome = resendWorkspaceInvitation(
         toDomainInvitation(
@@ -461,9 +461,10 @@ export class WorkspaceInvitationsService {
   }
 
   /**
-   * That a live session of a working account is asking, and that the address
-   * invited is one its sign-in may answer for. Returns the sign-in with that
-   * address, which is the one the membership is given to.
+   * That a live session of a working account is asking, and that its own
+   * sign-in has the address invited, as verified. Another one on the account
+   * that has it is not enough. Returns that sign-in, which the membership is
+   * given to.
    */
   private async requireInvited(
     tx: Prisma.TransactionClient,
@@ -482,16 +483,15 @@ export class WorkspaceInvitationsService {
         userId,
         email: { equals: invitedEmail.trim(), mode: 'insensitive' },
         emailConfirmed: true,
-        ...(reach.limited ? { id: reach.signInId ?? '' } : {}),
       },
-      orderBy: [{ linkedAt: 'asc' }, { id: 'asc' }],
     });
-    if (link !== null) return link.id;
+    if (link !== null && link.id === reach.signInId) return link.id;
     throw new ForbiddenException({
       error: {
         code: 'INVITATION_EMAIL_MISMATCH',
         message:
-          'This invitation was sent to a different email address than the one you are signed in with.',
+          'This invitation was sent to a different email address than the one you are signed in ' +
+          'with. Sign in with that address to accept it.',
       },
     });
   }
@@ -636,7 +636,7 @@ export class WorkspaceInvitationsService {
       if (invitation.status !== 'pending' || invitation.tokenHash !== sha256(rawToken)) {
         throw new Error('The invitation has ended.');
       }
-      await assertMayBeWrittenTo(this.prisma, invitation.invitedEmail);
+      await assertMayBeInvited(this.prisma, invitation.invitedEmail);
       result = await this.mailer.sendWorkspaceInvitation({
         to: invitation.invitedEmail,
         organisationName: invitation.organisation.name,

@@ -537,7 +537,12 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     ]);
     const erasure = await erasureOf(id);
     expect(events.map((event) => event.erasureId)).toEqual([erasure.id, erasure.id, null]);
-    expect(await db.auditEvent.findMany({ where: { subjectId: removed } })).toMatchObject([
+    expect(
+      await db.auditEvent.findMany({
+        where: { subjectId: removed },
+        orderBy: { sequence: 'asc' },
+      }),
+    ).toMatchObject([
       { action: 'resource.uploaded', metadata: {}, erasureId: erasure.id },
       { action: 'resource.removed', metadata: {}, erasureId: erasure.id },
     ]);

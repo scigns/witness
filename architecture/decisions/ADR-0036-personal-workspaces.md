@@ -167,6 +167,12 @@ one that an organisation provided is never personal, and a personal one has to b
   provider reports an address that another account has, this sign-in is left with none.
 - Pending invitations end with the address they were sent to, on whichever sign-in it was. Accepting
   one checks the live session and that this sign-in has the address, inside the same transaction.
+- An invitation is taken up only by the very sign-in it was given to, while the provider vouches for
+  the address it was sent to on that sign-in. This holds for an organisation and for a workspace. A
+  personal sign-in on the same account, or another verified address, is not enough: the person signs
+  in with the invited one. If no sign-in was recorded, the one that has the address takes it up.
+- A workspace invitation is sent to a new person at the address the inviter gave. An address that an
+  account already has is written to only while the provider vouches for it on that account.
 - For 90 days after an address is removed, nobody can invite it or open an account for it, unless
   somebody proves it on an account again with a new identity. The operator can set another number of
   days (`WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS`), which applies to later removals. Then it may be
