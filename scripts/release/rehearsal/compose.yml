@@ -1,0 +1,46 @@
+# What the rehearsal adds to deployments/cloud-managed/docker-compose.pilot.yml,
+# which it otherwise runs as it is (scripts/release/rehearse_recovery.py).
+
+services:
+  # Stands in for the archive that somebody else administers. An S3 store with
+  # versioning, Object Lock, default encryption, and users with rights of their own.
+  archive:
+    image: ${REHEARSAL_STORE_IMAGE:?}
+    command: ["minio", "server", "--certs-dir", "/certs", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${REHEARSAL_STORE_ROOT_USER:?}
+      MINIO_ROOT_PASSWORD: ${REHEARSAL_STORE_ROOT_PASSWORD:?}
+      MINIO_KMS_SECRET_KEY: ${REHEARSAL_STORE_KMS_KEY:?}
+    volumes:
+      - archive-data:/data
+      - ${REHEARSAL_CERTIFICATES:?}:/certs:ro
+
+  elsewhere:
+    image: ${WITNESS_API_IMAGE:?}
+    pull_policy: never
+    user: root
+    command: ["node", "/elsewhere.mjs"]
+    volumes:
+      - ${REHEARSAL_CERTIFICATES:?}:/certs:ro
+      - ${REHEARSAL_FOLDER:?}/elsewhere.mjs:/elsewhere.mjs:ro
+    networks:
+      default:
+        aliases: [identity.invalid, ollama]
+
+  api:
+    restart: "no"
+    environment:
+      NODE_EXTRA_CA_CERTS: /certs/public.crt
+    volumes:
+      - ${REHEARSAL_CERTIFICATES:?}/public.crt:/certs/public.crt:ro
+    ports: ["127.0.0.1:${REHEARSAL_API_PORT:?}:3001"]
+
+  web:
+    ports: ["127.0.0.1:${REHEARSAL_WEB_PORT:?}:3000"]
+
+  graph-projector:
+    image: ${REHEARSAL_GRAPH_IMAGE:?}
+    pull_policy: never
+
+volumes:
+  archive-data:

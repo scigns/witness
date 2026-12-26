@@ -33,6 +33,7 @@ import { liveSession, type LiveSession } from '../../test/live-session.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { planErasure } from '../retention/erasure-plan.js';
 import { carryOut } from '../retention/erasure.service.js';
+import { DETAIL } from './reapply.js';
 import { signSegment, type Segment } from '../security-journal/segment.js';
 
 const url = process.env['DATABASE_URL'] ?? '';
@@ -591,6 +592,99 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     const closed = await start(name, { ...DEPLOYED, ...archiveAt(path) });
     expect(closed).toMatchObject({ up: false, code: 1 });
   }, 240_000);
+
+  it('applies again every kind of change that takes something away', async () => {
+    const name = await create('kinds');
+    migrate(name);
+    const path = join(folder, 'kinds');
+    succeeded(enrol(name, path));
+    const db = connect(name);
+    /** One statement at a time, each a transaction of its own. */
+    const apply = async (on: PrismaService, statements: readonly string[]) => {
+      for (const statement of statements) await on.$executeRawUnsafe(statement);
+    };
+    const id = (end: string) => `'00000000-0000-4000-8000-${end.padStart(12, '0')}'`;
+    // People, a program, sessions and knowledge, as the rehearsal in containers has them.
+    const seed = here('../../../../scripts/release/rehearsal/seed.sql');
+    const seeded = spawnSync('psql', ['-Xq', '-v', 'ON_ERROR_STOP=1', '-f', seed, plain(name)], {
+      encoding: 'utf8',
+    });
+    expect(seeded.status, seeded.stderr).toBe(0);
+    await apply(db, [
+      `INSERT INTO knowledge_domain (id, organisation_id, workspace_id, key, name, created_by_id, validation_policy)
+       VALUES (${id('f1')}, ${id('d1')}, ${id('e1')}, 'key', 'Domain', ${id('c1')},
+         '{"requiresReviewerValidation":true,"requiresCommunityValidation":false,"permitsExternalPublication":true}')`,
+      `INSERT INTO source (id, kind, label, occurred_at) VALUES (${id('f2')}, 'document', 'T', now())`,
+      `INSERT INTO record (id, title, body, review_state, source_id, captured_by_id, captured_at, workspace_id, updated_at)
+       VALUES (${id('f3')}, 'T', 'B', 'draft', ${id('f2')}, ${id('c1')}, now(), ${id('e1')}, now())`,
+    ]);
+    const backups = join(folder, 'kinds-backups');
+    succeeded(command('backup.sh', [backups], name));
+    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump'));
+
+    await apply(db, [
+      `UPDATE witness_user SET account_state = 'suspended' WHERE id = ${id('a3')}`,
+      `UPDATE organisation_membership SET state = 'suspended' WHERE id = ${id('1a2')}`,
+      `DELETE FROM workspace_membership WHERE id = ${id('2a2')}`,
+      `UPDATE workspace_membership SET expires_at = now() WHERE id = ${id('2a3')}`,
+      `DELETE FROM role_assignment WHERE user_id = ${id('a3')}`,
+      `UPDATE workspace SET status = 'closed' WHERE id = ${id('e1')}`,
+      `UPDATE co_design_session SET retention_hold_reason = 'Why' WHERE id = ${id('301')}`,
+      `UPDATE record SET retention_hold_reason = 'Why' WHERE id = ${id('f3')}`,
+      `UPDATE participant_consent_record SET withdrawn_at = now() WHERE id = ${id('601')}`,
+      `UPDATE session_participant SET withdrawn_at = now(), identity_mode = 'anonymous' WHERE id = ${id('401')}`,
+      `UPDATE evidence SET withdrawn_at = now() WHERE id = ${id('701')}`,
+      `UPDATE knowledge_entity SET community_restriction_id = ${id('f4')} WHERE id = ${id('801')}`,
+      `UPDATE knowledge_domain SET default_sensitivity = 'restricted', validation_policy =
+         '{"requiresReviewerValidation":true,"requiresCommunityValidation":true,"permitsExternalPublication":false}'`,
+      `UPDATE knowledge_assertion SET retracted_at = now(), perspective_tags = '{community_restricted}' WHERE id = ${id('b01')}`,
+      `INSERT INTO erasure (id, organisation_id, workspace_id, item_type, item_id, plan_digest, confirmed_by_id, confirmed_at, next_attempt_at)
+       VALUES (${id('f5')}, ${id('d1')}, ${id('e1')}, 'co_design_session', ${id('302')}, repeat('0', 64), ${id('c1')}, now(), now())`,
+      `DELETE FROM identity_link WHERE id = ${id('b2')}`,
+      `INSERT INTO removed_address (address_hash, removed_at, quarantined_until)
+       VALUES (encode(sha256('ana@agency.example'), 'hex'), now(), now() + interval '90 days')`,
+      `INSERT INTO former_work_address (user_id, mailbox_hash, domain_hash, recorded_at)
+       VALUES (${id('a2')}, repeat('a', 64), repeat('b', 64), now())`,
+    ]);
+    const journal = await db.securityJournalEntry.findMany({ select: { body: true } });
+    const kinds = journal.map(({ body }) => (JSON.parse(body) as { kind: string }).kind);
+    // So that a new kind has to be added here too.
+    expect([...new Set(kinds)].sort()).toEqual(Object.keys(DETAIL).sort());
+    succeeded(command('ship-journal.js', [], name, archiveAt(path)));
+
+    const restored = await restoreInto('kinds_back', join(backups, dump!));
+    succeeded(recover(restored, path, new Date().toISOString()));
+    const holds = async (what: string) =>
+      (
+        await connect(restored).$queryRawUnsafe<{ holds: boolean }[]>(`SELECT (${what}) AS holds`)
+      )[0]!.holds;
+    for (const what of [
+      `(SELECT account_state FROM witness_user WHERE id = ${id('a3')}) = 'suspended'`,
+      `(SELECT state FROM organisation_membership WHERE id = ${id('1a2')}) = 'suspended'`,
+      `(SELECT state FROM workspace_membership WHERE id = ${id('2a2')}) = 'revoked'`,
+      `(SELECT expires_at <= now() FROM workspace_membership WHERE id = ${id('2a3')})`,
+      `NOT EXISTS (SELECT 1 FROM role_assignment WHERE user_id = ${id('a3')})`,
+      `(SELECT status FROM workspace WHERE id = ${id('e1')}) = 'closed'`,
+      `(SELECT retention_hold_reason IS NOT NULL FROM co_design_session WHERE id = ${id('301')})`,
+      `(SELECT retention_hold_reason IS NOT NULL FROM record WHERE id = ${id('f3')})`,
+      `(SELECT withdrawn_at IS NOT NULL FROM participant_consent_record WHERE id = ${id('601')})`,
+      `(SELECT withdrawn_at IS NOT NULL AND identity_mode = 'anonymous' AND display_name <> 'Participant'
+        FROM session_participant WHERE id = ${id('401')})`,
+      `(SELECT withdrawn_at IS NOT NULL FROM evidence WHERE id = ${id('701')})`,
+      `(SELECT community_restriction_id = ${id('f4')} FROM knowledge_entity WHERE id = ${id('801')})`,
+      `(SELECT default_sensitivity = 'restricted' AND validation_policy->>'permitsExternalPublication' = 'false'
+          AND validation_policy->>'requiresCommunityValidation' = 'true' FROM knowledge_domain)`,
+      `(SELECT retracted_at IS NOT NULL AND 'community_restricted' = ANY(perspective_tags)
+        FROM knowledge_assertion WHERE id = ${id('b01')})`,
+      `NOT EXISTS (SELECT 1 FROM co_design_session WHERE id = ${id('302')})`,
+      `NOT EXISTS (SELECT 1 FROM identity_link WHERE id = ${id('b2')})`,
+      `EXISTS (SELECT 1 FROM removed_address)`,
+      `EXISTS (SELECT 1 FROM former_work_address WHERE mailbox_hash = repeat('a', 64))`,
+      `(SELECT email IS DISTINCT FROM 'ana@agency.example' FROM witness_user WHERE id = ${id('a2')})`,
+    ]) {
+      expect(await holds(what), what).toBe(true);
+    }
+  }, 120_000);
 
   describe('is refused, and stays closed, when the archive', () => {
     const last = (path: string) => join(path, ENVIRONMENT, segmentsIn(path).at(-1)!);
