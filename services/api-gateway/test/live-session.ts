@@ -24,7 +24,8 @@ export async function liveSession(
       userId,
       provider: 'keycloak',
       providerSubject: `live-${signInId}`,
-      email: of.email ?? null,
+      // A personal one opens nothing without a verified address of its own.
+      email: of.email ?? (of.personal === true ? `${signInId}@home.example` : null),
       personal: of.personal ?? false,
       linkedAt: new Date(),
     },

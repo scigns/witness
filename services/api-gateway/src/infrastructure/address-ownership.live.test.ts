@@ -59,7 +59,8 @@ describe.skipIf(prisma === null)('whose an address is (live PostgreSQL)', () => 
   const toWorkspace = new WorkspaceInvitationsService(db, mailer, config);
   const toOrganisation = new OrganisationInvitationsService(db, mailer, config);
 
-  const address = (name = 'address') => `${name}-${randomUUID()}@example.org`;
+  const address = (name = 'address') =>
+    `${name}-${randomUUID()}@${name === 'home' ? 'home.example' : 'example.org'}`;
 
   async function account(email: string | null, accountState = 'active'): Promise<string> {
     const id = randomUUID();
@@ -324,7 +325,7 @@ describe.skipIf(prisma === null)('whose an address is (live PostgreSQL)', () => 
       // In time the employer gives it to somebody new, whose account starts empty.
       await db.removedAddress.update({
         where: { addressHash: sha256(work) },
-        data: { removedAt: new Date(Date.now() - 91 * 24 * 60 * 60_000) },
+        data: { quarantinedUntil: new Date() },
       });
       const { id: starter } = await opening();
       userIds.push(starter);
@@ -423,6 +424,7 @@ describe.skipIf(prisma === null)('whose an address is (live PostgreSQL)', () => 
       await signIns.recordAddress(id, atHome.signInId, null);
       const { notificationEmail } = await db.user.findUniqueOrThrow({ where: { id } });
       expect(notificationEmail).toBeNull();
+      expect(await notificationAddress(db, id)).toBeNull();
     });
 
     it('and is asked again when sending, however long ago the message was queued', async () => {

@@ -56,6 +56,7 @@ import { PrismaService } from '../infrastructure/prisma.service.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { notificationAddress, verifiedAddresses } from '../infrastructure/addresses.helper.js';
+import { wasInvitedByAnOrganisation } from '../infrastructure/sign-in-independence.helper.js';
 import {
   reachesMembership,
   reachesWorkspaceMembership,
@@ -81,6 +82,7 @@ export class AuthenticationDeniedError extends Error {
     message: string,
     public readonly reason:
       | 'unknown_identity'
+      | 'identity_retired'
       | 'account_suspended'
       | 'account_deactivated'
       | 'invalid_callback'
@@ -334,16 +336,24 @@ export class AuthenticationService {
         where: { id: existingLinkRow.userId },
       });
       const address = verified.emailVerified ? normalisedAddress(verified.email) : null;
-      // An address it no longer vouches for goes, whatever the account's state.
-      // Saying nothing about one at all is not saying that.
-      const reports = address === null ? verified.email !== null : user.accountState === 'active';
-      if (reports && address !== existingLinkRow.email) {
+      if (verified.email === null) {
+        // Saying nothing about an address is not saying that it has gone. It
+        // stays this account's, and is not used until there is word of it.
+        await this.signIns.withholdAddress(existingLinkRow.userId, existingLinkRow.id);
+      } else if (
+        (address === null || user.accountState === 'active') &&
+        (address !== existingLinkRow.email || !existingLinkRow.emailConfirmed)
+      ) {
+        // One it no longer vouches for goes, whatever the account's state.
         await this.signIns.recordAddress(existingLinkRow.userId, existingLinkRow.id, address);
       }
       const held = await this.prisma.organisationMembership.count({
         where: { userId: user.id, state: 'on_hold' },
       });
-      if (held > 0 && user.accountState === 'active') {
+      // Taking up an invitation needs an address that is vouched for now.
+      const vouched =
+        address !== null && (await verifiedAddresses(this.prisma, user.id)).includes(address);
+      if (held > 0 && user.accountState === 'active' && vouched) {
         const actor = await resolveActor(this.prisma, {
           subject: `user:${user.id}`,
           displayName: user.displayName,
@@ -355,6 +365,24 @@ export class AuthenticationService {
         );
       }
       return { id: user.id, accountState: user.accountState, linkId: existingLinkRow.id };
+    }
+
+    // Removed from an account at some time. Whoever proves it now may only
+    // have the old password, a session, or the mailbox its reset goes to, so
+    // it opens nothing again, however long ago that was.
+    const identity = {
+      provider: this.identityProvider.provider,
+      providerSubject: verified.subject,
+    };
+    if (
+      (await this.prisma.retiredIdentity.findUnique({
+        where: { provider_providerSubject: identity },
+      })) !== null
+    ) {
+      throw new AuthenticationDeniedError(
+        'This identity was removed from a Witness account.',
+        'identity_retired',
+      );
     }
 
     // No existing link. Controlled first-sign-in activation only: the email
@@ -440,6 +468,7 @@ export class AuthenticationService {
           providerSubject: linkOutcome.link.providerSubject,
           userId: linkOutcome.link.userId,
           email: invited.email,
+          institutional: await wasInvitedByAnOrganisation(tx, invited.email),
           linkedAt: linkOutcome.link.linkedAt,
           lastSignInAt: linkOutcome.link.lastSignInAt,
         },
@@ -769,9 +798,11 @@ export class AuthenticationService {
           : ((await notificationAddress(this.prisma, userId)) ?? ''),
         personalAccess: reach.personal
           ? 'open'
-          : reach.limited
-            ? 'use_personal_sign_in'
-            : 'set_up_personal_sign_in',
+          : reach.lapsed
+            ? 'verify_personal_address'
+            : reach.limited
+              ? 'use_personal_sign_in'
+              : 'set_up_personal_sign_in',
         addresses,
         bio: user.bio,
         accountState: user.accountState as AccountState,
@@ -841,7 +872,7 @@ export class AuthenticationService {
   private async addressOf(signInId: string | null): Promise<string[]> {
     if (signInId === null) return [];
     const link = await this.prisma.identityLink.findUnique({ where: { id: signInId } });
-    return link === null || link.email === null ? [] : [link.email];
+    return link === null || link.email === null || !link.emailConfirmed ? [] : [link.email];
   }
 }
 

@@ -14,6 +14,12 @@ const PROBLEMS: Record<string, string> = {
   already_yours:
     'That is a sign-in you already have. To add another, choose “Restart login” on the sign-in page and use a different address.',
   taken: 'That address belongs to another Witness account or invitation, so it was not added.',
+  retired:
+    'That sign-in was removed from an account, so it cannot be used again, even on the same account. Use a different one.',
+  not_separate:
+    'That address was not added, because it is not separate from your work: an organisation invited it, or it is in the same mailbox or at the same organisation as a work address of yours. Use a personal address from another provider.',
+  work_sign_in:
+    'Nothing was added. An organisation provided the sign-in you are using, so it stays a work one. Add a personal one instead.',
   unverified: 'That address has not been verified yet. Verify it from the email, then try again.',
   not_confirmed: 'Nothing was added, because the password was not asked for. Try again.',
   read_only: 'Nothing was added. Sign in with your personal sign-in to add another.',
@@ -79,6 +85,7 @@ export function SignIns({ onPersonal }: { onPersonal?: () => void }) {
     });
 
   const hasPersonal = view !== null && (view.readOnly || view.signIns.some((s) => s.personal));
+  const chosen = view?.mayAddWork === false ? 'new' : personal;
   const mayChange = view !== null && view.confirmed && !view.readOnly;
 
   return (
@@ -107,7 +114,7 @@ export function SignIns({ onPersonal }: { onPersonal?: () => void }) {
         {error !== null && <ErrorNotice message={error} />}
         {view !== null && (
           <>
-            {view.signIns.length === 1 && (
+            {view.signIns.length === 1 && !view.readOnly && (
               <p>You have one sign-in. If you lose it, nobody can open your account for you yet.</p>
             )}
             <ul className="space-y-3">
@@ -121,10 +128,16 @@ export function SignIns({ onPersonal }: { onPersonal?: () => void }) {
                         {signIn.lastUsedAt !== null && `, last used ${day(signIn.lastUsedAt)}`}
                         {signIn.current && '. You are using it now.'}
                       </p>
-                      {(signIn.personal || signIn.notified) && (
+                      {(signIn.personal ||
+                        signIn.institutional ||
+                        signIn.notified ||
+                        !signIn.emailConfirmed) && (
                         <p>
                           {[
                             signIn.personal && 'Personal sign-in',
+                            signIn.institutional && 'Work sign-in, provided by an organisation',
+                            !signIn.emailConfirmed &&
+                              'Address not verified, so Witness does not write to it',
                             signIn.notified && 'Witness writes to you here',
                           ]
                             .filter(Boolean)
@@ -134,7 +147,7 @@ export function SignIns({ onPersonal }: { onPersonal?: () => void }) {
                     </div>
                     {mayChange && removing !== signIn.id && (
                       <div className="flex flex-wrap gap-2">
-                        {!signIn.notified && signIn.email !== null && (
+                        {!signIn.notified && signIn.emailConfirmed && (
                           <Button
                             disabled={busy}
                             onClick={() =>
@@ -187,7 +200,11 @@ export function SignIns({ onPersonal }: { onPersonal?: () => void }) {
               ))}
             </ul>
             {view.readOnly ? (
-              <p>To change any of this, sign in with your personal sign-in.</p>
+              <p>
+                {view.signIns.some((signIn) => signIn.current && signIn.personal)
+                  ? 'Your personal sign-in has no verified address separate from your work now, so it opens nothing private. Give it one where you manage that sign-in, verify it, then sign in again.'
+                  : 'To change any of this, sign in with your personal sign-in.'}
+              </p>
             ) : view.confirmed ? (
               <div className="space-y-3">
                 {view.mayConfirmPersonal && (
@@ -220,37 +237,45 @@ export function SignIns({ onPersonal }: { onPersonal?: () => void }) {
                     To remove the one you are using, sign in with another personal one first.
                   </p>
                 )}
-                <fieldset className="space-y-1">
-                  <legend className="font-medium">
-                    If you add another, which one do you alone control, whoever you work for?
-                  </legend>
-                  {(
-                    [
-                      ['new', 'The one I am adding'],
-                      ['current', 'The one I am using now'],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <label key={value} className="flex items-center gap-2">
-                      <input
-                        type="radio"
-                        name="personal"
-                        checked={personal === value}
-                        onChange={() => setPersonal(value)}
-                      />
-                      {label}
-                    </label>
-                  ))}
-                </fieldset>
+                {view.mayAddWork ? (
+                  <fieldset className="space-y-1">
+                    <legend className="font-medium">
+                      If you add another, which one do you alone control, whoever you work for?
+                    </legend>
+                    {(
+                      [
+                        ['new', 'The one I am adding'],
+                        ['current', 'The one I am using now'],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <label key={value} className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="personal"
+                          checked={personal === value}
+                          onChange={() => setPersonal(value)}
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </fieldset>
+                ) : (
+                  <p>
+                    Add one that you alone control, whoever you work for. Its address has to be
+                    separate from your work: another mailbox, and not at an organisation you work
+                    with.
+                  </p>
+                )}
                 <p>
                   On the next page, choose “Restart login”, then sign in with the other address or
                   register it.
                 </p>
                 <Button
-                  disabled={busy || personal === null}
+                  disabled={busy || chosen === null}
                   onClick={() => {
-                    if (personal === null) return;
+                    if (chosen === null) return;
                     void attempt(async () => {
-                      const { redirectUrl } = await authApi.addSignIn({ personal });
+                      const { redirectUrl } = await authApi.addSignIn({ personal: chosen });
                       window.location.assign(redirectUrl);
                     });
                   }}

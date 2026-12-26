@@ -364,7 +364,10 @@ export class CurrentUserController {
   ): Promise<{ owner: CurrentUserView; principal: Principal }> {
     const { view, sessionId } = await this.requireAccount(request);
     if (view.personalAccess !== 'open') {
-      throw notPersonal({ limited: view.personalAccess === 'use_personal_sign_in' });
+      throw notPersonal({
+        limited: view.personalAccess === 'use_personal_sign_in',
+        lapsed: view.personalAccess === 'verify_personal_address',
+      });
     }
     const { id, displayName } = view;
     return {

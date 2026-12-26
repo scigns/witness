@@ -179,6 +179,10 @@ export interface SignInView {
   lastUsedAt: string | null;
   /** The one the reader is signed in with now. */
   current: boolean;
+  /** Whether the provider vouches for that address now, so that it can be used. */
+  emailConfirmed: boolean;
+  /** An organisation provided it, so it can never be called personal. */
+  institutional: boolean;
   /** Theirs alone, they say. Only a sign-in like this can change the others. */
   personal: boolean;
   /** Where Witness writes to them. */
@@ -193,6 +197,8 @@ export interface SignInsView {
   readOnly: boolean;
   /** Whether the one in use may be called personal as it is, or another is needed. */
   mayConfirmPersonal: boolean;
+  /** Whether a work one may be added, with the one in use as the personal one. */
+  mayAddWork: boolean;
 }
 
 /** Which of the two will still be theirs, whoever employs them. */
@@ -2281,9 +2287,11 @@ export interface CurrentUserView {
   displayName: string;
   /**
    * Whether the sign-in in use may open what is private to the account. If it
-   * may not, either another one may, or the owner has yet to set one up.
+   * may not, either another one may, or the owner has yet to set one up, or
+   * this is the one and has no verified address separate from work now.
    */
-  personalAccess: 'open' | 'use_personal_sign_in' | 'set_up_personal_sign_in';
+  personalAccess:
+    'open' | 'use_personal_sign_in' | 'set_up_personal_sign_in' | 'verify_personal_address';
   /** Where Witness writes to them. For a work sign-in beside a personal one, its own address. */
   email: string;
   /** Every address this sign-in may answer for. An invitation to any of them is for them. */

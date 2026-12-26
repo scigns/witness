@@ -18,23 +18,27 @@ import { lockOrganisationMembership } from './membership-lock.helper.js';
 
 type Tx = Prisma.TransactionClient;
 
-/**
- * How long a removed address is left alone. After that it may be given to a
- * new person's account, which starts empty: whatever was addressed to the last
- * holder ended when they removed it.
- */
-const REMOVED_FOR_MS = 90 * 24 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
 
-/** The addresses the account's owner has proved they can read. */
+/**
+ * The addresses the account's owner has proved they can read, as far as the
+ * provider still says. Only to these is anything sent, and only against these
+ * is an invitation matched.
+ */
 export async function verifiedAddresses(tx: Tx, userId: string): Promise<string[]> {
-  const links = await tx.identityLink.findMany({ where: { userId }, select: { email: true } });
+  return addressesOf(tx, { userId, emailConfirmed: true });
+}
+
+async function addressesOf(tx: Tx, where: Prisma.IdentityLinkWhereInput): Promise<string[]> {
+  const links = await tx.identityLink.findMany({ where, select: { email: true } });
   return [...new Set(links.flatMap(({ email }) => (email === null ? [] : [email])))];
 }
 
 /**
  * Where to write to this person, or `null` for nowhere. Read it when sending,
  * never when queueing. An address the account no longer holds is never given,
- * whatever is recorded as chosen.
+ * whatever is recorded as chosen, and nor is another in place of the one
+ * chosen: that could be a work address in place of a personal one.
  */
 export async function notificationAddress(tx: Tx, userId: string): Promise<string | null> {
   const user = await tx.user.findUnique({
@@ -45,8 +49,13 @@ export async function notificationAddress(tx: Tx, userId: string): Promise<strin
   // Invited and never signed in: an administrator gave this address for them.
   if (user.accountState === 'invited') return user.email;
   const current = await verifiedAddresses(tx, userId);
-  const chosen = [user.notificationEmail, user.email];
-  return chosen.find((address) => address !== null && current.includes(address)) ?? null;
+  if (user.notificationEmail === null) {
+    // It went with a personal sign-in's address, and work is not to stand in.
+    const lapsed = { userId, personal: true, email: null };
+    if ((await tx.identityLink.count({ where: lapsed })) > 0) return null;
+  }
+  const chosen = user.notificationEmail ?? user.email;
+  return chosen !== null && current.includes(chosen) ? chosen : null;
 }
 
 /**
@@ -89,11 +98,19 @@ export async function signInGivenTo(tx: Tx, userId: string): Promise<string | nu
  * stops being where Witness writes and what organisations see, and invitations
  * still waiting there end. Nobody is shown another in its place: a former
  * employer would learn the private one.
+ *
+ * For `quarantineDays` the address is then invited by nobody. After that it
+ * may be given to a new person's account, which starts empty: whatever was
+ * addressed to the last holder ended here, and does not come back.
  */
 export async function settleAddresses(
   tx: Tx,
   userId: string,
-  change: { readonly removed: string | null; readonly fallback: string | null },
+  change: {
+    readonly removed: string | null;
+    readonly fallback: string | null;
+    readonly quarantineDays: number;
+  },
   actor: Actor,
   now: Date,
 ): Promise<void> {
@@ -101,7 +118,7 @@ export async function settleAddresses(
     where: { id: userId },
     select: { email: true, notificationEmail: true },
   });
-  const current = new Set(await verifiedAddresses(tx, userId));
+  const current = new Set(await addressesOf(tx, { userId }));
   const gone = new Set(
     [change.removed, user.email, user.notificationEmail].filter(
       (address): address is string => address !== null && !current.has(address),
@@ -115,12 +132,13 @@ export async function settleAddresses(
       ...(writesTo === null || gone.has(writesTo) ? { notificationEmail: change.fallback } : {}),
     },
   });
+  const quarantinedUntil = new Date(now.getTime() + change.quarantineDays * DAY_MS);
   for (const address of gone) {
     const addressHash = sha256(address);
     await tx.removedAddress.upsert({
       where: { addressHash },
-      create: { addressHash, removedAt: now },
-      update: { removedAt: now },
+      create: { addressHash, removedAt: now, quarantinedUntil },
+      update: { removedAt: now, quarantinedUntil },
     });
     await endInvitationsTo(tx, userId, address, actor, now);
   }
@@ -168,8 +186,8 @@ async function endInvitationsTo(
 
 export async function wasRemoved(tx: Tx, email: string): Promise<boolean> {
   const addressHash = sha256(email.trim().toLowerCase());
-  const since = new Date(Date.now() - REMOVED_FOR_MS);
-  return (await tx.removedAddress.count({ where: { addressHash, removedAt: { gt: since } } })) > 0;
+  const where = { addressHash, quarantinedUntil: { gt: new Date() } };
+  return (await tx.removedAddress.count({ where })) > 0;
 }
 
 /** Before inviting an address: a removed one would reach whoever has it now. */

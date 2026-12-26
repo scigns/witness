@@ -761,6 +761,7 @@ model User {
   identityLinks             IdentityLink[]
   authSessions              AuthSession[]
   addresses                 AccountAddress[]
+  formerWorkAddresses       FormerWorkAddress[]
   facilitatedSessions       CoDesignSession[]
   linkedSessionParticipants SessionParticipant[]
   reviewAssignments         ReviewAssignment[]       @relation("ReviewAssignmentReviewer")
@@ -826,10 +827,16 @@ model IdentityLink {
   /// Never a key: see packages/domain/src/identity-link.ts. NULL when the
   /// provider does not vouch for one, or it belongs to another account.
   email        String?   @db.VarChar(320)
+  /// False when the provider last said nothing about an address. It is still
+  /// this account's, but nothing is sent to it or matched against it.
+  emailConfirmed Boolean @default(true) @map("email_confirmed")
   /// The owner says they alone control it, whoever employs them. Only such a
   /// sign-in reaches what is private to the account, and once there is one,
   /// any other reaches just the memberships that were given to it.
   personal     Boolean   @default(false)
+  /// An organisation provided it: it was invited, or given a membership. Set
+  /// by a trigger, never taken back, and never true of a personal one.
+  institutional Boolean  @default(false)
   linkedAt     DateTime  @map("linked_at") @db.Timestamptz(6)
   lastSignInAt DateTime? @map("last_sign_in_at") @db.Timestamptz(6)
 
@@ -891,8 +898,36 @@ model RemovedAddress {
   /// SHA-256 of the address: enough to recognise it, not to list it.
   addressHash String   @id @map("address_hash") @db.VarChar(64)
   removedAt   DateTime @map("removed_at") @db.Timestamptz(6)
+  /// Until then it is invited by nobody. Its passing restores nothing.
+  quarantinedUntil DateTime @map("quarantined_until") @db.Timestamptz(6)
 
   @@map("removed_address")
+}
+
+/// A work address an account no longer has, as hashes, so that a personal one
+/// can still be told apart from it. `domainHash` is NULL for a public mail
+/// provider, whose customers have nothing to do with each other.
+model FormerWorkAddress {
+  userId      String   @map("user_id") @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mailboxHash String   @map("mailbox_hash") @db.VarChar(64)
+  domainHash  String?  @map("domain_hash") @db.VarChar(64)
+  recordedAt  DateTime @map("recorded_at") @db.Timestamptz(6)
+
+  @@id([userId, mailboxHash])
+  @@map("former_work_address")
+}
+
+/// An identity at the provider that was removed from an account. A trigger
+/// writes it whenever a link is deleted, and another refuses to link it again.
+/// It has no end date: whoever has the old password there still proves it.
+model RetiredIdentity {
+  provider        String   @db.VarChar(32)
+  providerSubject String   @map("provider_subject") @db.VarChar(255)
+  retiredAt       DateTime @default(now()) @map("retired_at") @db.Timestamptz(6)
+
+  @@id([provider, providerSubject])
+  @@map("retired_identity")
 }
 
 /// A single in-flight OIDC authorization-code-with-PKCE exchange. Short-lived

@@ -339,6 +339,23 @@ describe('hybrid profile', () => {
   });
 });
 
+describe('how long a removed address is left alone', () => {
+  const days = (value?: string) =>
+    loadConfig({
+      ...base,
+      ...(value === undefined ? {} : { WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS: value }),
+    }).removedAddressQuarantineDays;
+
+  it('is 90 days unless configured', () => {
+    expect(days()).toBe(90);
+    expect(days('30')).toBe(30);
+  });
+
+  it.each(['0', '-1', '1.5', 'never'])('refuses to start with %s', (value) => {
+    expect(() => days(value)).toThrow(ConfigurationError);
+  });
+});
+
 describe('publicConfig', () => {
   it('exposes no secret and no connection string', () => {
     const config = loadConfig({

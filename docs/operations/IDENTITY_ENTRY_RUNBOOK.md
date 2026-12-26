@@ -68,6 +68,14 @@ signed in with their work sign-in. Ask them to use their personal one. With only
 personal workspace stays closed until they set up a personal one in My profile. Do not mark a
 sign-in as personal for them.
 
+If the profile page says that their personal sign-in has no verified address separate from work, they
+changed its address at Keycloak to one at work, or one not verified yet. They set a separate address
+there, verify it and sign in again. Nothing has been deleted, and nobody can do this for them here.
+
+Witness needs the `email` and `email_verified` claims in the ID token. If a realm stops sending
+either, people can still sign in, but Witness sends them nothing and takes up no invitation until it
+is back. Look for `identity_link.address_withheld` in the audit trail.
+
 Operators must not link or unlink identities, change where Witness writes to someone, or move a
 personal workspace in the database. Someone who has lost every sign-in cannot be let back in yet:
 there is no approved procedure. Say so, record the request, and change nothing. Their workspace stays
@@ -76,10 +84,15 @@ as it is.
 After somebody removes a sign-in:
 
 - Keycloak still has that identity and will still send it reset emails when asked. It opens no Witness
-  account. Do not delete it to help: that needs the same approval as any identity change.
+  account ever again, and shows "This sign-in was removed from a Witness account".
 - Administrators see no address for that person, and inviting the removed address is refused with
   "Whoever used this address with Witness has removed it". Ask the person for the one they use now.
-  After 90 days the address can be invited for somebody new. Until then there is no way to clear it.
+  After 90 days the address can be invited for somebody new, or after the number of days set in
+  `WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS` when it was removed. There is no way to clear it earlier.
+- The new person cannot use the old Keycloak identity, whatever its password is now, and Keycloak will
+  not register the same address twice. So the old one has to be deleted at Keycloak first. That needs
+  the same approval as any identity change: confirm that the address was removed in Witness, and that
+  the organisation has given the mailbox to somebody new. They then register and verify it themselves.
 - Their pending invitations at that address have ended. Send them again to the one they use now.
 - Do not roll the API back to a release from before second sign-ins. See
   [the deployment and recovery plan](SECOND_SIGN_IN_MIGRATION.md).

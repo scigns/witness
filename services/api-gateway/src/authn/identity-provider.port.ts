@@ -26,6 +26,7 @@ export interface AuthorizationRequest {
  */
 export interface VerifiedIdentity {
   readonly subject: string;
+  /** `null` when the provider says nothing about one, which is not saying that it is unverified. */
   readonly email: string | null;
   readonly emailVerified: boolean;
   readonly name: string | null;

@@ -162,7 +162,15 @@ export function WorkspaceSwitcher() {
             ))}
             {signedIn && currentUser.personalAccess !== 'open' && (
               <p className="border-t border-[var(--color-line)] px-3 py-3 text-xs text-[var(--color-ink-muted)]">
-                {currentUser.personalAccess === 'use_personal_sign_in' ? (
+                {currentUser.personalAccess === 'verify_personal_address' ? (
+                  <>
+                    Your personal workspace is closed until your personal sign-in has a separate,
+                    verified address.{' '}
+                    <Link href="/profile" className="underline" onClick={() => setOpen(false)}>
+                      See your sign-ins
+                    </Link>
+                  </>
+                ) : currentUser.personalAccess === 'use_personal_sign_in' ? (
                   'Sign in with your personal sign-in for your personal workspace and any other organisations.'
                 ) : (
                   <>

@@ -15,6 +15,8 @@ import { ErrorNotice } from '@/components/ui';
 const REASON_MESSAGES: Record<string, string> = {
   unknown_identity:
     'This account does not yet have access to Witness. If your organisation invited you, use the invitation link. Otherwise, request access from your organisation administrator.',
+  identity_retired:
+    'This sign-in was removed from a Witness account, so it no longer opens one. If it was yours, use the sign-in you kept. If you have been invited at this address, ask the administrator who invited you to have a new sign-in set up for it.',
   account_suspended: 'This account has been suspended. Contact an administrator.',
   account_deactivated: 'This account has been deactivated. Contact an administrator.',
   invitation_paused:

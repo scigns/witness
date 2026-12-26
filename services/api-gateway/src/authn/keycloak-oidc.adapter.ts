@@ -238,7 +238,11 @@ export class KeycloakOidcAdapter extends IdentityProviderPort {
 
     return {
       subject: payload.sub,
-      email: typeof payload['email'] === 'string' ? payload['email'] : null,
+      // Without saying whether it is verified, it says nothing about an address.
+      email:
+        typeof payload['email'] === 'string' && typeof payload['email_verified'] === 'boolean'
+          ? payload['email']
+          : null,
       emailVerified: payload['email_verified'] === true,
       name: typeof payload['name'] === 'string' ? payload['name'] : null,
       authenticatedAt:

@@ -99,6 +99,8 @@ export const AUDIT_ACTIONS = [
   'identity_link.created',
   'identity_link.removed',
   'identity_link.marked_personal',
+  'identity_link.address_withheld',
+  'identity_link.independence_lost',
   'authentication.denied',
   'co_design_session.created',
   'co_design_session.updated',

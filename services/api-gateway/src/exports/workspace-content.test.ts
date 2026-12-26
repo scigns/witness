@@ -24,6 +24,8 @@ const LEFT_OUT: Record<string, string> = {
   AccountAddress: 'an account',
   IdentityLink: 'an account',
   RemovedAddress: 'hashes of addresses, kept only so that nothing is sent to them',
+  FormerWorkAddress: 'an account',
+  RetiredIdentity: 'identities at the provider, kept only so that they open nothing again',
   Organisation: 'its container',
   OrganisationMembership: 'membership',
   WorkspaceMembership: 'membership',

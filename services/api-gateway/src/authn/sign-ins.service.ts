@@ -16,6 +16,7 @@
 import {
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -24,6 +25,7 @@ import {
 import type { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 
+import type { WitnessConfig } from '@witness/config';
 import type { SignInsView } from '@witness/contracts';
 import {
   linkIdentity,
@@ -46,8 +48,16 @@ import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import { MailerService } from '../infrastructure/mailer.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import {
+  areIndependent,
+  isIndependent,
+  isProvidedByAnOrganisation,
+  rememberWorkAddress,
+  wasInvitedByAnOrganisation,
+} from '../infrastructure/sign-in-independence.helper.js';
 import { notPersonal, sessionEnded } from '../infrastructure/sign-in-reach.helper.js';
 import { describeFailure } from '../observability/safe-error.js';
+import { WITNESS_CONFIG } from '../tokens.js';
 import type { VerifiedIdentity } from './identity-provider.port.js';
 
 /** How long after proving who they are a person may change their sign-ins. */
@@ -57,7 +67,19 @@ const CLOCK_TOLERANCE_MS = 60_000;
 
 /** What the profile page is told. A closed set, never an error's own message. */
 export type AddSignInResult =
-  'added' | 'already_yours' | 'taken' | 'unverified' | 'not_confirmed' | 'signed_out' | 'read_only';
+  | 'added'
+  | 'already_yours'
+  | 'taken'
+  | 'retired'
+  | 'unverified'
+  | 'not_separate'
+  | 'work_sign_in'
+  | 'not_confirmed'
+  | 'signed_out'
+  | 'read_only';
+
+/** How long a removed address is invited by nobody, unless configured otherwise. */
+const QUARANTINE_DAYS = 90;
 
 @Injectable()
 export class SignInsService {
@@ -66,7 +88,14 @@ export class SignInsService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly mailer?: MailerService,
+    @Optional()
+    @Inject(WITNESS_CONFIG)
+    private readonly config?: Pick<WitnessConfig, 'removedAddressQuarantineDays'>,
   ) {}
+
+  private get quarantineDays(): number {
+    return this.config?.removedAddressQuarantineDays ?? QUARANTINE_DAYS;
+  }
 
   async list(userId: string, sessionToken: string): Promise<SignInsView> {
     const links = await this.prisma.identityLink.findMany({
@@ -79,19 +108,31 @@ export class SignInsService {
     const readOnly = isReadOnly(session, links);
     // The others, and where Witness writes, are not for a work sign-in to know.
     const shown = links.filter((link) => !readOnly || link.id === session.identityLinkId);
+    const inUse = links.find((link) => link.id === session.identityLinkId);
+    const mayConfirmPersonal =
+      !links.some((link) => link.personal) &&
+      inUse !== undefined &&
+      hasAddress(inUse) &&
+      !(await isProvidedByAnOrganisation(this.prisma, userId, inUse)) &&
+      (await isIndependent(this.prisma, userId, {
+        address: inUse.email,
+        personal: true,
+        linkId: inUse.id,
+      }));
     return {
       confirmed: isConfirmed(session),
       readOnly,
-      mayConfirmPersonal:
-        !links.some((link) => link.personal) &&
-        !(await isGivenByAnOrganisation(this.prisma, userId, session.identityLinkId)),
+      mayConfirmPersonal,
+      mayAddWork: mayConfirmPersonal || (inUse !== undefined && inUse.personal && !readOnly),
       signIns: shown.map((link) => ({
         id: link.id,
         email: link.email,
+        emailConfirmed: hasAddress(link),
         addedAt: link.linkedAt.toISOString(),
         lastUsedAt: link.lastSignInAt?.toISOString() ?? null,
         current: link.id === session.identityLinkId,
         personal: link.personal,
+        institutional: link.institutional,
         notified: !readOnly && link.email !== null && link.email === writesTo,
       })),
     };
@@ -105,9 +146,9 @@ export class SignInsService {
   /**
    * The owner says that the sign-in in use is theirs alone, for an account
    * that has no personal one yet. Nothing here can check that, so the page
-   * asks in so many words. It is not enough for one that an organisation gave
-   * a membership to: that is what a work sign-in looks like, so its owner has
-   * to add another.
+   * asks in so many words. It is not enough for one that an organisation
+   * provided, whether to a member or to a guest: that stays a work sign-in for
+   * good, so its owner has to add another.
    */
   async confirmPersonal(userId: string, sessionToken: string): Promise<SignInsView> {
     const changed = await this.prisma.$transaction(async (tx) => {
@@ -116,14 +157,17 @@ export class SignInsService {
       if (id === null) throw notConfirmed();
       const link = await requireLink(tx, userId, id);
       if (link.personal) return false;
-      if (link.email === null) throw noAddress();
-      if (await isGivenByAnOrganisation(tx, userId, id)) {
+      if (!hasAddress(link)) throw noAddress();
+      if (
+        (await isProvidedByAnOrganisation(tx, userId, link)) ||
+        !(await isIndependent(tx, userId, { address: link.email, personal: true, linkId: id }))
+      ) {
         throw new ConflictException({
           error: {
             code: 'SEPARATE_SIGN_IN_NEEDED',
             message:
-              'An organisation added you through this sign-in, so add another one that you ' +
-              'control yourself.',
+              'This is a work sign-in, or uses the same mailbox or organisation as one, so add ' +
+              'another that you control yourself.',
           },
         });
       }
@@ -193,11 +237,35 @@ export class SignInsService {
           },
         });
         if (linked !== null) return linked.userId === userId ? 'already_yours' : 'taken';
+        const identity = { provider, providerSubject: verified.subject };
+        const retired = await tx.retiredIdentity.findUnique({
+          where: { provider_providerSubject: identity },
+        });
+        if (retired !== null) return 'retired';
         // Another account's address, often an invitation not taken up yet. The
         // two are never joined because an address matches.
         await lockAddresses(tx, [email]);
         const holder = await ownerOf(tx, email);
         if (holder !== null && holder !== userId) return 'taken';
+
+        const inUse = links.find(({ id }) => id === session.identityLinkId);
+        if (inUse === undefined) return 'signed_out';
+        if (personal) {
+          // An organisation chose that address, so it is a work one already.
+          if (await wasInvitedByAnOrganisation(tx, email)) return 'not_separate';
+        } else if (!inUse.personal) {
+          if (!hasAddress(inUse)) return 'unverified';
+          if (await isProvidedByAnOrganisation(tx, userId, inUse)) return 'work_sign_in';
+          // Beside every other one there is, and not only the new one.
+          const its = { address: inUse.email, personal: true, linkId: inUse.id };
+          if (!(await isIndependent(tx, userId, its))) return 'not_separate';
+        }
+        if (!personal && inUse.email !== null && !areIndependent(inUse.email, email)) {
+          return 'not_separate';
+        }
+        if (!(await isIndependent(tx, userId, { address: email, personal, linkId: null }))) {
+          return 'not_separate';
+        }
 
         const now = new Date();
         const actor = await actorFor(tx, user);
@@ -209,7 +277,8 @@ export class SignInsService {
           linkedBy: actor,
           at: now,
         });
-        await tx.identityLink.create({ data: { ...link, email, personal } });
+        const institutional = !personal && (await wasInvitedByAnOrganisation(tx, email));
+        await tx.identityLink.create({ data: { ...link, email, personal, institutional } });
         if (!personal) {
           await tx.identityLink.update({
             where: { id: session.identityLinkId },
@@ -218,7 +287,8 @@ export class SignInsService {
         }
         // What the account's one sign-in opened, it may no longer reach.
         if (!links.some((one) => one.personal)) await revokeRecordingLinks(tx, userId, actor, now);
-        await settleAddresses(tx, userId, { removed: null, fallback: email }, actor, now);
+        const change = { removed: null, fallback: email, quarantineDays: this.quarantineDays };
+        await settleAddresses(tx, userId, change, actor, now);
         // On the account, so that its history still has it once the link is gone.
         const metadata = { ...event.metadata, personal: personal ? 'new' : 'current' };
         await appendAuditEvent(tx, 'user', userId, { ...event, metadata }, now);
@@ -255,7 +325,7 @@ export class SignInsService {
           },
         });
       }
-      if (kept.email === null) throw noAddress();
+      if (!hasAddress(kept)) throw noAddress();
 
       const now = new Date();
       const actor = await actorFor(tx, user);
@@ -268,8 +338,13 @@ export class SignInsService {
       await tx.authSession.deleteMany({ where: { userId, id: { not: session.id } } });
       await tx.authLoginAttempt.deleteMany({ where: { linkingSessionId: session.id } });
       await revokeRecordingLinks(tx, userId, actor, now);
+      if (!link.personal && link.email !== null) {
+        await rememberWorkAddress(tx, userId, link.email, now);
+      }
+      // The database keeps the identity itself, so that it never comes back.
       await tx.identityLink.delete({ where: { id: link.id } });
-      const change = { removed: address, fallback: kept.email };
+      const { quarantineDays } = this;
+      const change = { removed: address, fallback: kept.email, quarantineDays };
       await settleAddresses(tx, userId, change, actor, now);
       await appendAuditEvent(tx, 'user', userId, event, now);
       return address;
@@ -282,8 +357,9 @@ export class SignInsService {
   async setNotified(userId: string, sessionToken: string, linkId: string): Promise<SignInsView> {
     const previous = await this.prisma.$transaction(async (tx) => {
       const { user } = await lockAndRequireMayChange(tx, userId, sessionToken);
-      const { email } = await requireLink(tx, userId, linkId);
-      if (email === null) throw noAddress();
+      const link = await requireLink(tx, userId, linkId);
+      if (!hasAddress(link)) throw noAddress();
+      const { email } = link;
       const before = await notificationAddress(tx, userId);
       if (before === email) return null;
       await tx.user.update({ where: { id: userId }, data: { notificationEmail: email } });
@@ -309,6 +385,11 @@ export class SignInsService {
    * verified one, or `null` when it no longer vouches for any. The one it had
    * before is off the account from then on. An address of another account is
    * not taken from it, and this sign-in is left with none.
+   *
+   * It is also left with none if a personal one would no longer be separate
+   * from work. For a personal sign-in that closes what is private, until it
+   * has a separate address again. A work one costs its owner nothing: whoever
+   * runs it could otherwise shut them out by choosing its address.
    */
   async recordAddress(userId: string, linkId: string, reported: string | null): Promise<void> {
     const removed = await this.prisma.$transaction(async (tx) => {
@@ -318,29 +399,66 @@ export class SignInsService {
       const both = [reported, link.email].filter((one) => one !== null);
       await lockAddresses(tx, both);
       const holder = reported === null ? null : await ownerOf(tx, reported);
-      const address = holder === null || holder === userId ? reported : null;
-      if (link.email === address) return null;
+      const mine = holder === null || holder === userId;
+      const separate =
+        reported === null ||
+        reported === link.email ||
+        (await isIndependent(tx, userId, { address: reported, personal: link.personal, linkId }));
+      const address = mine && separate ? reported : null;
+      if (link.email === address) {
+        if (address !== null && !link.emailConfirmed) {
+          await tx.identityLink.update({ where: { id: linkId }, data: { emailConfirmed: true } });
+        }
+        return null;
+      }
 
       const goes = await addressOnlyOn(tx, userId, link);
-      await tx.identityLink.update({ where: { id: linkId }, data: { email: address } });
       const now = new Date();
-      const actor = await resolveActor(tx, {
-        subject: 'system:authentication',
-        displayName: 'Witness Authentication',
-        kind: 'system',
-        roles: [],
+      if (!link.personal && link.email !== null) {
+        await rememberWorkAddress(tx, userId, link.email, now);
+      }
+      await tx.identityLink.update({
+        where: { id: linkId },
+        data: { email: address, emailConfirmed: true },
       });
+      const actor = await resolveActor(tx, PROVIDER_PRINCIPAL);
+      if (!separate) {
+        const kind = link.personal ? 'personal' : 'work';
+        const metadata = { identityLinkId: linkId, kind };
+        const event = { action: 'identity_link.independence_lost', actor, metadata } as const;
+        await appendAuditEvent(tx, 'user', userId, event, now);
+      }
       // Never a work address in place of a personal one: better none at all.
       const others = await tx.identityLink.findMany({
-        where: { userId, email: { not: null } },
+        where: { userId, email: { not: null }, emailConfirmed: true },
         orderBy: [{ linkedAt: 'asc' }, { id: 'asc' }],
       });
       const hasPersonal = (await tx.identityLink.count({ where: { userId, personal: true } })) > 0;
       const fallback = others.find((one) => one.personal || !hasPersonal)?.email ?? null;
-      await settleAddresses(tx, userId, { removed: goes, fallback }, actor, now);
+      const { quarantineDays } = this;
+      await settleAddresses(tx, userId, { removed: goes, fallback, quarantineDays }, actor, now);
       return goes;
     });
     if (removed !== null) await this.notify(userId, removed);
+  }
+
+  /**
+   * The provider said nothing about an address. The one on record is kept for
+   * this account, so nobody else gets it, but nothing is sent to it and no
+   * invitation is matched against it until the provider vouches for it again.
+   */
+  async withholdAddress(userId: string, linkId: string): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.identityLink.updateMany({
+        where: { id: linkId, userId, email: { not: null }, emailConfirmed: true },
+        data: { emailConfirmed: false },
+      });
+      if (count === 0) return;
+      const actor = await resolveActor(tx, PROVIDER_PRINCIPAL);
+      const metadata = { identityLinkId: linkId };
+      const event = { action: 'identity_link.address_withheld', actor, metadata } as const;
+      await appendAuditEvent(tx, 'user', userId, event, new Date());
+    });
   }
 
   /**
@@ -365,6 +483,20 @@ export class SignInsService {
   }
 }
 
+const PROVIDER_PRINCIPAL = {
+  subject: 'system:authentication',
+  displayName: 'Witness Authentication',
+  kind: 'system',
+  roles: [],
+} as const;
+
+/** Whether the provider vouches for an address on it now. */
+function hasAddress<T extends { email: string | null; emailConfirmed: boolean }>(
+  link: T,
+): link is T & { email: string } {
+  return link.email !== null && link.emailConfirmed;
+}
+
 /** The address as it is kept and compared, or `null` if there is none usable. */
 export function normalisedAddress(email: string | null): string | null {
   if (email === null) return null;
@@ -377,13 +509,23 @@ export function normalisedAddress(email: string | null): string | null {
 
 type Session = NonNullable<Awaited<ReturnType<typeof findSession>>>;
 
-/** Only a personal sign-in changes anything, once there is one. */
+/**
+ * Only a personal sign-in changes anything, once there is one, and only while
+ * it has a verified address of its own, as in `sign-in-reach.helper.ts`.
+ */
 function isReadOnly(
   session: { readonly identityLinkId: string | null } | null,
-  links: readonly { readonly id: string; readonly personal: boolean }[],
+  links: readonly {
+    readonly id: string;
+    readonly personal: boolean;
+    readonly email: string | null;
+  }[],
 ): boolean {
   const personal = links.filter((link) => link.personal);
-  return personal.length > 0 && !personal.some(({ id }) => id === session?.identityLinkId);
+  return (
+    personal.length > 0 &&
+    !personal.some(({ id, email }) => id === session?.identityLinkId && email !== null)
+  );
 }
 
 async function requireMayChange(
@@ -393,8 +535,10 @@ async function requireMayChange(
 ): Promise<Session> {
   const session = await findSession(tx, userId, sessionToken);
   if (session === null || !isConfirmed(session)) throw notConfirmed();
-  if (isReadOnly(session, await tx.identityLink.findMany({ where: { userId } }))) {
-    throw notPersonal({ limited: true });
+  const links = await tx.identityLink.findMany({ where: { userId } });
+  if (isReadOnly(session, links)) {
+    const inUse = links.find(({ id }) => id === session.identityLinkId);
+    throw notPersonal({ limited: true, lapsed: inUse?.personal ?? false });
   }
   return session;
 }
@@ -417,22 +561,6 @@ async function requireLink(tx: Prisma.TransactionClient, userId: string, linkId:
     });
   }
   return link;
-}
-
-/** Whether some organisation, and not the person's own container, has added this sign-in. */
-async function isGivenByAnOrganisation(
-  tx: Prisma.TransactionClient,
-  userId: string,
-  linkId: string | null,
-): Promise<boolean> {
-  const given = await tx.organisationMembership.count({
-    where: {
-      userId,
-      organisation: { personalOwnerId: null },
-      OR: [{ identityLinkId: linkId }, { identityLinkId: null }],
-    },
-  });
-  return given > 0;
 }
 
 /** The address that goes with this sign-in, or `null` if another one has it too. */

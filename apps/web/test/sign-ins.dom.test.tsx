@@ -15,6 +15,8 @@ const home = {
   addedAt: at,
   lastUsedAt: at,
   current: true,
+  emailConfirmed: true,
+  institutional: false,
   personal: true,
   notified: false,
 };
@@ -23,15 +25,16 @@ const work = {
   id: 'work',
   email: 'ana@work.example',
   current: false,
+  institutional: true,
   personal: false,
   notified: true,
 };
 
 const show = (
-  given: Omit<SignInsView, 'mayConfirmPersonal'> & { mayConfirmPersonal?: boolean },
+  given: Omit<SignInsView, 'mayConfirmPersonal' | 'mayAddWork'> & Partial<SignInsView>,
   search = '',
 ) => {
-  const view = { mayConfirmPersonal: false, ...given };
+  const view = { mayConfirmPersonal: false, mayAddWork: true, ...given };
   window.history.replaceState(null, '', `/profile${search}`);
   vi.spyOn(authApi, 'signIns').mockResolvedValue(view);
   render(<SignIns />);
@@ -56,6 +59,7 @@ describe('sign-ins', () => {
       confirmed: true,
       readOnly: false,
       mayConfirmPersonal: false,
+      mayAddWork: true,
     });
     show({ signIns: [home, work], confirmed: true, readOnly: false });
 
@@ -108,6 +112,7 @@ describe('sign-ins', () => {
       confirmed: true,
       readOnly: false,
       mayConfirmPersonal: false,
+      mayAddWork: true,
     });
     show({ signIns: [own], confirmed: true, readOnly: false, mayConfirmPersonal: true });
     const make = await screen.findByRole('button', { name: 'Make it my personal sign-in' });
@@ -119,6 +124,32 @@ describe('sign-ins', () => {
     expect(screen.queryByRole('note')).toBeNull();
   });
 
+  it('only offers to add a separate one when the one in use is for work', async () => {
+    const go = vi.spyOn(authApi, 'addSignIn').mockReturnValue(new Promise(() => undefined));
+    const signIns = [{ ...work, current: true }];
+    show({ signIns, confirmed: true, readOnly: false, mayAddWork: false });
+    await screen.findByText(/Work sign-in, provided by an organisation/u);
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.getByText(/has to be separate from your work/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add a sign-in' }));
+    expect(go).toHaveBeenCalledWith({ personal: 'new' });
+  });
+
+  it('says why a personal one with no address of its own opens nothing', async () => {
+    const signIns = [{ ...home, email: null, emailConfirmed: false }];
+    show({ signIns, confirmed: true, readOnly: true, mayAddWork: false });
+    await screen.findByText(/no verified address separate from your work/u);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByText(/You have one sign-in/u)).toBeNull();
+  });
+
+  it('does not offer to write to an address there is no word of', async () => {
+    const signIns = [{ ...home, emailConfirmed: false }, work];
+    show({ signIns, confirmed: true, readOnly: false });
+    await screen.findByText(/Address not verified/u);
+    expect(screen.queryByRole('button', { name: `Write to me at ${home.email}` })).toBeNull();
+  });
+
   it('lets the owner choose where Witness writes to', async () => {
     const choose = vi.spyOn(authApi, 'setNotified').mockResolvedValue({
       signIns: [
@@ -128,6 +159,7 @@ describe('sign-ins', () => {
       confirmed: true,
       readOnly: false,
       mayConfirmPersonal: false,
+      mayAddWork: true,
     });
     show({ signIns: [home, work], confirmed: true, readOnly: false });
     fireEvent.click(await screen.findByRole('button', { name: `Write to me at ${home.email}` }));
@@ -139,6 +171,9 @@ describe('sign-ins', () => {
     ['added', /was added/u],
     ['taken', /belongs to another/u],
     ['already_yours', /already have/u],
+    ['retired', /cannot be used again/u],
+    ['not_separate', /not separate from your work/u],
+    ['work_sign_in', /stays a work one/u],
   ])('says what came of adding one: %s', async (result, message) => {
     show({ signIns: [home], confirmed: true, readOnly: false }, `?signIn=${result}`);
     expect(await screen.findByText(message)).toBeTruthy();

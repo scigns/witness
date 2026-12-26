@@ -51,6 +51,7 @@ describe('personal data export', () => {
 
   it.each([
     ['set_up_personal_sign_in', /Anything already there is kept/u],
+    ['verify_personal_address', /no verified address separate from your work/u],
     ['use_personal_sign_in', /Sign in with your personal sign-in to open/u],
   ])('offers no download from a work sign-in: %s', (personalAccess, message) => {
     account.personalAccess = personalAccess;

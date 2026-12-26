@@ -101,7 +101,10 @@ score is a first assessment.
 **Mitigation.** Only a sign-in its owner marks as personal reaches the personal workspace, its export,
 deletion and retention, and the account's own settings. Every other one reaches only what was given
 to it. The session is checked for this on each request, and again inside the change itself · an account
-with only a work sign-in keeps its personal workspace, closed · an address belongs to one account, by
+with only a work sign-in keeps its personal workspace, closed · a sign-in that an organisation
+provided is never personal, also after the membership ends · a personal one needs a verified address
+separate from work, and closes when it has none · a removed identity never opens an account again ·
+an address belongs to one account, by
 a rule in the database · linking is bound to the session that began it · invitations end with the
 address they were sent to · removing a sign-in ends its sessions and recording links · Witness writes
 only to an address that is still verified, apart from one notice without details · no role can
@@ -117,6 +120,8 @@ transfer a personal workspace (ADR-0036).
 - **Losing the personal mailbox is losing everything.** Whoever takes it over reaches the personal
   workspace and every institution on the account, and can remove the work sign-in. An institution
   cannot yet insist that its own sign-in is used.
+- **Separate addresses are not separate control.** Witness compares mailboxes and domains. It cannot
+  see that one forwards to work, or that an employer owns another domain.
 - **A recycled address.** If a leaver never removes a work sign-in, the next person given that mailbox
   can reset the password and open the leaver's account, as far as that sign-in reaches.
 - **Notices can be hidden.** They go to the mailboxes concerned, so whoever reads one can delete it.

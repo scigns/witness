@@ -117,13 +117,22 @@ function fakePrisma() {
         return row === undefined ? null : { ...row };
       },
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        identityLinks.push({ ...data });
+        identityLinks.push({ emailConfirmed: true, personal: false, ...data });
         return { ...data };
       },
       findFirst: async ({ where }: { where: { id: string } }) =>
         identityLinks.find((l) => l['id'] === where.id) ?? null,
-      findMany: async ({ where }: { where: { userId: string } }) =>
-        identityLinks.filter((l) => l['userId'] === where.userId),
+      findMany: async ({
+        where,
+      }: {
+        where: { userId: string; personal?: boolean; id?: { not: string } };
+      }) =>
+        identityLinks.filter(
+          (l) =>
+            l['userId'] === where.userId &&
+            (where.personal === undefined || l['personal'] === where.personal) &&
+            l['id'] !== where.id?.not,
+        ),
       update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         const row = identityLinks.find((l) => l['id'] === where.id);
         Object.assign(row!, data);
@@ -188,7 +197,10 @@ function fakePrisma() {
         return { count: before - authSessions.length };
       },
     },
-    invitationNotification: { findMany: async () => [] },
+    invitationNotification: { findMany: async () => [], count: async () => 0 },
+    workspaceInvitation: { count: async () => 0 },
+    formerWorkAddress: { count: async () => 0, upsert: async () => ({}) },
+    retiredIdentity: { findUnique: async () => null },
     removedAddress: { upsert: async () => ({}), deleteMany: async () => ({ count: 0 }) },
     $queryRaw: async () => [],
     organisationMembership: {

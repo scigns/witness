@@ -41,7 +41,8 @@ export default function ProfilePage() {
     return <ErrorNotice message="Sign in to see your profile." />;
   }
 
-  const limited = currentUser.personalAccess === 'use_personal_sign_in';
+  const lapsed = currentUser.personalAccess === 'verify_personal_address';
+  const limited = lapsed || currentUser.personalAccess === 'use_personal_sign_in';
   const hasPersonalWorkspace = currentUser.workspaces.some((w) => w.personal);
 
   const save = async () => {
@@ -106,7 +107,11 @@ export default function ProfilePage() {
             {saving ? 'Saving…' : 'Save'}
           </Button>
           {limited && (
-            <span className="text-sm">Sign in with your personal sign-in to change this.</span>
+            <span className="text-sm">
+              {lapsed
+                ? 'Give your personal sign-in a separate, verified address to change this.'
+                : 'Sign in with your personal sign-in to change this.'}
+            </span>
           )}
           {saved && <span className="text-sm text-emerald-700 dark:text-emerald-400">Saved.</span>}
         </div>
@@ -125,9 +130,11 @@ export default function ProfilePage() {
           </h2>
           <Card className="text-sm">
             <p>
-              {limited
-                ? 'Sign in with your personal sign-in to open your personal workspace, or to download or delete what is yours.'
-                : 'Set up a personal sign-in above to open or create a personal workspace, or to download or delete what is yours. Anything already there is kept.'}
+              {lapsed
+                ? 'This is closed because your personal sign-in has no verified address separate from your work. Give it one where you manage that sign-in, verify it, then sign in again. Nothing has been deleted.'
+                : limited
+                  ? 'Sign in with your personal sign-in to open your personal workspace, or to download or delete what is yours.'
+                  : 'Set up a personal sign-in above to open or create a personal workspace, or to download or delete what is yours. Anything already there is kept.'}
             </p>
           </Card>
         </section>

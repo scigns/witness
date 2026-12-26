@@ -74,6 +74,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     signIns,
   );
   const userIds: string[] = [];
+  const hosts: string[] = [];
 
   /** What the provider says instead, for one test. */
   let claims: Partial<VerifiedIdentity> = {};
@@ -91,7 +92,9 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       where: { personalOwnerId: { in: userIds } },
       select: { id: true },
     });
-    const organisationId = { in: containers.map(({ id }) => id) };
+    const organisationId = { in: [...containers.map(({ id }) => id), ...hosts] };
+    await db.workspaceInvitation.deleteMany({ where: { organisationId } });
+    await db.invitationNotification.deleteMany({ where: { organisationId } });
     await db.roleAssignment.deleteMany({ where: mine });
     await db.workspaceMembership.deleteMany({ where: mine });
     await db.organisationMembership.deleteMany({ where: mine });
@@ -105,7 +108,9 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     await db.$disconnect();
   });
 
-  const address = () => `sign-in-${randomUUID()}@example.org`;
+  const address = (host = 'example.org') => `sign-in-${randomUUID()}@${host}`;
+  /** Not at the organisation, so it can be somebody’s personal one. */
+  const elsewhere = () => address('home.example');
 
   async function invited(email = address()): Promise<{ id: string; email: string }> {
     const id = randomUUID();
@@ -144,6 +149,17 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     return token;
   }
 
+  /** With its own claims, whatever the test has the provider say of the others. */
+  async function signInAs(email: string): Promise<string> {
+    const before = claims;
+    claims = {};
+    try {
+      return await signIn(email);
+    } finally {
+      claims = before;
+    }
+  }
+
   const sessionOf = async (token: string) => {
     const session = await sessions.resolveSession(token);
     if (session.status !== 'valid') throw new Error(session.status);
@@ -171,7 +187,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
   /** Ana, signed in with a work address, and a home one added as the personal one. */
   async function withTwo() {
     const work = await invited();
-    const home = address();
+    const home = elsewhere();
     const atWork = await signIn(work.email);
     expect(await add(atWork, home)).toBe('added');
     return { id: work.id, work: work.email, home, atWork };
@@ -199,7 +215,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     // The old employer still has the mailbox, and so the password.
     expect(await sessions.resolveUserId(atWork)).toBeNull();
     await expect(goAndProve(lateAtWork.redirectUrl, work)).rejects.toMatchObject({
-      reason: 'unknown_identity',
+      reason: 'identity_retired',
     });
     expect(await sessions.resolveUserId(atHome)).toBe(id);
 
@@ -226,7 +242,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
   it('leaves one when two personal sign-ins remove each other at once', async () => {
     const { id, home } = await withTwo();
     const atHome = await signIn(home);
-    const other = address();
+    const other = elsewhere();
     expect(await add(atHome, other)).toBe('added');
     const atOther = await signIn(other);
     const [homeLink, otherLink] = [await linkOf(id, home), await linkOf(id, other)];
@@ -256,11 +272,11 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     const { id, email } = await invited();
     const token = await signIn(email);
     claims = { authenticatedAt: new Date(Date.now() - 2 * 60_000) };
-    expect(await add(token, address())).toBe('not_confirmed');
+    expect(await add(token, elsewhere())).toBe('not_confirmed');
     claims = { authenticatedAt: null };
-    expect(await add(token, address())).toBe('not_confirmed');
+    expect(await add(token, elsewhere())).toBe('not_confirmed');
     claims = { emailVerified: false };
-    expect(await add(token, address())).toBe('unverified');
+    expect(await add(token, elsewhere())).toBe('unverified');
     expect(await db.identityLink.count({ where: { userId: id } })).toBe(1);
   });
 
@@ -271,21 +287,23 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     const atVictim = await signIn(victim.email);
 
     // A link the attacker began, opened by the victim or by somebody signed out.
-    expect(await add(atAttacker, address(), true, atVictim)).toBe('signed_out');
-    expect(await add(atAttacker, address(), true, null)).toBe('signed_out');
+    expect(await add(atAttacker, elsewhere(), true, atVictim)).toBe('signed_out');
+    expect(await add(atAttacker, elsewhere(), true, null)).toBe('signed_out');
     // Nor by another session of the same account, whoever has that one.
-    expect(await add(atAttacker, address(), true, await signIn(attacker.email))).toBe('signed_out');
+    expect(await add(atAttacker, elsewhere(), true, await signIn(attacker.email))).toBe(
+      'signed_out',
+    );
 
     // A session that ended while they were away takes what it began with it.
     const { redirectUrl } = await adding(atAttacker);
     await sessions.revoke(atAttacker);
-    await expect(goAndProve(redirectUrl, address(), atAttacker)).rejects.toMatchObject({
+    await expect(goAndProve(redirectUrl, elsewhere(), atAttacker)).rejects.toMatchObject({
       reason: 'invalid_callback',
     });
 
     // An account suspended in the meantime.
     await db.user.update({ where: { id: victim.id }, data: { accountState: 'suspended' } });
-    expect(await add(atVictim, address())).toBe('signed_out');
+    expect(await add(atVictim, elsewhere())).toBe('signed_out');
 
     expect(await db.identityLink.count({ where: { userId: attacker.id } })).toBe(1);
     expect(await db.identityLink.count({ where: { userId: victim.id } })).toBe(1);
@@ -297,7 +315,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     const alsoAtWork = await signIn(work.email);
     const began = await adding(alsoAtWork);
     const { sessionId } = await sessionOf(alsoAtWork);
-    const finish = async (email = address()) => {
+    const finish = async (email = elsewhere()) => {
       const { redirectUrl } = await adding(alsoAtWork);
       return (await goAndProve(redirectUrl, email, alsoAtWork)).returnPath;
     };
@@ -310,8 +328,8 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     await at(new Date());
 
     // A personal one was added from elsewhere while this was under way.
-    expect(await add(atWork, address())).toBe('added');
-    expect((await goAndProve(began.redirectUrl, address(), alsoAtWork)).returnPath).toBe(
+    expect(await add(atWork, elsewhere())).toBe('added');
+    expect((await goAndProve(began.redirectUrl, elsewhere(), alsoAtWork)).returnPath).toBe(
       '/profile?signIn=read_only',
     );
     expect(await db.identityLink.count({ where: { userId: work.id } })).toBe(2);
@@ -320,7 +338,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
   it('lets only one of two people at the work address set up the personal one', async () => {
     const work = await invited();
     const [owner, employer] = [await signIn(work.email), await signIn(work.email)];
-    const results = await Promise.all([add(owner, address()), add(employer, address())]);
+    const results = await Promise.all([add(owner, elsewhere()), add(employer, elsewhere())]);
     expect(results.sort()).toEqual(['added', 'read_only']);
     expect(await db.identityLink.count({ where: { userId: work.id, personal: true } })).toBe(1);
   });
@@ -331,7 +349,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       const token = await signIn(email);
       const { redirectUrl } = await adding(token);
       const [result] = await Promise.allSettled([
-        goAndProve(redirectUrl, address(), token),
+        goAndProve(redirectUrl, elsewhere(), token),
         sessions.revoke(token),
       ]);
       const added = result.status === 'fulfilled' && result.value.returnPath.endsWith('=added');
@@ -351,7 +369,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
     expect(await add(atOther, home)).toBe('taken');
     expect(await add(atHome, waiting.email)).toBe('taken');
 
-    const wanted = address();
+    const wanted = elsewhere();
     const results = await Promise.all([add(atHome, wanted), add(atOther, wanted, false)]);
     expect(results.sort()).toEqual(['added', 'taken']);
 
@@ -375,11 +393,11 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       await expect(attempt()).rejects.toMatchObject(refused);
     }
     // Nor by going to the provider without asking first.
-    expect(await add(intruder, address())).toBe('read_only');
+    expect(await add(intruder, elsewhere())).toBe('read_only');
 
     await signIns.remove(id, await signIn(home), await linkOf(id, work));
     expect(await sessions.resolveUserId(intruder)).toBeNull();
-    await expect(signIn(work)).rejects.toMatchObject({ reason: 'unknown_identity' });
+    await expect(signIn(work)).rejects.toMatchObject({ reason: 'identity_retired' });
     // Registering the address afresh gives another identity, and still no account.
     claims = { subject: `again-${work}` };
     await expect(signIn(work)).rejects.toMatchObject({ reason: 'unknown_identity' });
@@ -388,7 +406,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
   it('can have the one already in use marked as personal instead', async () => {
     const { id, email } = await invited();
     const atHome = await signIn(email);
-    const work = address();
+    const work = elsewhere();
     expect(await add(atHome, work, false)).toBe('added');
     const { signIns: both } = await signIns.list(id, atHome);
     expect(both.map((s) => [s.email, s.personal])).toEqual([
@@ -432,7 +450,7 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       for (const email of [work, home]) {
         await expect(signIn(email)).rejects.toMatchObject({ reason });
       }
-      expect(await add(atHome, address())).toBe('signed_out');
+      expect(await add(atHome, elsewhere())).toBe('signed_out');
       await expect(signIns.remove(id, atHome, await linkOf(id, work))).rejects.toMatchObject({
         status: 403,
       });
@@ -471,12 +489,415 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
 
     // Nothing in Witness does this. If it ever happened, the workspace waits.
     await db.identityLink.deleteMany({ where: { userId: id } });
-    await expect(signIn(home)).rejects.toMatchObject({ reason: 'unknown_identity' });
+    await expect(signIn(home)).rejects.toMatchObject({ reason: 'identity_retired' });
     expect(await container()).toEqual(before);
     const heir = await invited();
     await expect(
       db.organisation.update({ where: { id: before.id }, data: { personalOwnerId: heir.id } }),
     ).rejects.toThrow();
+  });
+
+  /** An organisation of its own, whose administrator can invite. */
+  async function host() {
+    const administrator = await invited();
+    await db.user.update({ where: { id: administrator.id }, data: { accountState: 'active' } });
+    const [organisationId, workspaceId] = [randomUUID(), randomUUID()];
+    await db.organisation.create({ data: { id: organisationId, name: `Host ${organisationId}` } });
+    await db.workspace.create({ data: { id: workspaceId, organisationId, name: 'Program' } });
+    hosts.push(organisationId);
+    await db.organisationMembership.create({
+      data: { id: randomUUID(), organisationId, userId: administrator.id, state: 'active' },
+    });
+    await db.roleAssignment.create({
+      data: {
+        id: randomUUID(),
+        organisationId,
+        scopeType: 'organisation',
+        userId: administrator.id,
+        role: 'admin',
+      },
+    });
+    const { sessionId } = await liveSession(db, administrator.id);
+    const admin: Principal = {
+      sessionId,
+      subject: `user:${administrator.id}`,
+      displayName: 'Administrator',
+      kind: 'human',
+      roles: [],
+    };
+    const config = { webBaseUrl: 'http://localhost:3000/' } as never;
+    const toOrganisation = new OrganisationInvitationsService(db, mailer, config);
+    const toWorkspace = new WorkspaceInvitationsService(db, mailer, config);
+    const asGuest = {
+      role: 'reader',
+      affiliationType: 'independent',
+    } as const;
+    return {
+      organisationId,
+      workspaceId,
+      asMember: async (email: string) => {
+        const request = { email, displayName: 'Ana', role: 'reader' as const };
+        const { userId } = await toOrganisation.invite(organisationId, request, admin);
+        if (!userIds.includes(userId)) userIds.push(userId);
+        return userId;
+      },
+      /** An existing account, whether active there or waiting for its next sign-in. */
+      add: async (userId: string, recipientEmail: string, state = 'active') => {
+        const membership = { id: randomUUID(), organisationId, userId };
+        const identityLinkId = await linkOf(userId, recipientEmail);
+        await db.organisationMembership.create({ data: { ...membership, state, identityLinkId } });
+        if (state === 'active') return;
+        await db.invitationNotification.create({
+          data: {
+            id: randomUUID(),
+            organisationId,
+            userId,
+            membershipId: membership.id,
+            recipientEmail,
+            accountableUserId: administrator.id,
+            status: 'pending',
+          },
+        });
+      },
+      asGuest: async (invitedEmail: string) =>
+        (await toWorkspace.create(workspaceId, { ...asGuest, invitedEmail }, admin)).id,
+    };
+  }
+
+  const linksOf = (userId: string) =>
+    db.identityLink.findMany({
+      where: { userId },
+      orderBy: { linkedAt: 'asc' },
+      select: { email: true, emailConfirmed: true, personal: true, institutional: true },
+    });
+  const needsSeparate = { response: { error: { code: 'SEPARATE_SIGN_IN_NEEDED' } } };
+
+  describe('stays a work one once an organisation provided it', () => {
+    it('also for a member who has left, and beside any other that is added', async () => {
+      const { asMember, organisationId } = await host();
+      const work = address();
+      const id = await asMember(work);
+      const atWork = await signIn(work);
+      expect(await linksOf(id)).toMatchObject([{ personal: false, institutional: true }]);
+
+      const stillWork = async () => {
+        await expect(signIns.confirmPersonal(id, atWork)).rejects.toMatchObject(needsSeparate);
+        expect(await add(atWork, elsewhere(), false)).toBe('work_sign_in');
+        expect(await signIns.list(id, atWork)).toMatchObject({
+          mayConfirmPersonal: false,
+          mayAddWork: false,
+        });
+      };
+      await stillWork();
+      // Neither the membership ending nor its record going changes that.
+      await db.organisationMembership.updateMany({
+        where: { userId: id },
+        data: { state: 'revoked' },
+      });
+      await stillWork();
+      await db.organisationMembership.deleteMany({ where: { userId: id, organisationId } });
+      await db.invitationNotification.deleteMany({ where: { userId: id } });
+      await stillWork();
+
+      const home = elsewhere();
+      expect(await add(atWork, home)).toBe('added');
+      expect(await linksOf(id)).toMatchObject([
+        { email: work, personal: false, institutional: true },
+        { email: home, personal: true, institutional: false },
+      ]);
+      // Nor would the database have it both ways, whatever asks.
+      await expect(
+        db.identityLink.updateMany({
+          where: { userId: id, email: work },
+          data: { personal: true },
+        }),
+      ).rejects.toThrow(/identity_link_is_not_both/u);
+    });
+
+    it('also for a guest of one workspace, before they accept and if they never do', async () => {
+      const { asGuest } = await host();
+      const { id, email } = await invited();
+      await asGuest(email);
+      const asInvited = await signIn(email);
+      expect(await linksOf(id)).toMatchObject([{ institutional: true }]);
+      await expect(signIns.confirmPersonal(id, asInvited)).rejects.toMatchObject(needsSeparate);
+
+      // Invited only after they had signed in for the first time.
+      const other = await invited();
+      const token = await signIn(other.email);
+      expect((await signIns.list(other.id, token)).mayConfirmPersonal).toBe(true);
+      const invitationId = await asGuest(other.email);
+      await db.workspaceInvitation.update({
+        where: { id: invitationId },
+        data: { status: 'revoked' },
+      });
+      await expect(signIns.confirmPersonal(other.id, token)).rejects.toMatchObject(needsSeparate);
+      expect(await add(token, elsewhere(), false)).toBe('work_sign_in');
+
+      // An address an organisation invited is no personal one for anybody.
+      const wanted = elsewhere();
+      await asGuest(wanted);
+      expect(await add(token, wanted)).toBe('not_separate');
+      expect(await add(token, elsewhere())).toBe('added');
+    });
+
+    it('while one that was personal first stays personal when invited', async () => {
+      const { id, email } = await invited();
+      const token = await signIn(email);
+      await signIns.confirmPersonal(id, token);
+      const { add: member, workspaceId } = await host();
+      await member(id, email);
+      const signInId = await linkOf(id, email);
+      await db.workspaceMembership.create({
+        data: {
+          id: randomUUID(),
+          workspaceId,
+          userId: id,
+          state: 'active',
+          affiliationType: 'independent',
+          identityLinkId: signInId,
+        },
+      });
+      expect(await linksOf(id)).toMatchObject([{ personal: true, institutional: false }]);
+    });
+
+    it('however close together an invitation and the owner’s word for it are', async () => {
+      for (let round = 0; round < 6; round += 1) {
+        const { id, email } = await invited();
+        const token = await signIn(email);
+        const { add: member } = await host();
+        const [added, said] = await Promise.allSettled([
+          member(id, email),
+          signIns.confirmPersonal(id, token),
+        ]);
+        expect(added.status).toBe('fulfilled');
+        const [link] = await linksOf(id);
+        expect([link!.personal, link!.institutional]).toEqual(
+          said.status === 'fulfilled' ? [true, false] : [false, true],
+        );
+        if (said.status === 'rejected') expect(said.reason).toMatchObject(needsSeparate);
+      }
+    });
+  });
+
+  describe('a personal one is separate from work', () => {
+    const lost = (userId: string) =>
+      db.auditEvent.findMany({
+        where: { subjectId: userId, action: 'identity_link.independence_lost' },
+        select: { metadata: true },
+      });
+    const reach = async (token: string) => {
+      const { userId, sessionId } = await sessionOf(token);
+      const result = await authentication.getCurrentUser(userId, sessionId);
+      if (result.status !== 'ok') throw new Error(result.status);
+      return result.view.personalAccess;
+    };
+
+    it('or it is not added, whichever way round', async () => {
+      const work = `ana-${randomUUID()}@agency-${randomUUID()}.example`;
+      const { id } = await invited(work);
+      const atWork = await signIn(work);
+      const [name, domain] = work.split('@') as [string, string];
+      for (const same of [`home@${domain}`, `home@mail.${domain}`, `${name}+home@${domain}`]) {
+        expect(await add(atWork, same)).toBe('not_separate');
+        expect(await add(atWork, same, false)).toBe('not_separate');
+      }
+      expect(await linksOf(id)).toHaveLength(1);
+
+      const home = elsewhere();
+      expect(await add(atWork, home)).toBe('added');
+      const atHome = await signIn(home);
+      // The work one has gone, and what was work is still known to be.
+      await signIns.remove(id, atHome, await linkOf(id, work));
+      expect(await add(atHome, `later@${domain}`)).toBe('not_separate');
+      expect(await add(atHome, `later@${domain}`, false)).toBe('added');
+    });
+
+    it('or it closes when its address becomes a work one, and opens when it is separate again', async () => {
+      const { id, work, home } = await withTwo();
+      const atHome = await signIn(home);
+      await signIns.setNotified(id, atHome, await linkOf(id, home));
+      expect(await reach(atHome)).toBe('open');
+      await noticesTo(work, home, work, home);
+
+      sent.length = 0;
+      claims = { email: address() };
+      const now = await signIn(home);
+      // For the session it had as well, and work gains nothing by it.
+      for (const token of [now, atHome]) expect(await reach(token)).toBe('verify_personal_address');
+      const atWork = await signInAs(work);
+      expect(await reach(atWork)).toBe('use_personal_sign_in');
+      const closed = { response: { error: { code: 'USE_PERSONAL_SIGN_IN' } } };
+      await expect(signIns.assertMayChange(id, atWork)).rejects.toMatchObject(closed);
+      expect(await lost(id)).toEqual([{ metadata: expect.objectContaining({ kind: 'personal' }) }]);
+      expect(await notificationAddress(db, id)).toBeNull();
+      await noticesTo(work, home);
+
+      // Saying it again adds nothing, and nothing private went anywhere.
+      claims = { email: address() };
+      await signIn(home);
+      expect(await lost(id)).toHaveLength(1);
+      expect(await linksOf(id)).toMatchObject([{ email: work }, { email: null, personal: true }]);
+
+      claims = {};
+      expect(await reach(await signIn(home))).toBe('open');
+      expect(await reach(atHome)).toBe('open');
+    });
+
+    it('and whoever runs the work one cannot close it by changing theirs', async () => {
+      const { id, work, home } = await withTwo();
+      const atHome = await signIn(home);
+      claims = { email: elsewhere() };
+      const atWork = await signIn(work);
+      expect(await linksOf(id)).toMatchObject([
+        { email: null, personal: false },
+        { email: home, personal: true },
+      ]);
+      expect(await lost(id)).toEqual([{ metadata: expect.objectContaining({ kind: 'work' }) }]);
+      expect(await reach(atWork)).toBe('use_personal_sign_in');
+      expect(await reach(atHome)).toBe('open');
+      claims = {};
+      // An address work had before still counts as work.
+      claims = { email: work };
+      await signIn(home);
+      expect(await reach(atHome)).toBe('verify_personal_address');
+    });
+  });
+
+  describe('a removed identity', () => {
+    it('opens nothing again, also when its address is invited after the quarantine', async () => {
+      const { asMember } = await host();
+      const { id, work, home, atWork } = await withTwo();
+      const atHome = await signIn(home);
+      await signIns.remove(id, atHome, await linkOf(id, work));
+      const { quarantinedUntil, removedAt } = await db.removedAddress.findUniqueOrThrow({
+        where: { addressHash: sha256(work) },
+      });
+      expect(quarantinedUntil.getTime() - removedAt.getTime()).toBe(90 * 24 * 60 * 60_000);
+      await expect(asMember(work)).rejects.toMatchObject({
+        response: { error: { code: 'ADDRESS_REMOVED' } },
+      });
+
+      // The end of it brings nothing back by itself.
+      await db.removedAddress.update({
+        where: { addressHash: sha256(work) },
+        data: { quarantinedUntil: new Date() },
+      });
+      expect(await sessions.resolveUserId(atWork)).toBeNull();
+      const retired = { reason: 'identity_retired' };
+      await expect(signIn(work)).rejects.toMatchObject(retired);
+
+      // The address has a new person now. The old identity is not theirs.
+      const starter = await asMember(work);
+      expect(starter).not.toBe(id);
+      await expect(signIn(work)).rejects.toMatchObject(retired);
+      expect(await db.user.findUniqueOrThrow({ where: { id: starter } })).toMatchObject({
+        accountState: 'invited',
+      });
+      expect(await db.identityLink.count({ where: { userId: starter } })).toBe(0);
+      // Nor is it anybody's second one, and the database refuses it outright.
+      expect(await add(atHome, work, false)).toBe('retired');
+      await expect(
+        db.identityLink.create({
+          data: {
+            id: randomUUID(),
+            userId: starter,
+            provider: 'keycloak',
+            providerSubject: `subject-of-${work}`,
+            linkedAt: new Date(),
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'P2002' });
+
+      // A new identity that verifies the address takes the invitation up, and starts empty.
+      claims = { subject: randomUUID() };
+      expect(await sessions.resolveUserId(await signIn(work))).toBe(starter);
+      expect(await linksOf(starter)).toMatchObject([{ email: work, institutional: true }]);
+      const mine = { where: { userId: starter } };
+      expect(await db.organisationMembership.count(mine)).toBe(1);
+      expect(await db.workspaceMembership.count(mine)).toBe(0);
+    });
+
+    it('has its address left alone for as long as is configured', async () => {
+      const { id, work, home } = await withTwo();
+      const forAWeek = new SignInsService(db, mailer, { removedAddressQuarantineDays: 7 });
+      await forAWeek.remove(id, await signIn(home), await linkOf(id, work));
+      const { quarantinedUntil, removedAt } = await db.removedAddress.findUniqueOrThrow({
+        where: { addressHash: sha256(work) },
+      });
+      expect(quarantinedUntil.getTime() - removedAt.getTime()).toBe(7 * 24 * 60 * 60_000);
+    });
+  });
+
+  describe('with no word of an address', () => {
+    it('writes to nobody and matches no invitation until there is', async () => {
+      const { add: member, asGuest, organisationId } = await host();
+      const { id, email } = await invited();
+      await signIn(email);
+      claims = { email: null, emailVerified: false };
+      const token = await signIn(email);
+      const { sessionId } = await sessionOf(token);
+      expect(await linksOf(id)).toMatchObject([{ email, emailConfirmed: false }]);
+
+      sent.length = 0;
+      await member(id, email, 'on_hold');
+      const state = async () =>
+        (
+          await db.organisationMembership.findUniqueOrThrow({
+            where: { organisationId_userId: { organisationId, userId: id } },
+          })
+        ).state;
+      // Signing in does not take the invitation up, and nothing can be sent.
+      expect(await notificationAddress(db, id)).toBeNull();
+      await signIn(email);
+      expect(await state()).toBe('on_hold');
+      const result = await authentication.getCurrentUser(id, sessionId);
+      expect(result).toMatchObject({ status: 'ok', view: { addresses: [], email: '' } });
+      // It is still theirs: nobody else is given it, and nothing was ended.
+      expect(await db.removedAddress.count({ where: { addressHash: sha256(email) } })).toBe(0);
+      const other = await invited();
+      claims = {};
+      expect(await add(await signIn(other.email), email)).toBe('taken');
+
+      const guest = await asGuest(email);
+      claims = { email, emailVerified: false };
+      await signIn(email);
+      // Saying that it is not verified does end them.
+      expect(await linksOf(id)).toMatchObject([{ email: null }]);
+      expect(
+        (await db.workspaceInvitation.findUniqueOrThrow({ where: { id: guest } })).status,
+      ).toBe('revoked');
+      expect(await state()).toBe('revoked');
+    });
+
+    it('takes a waiting invitation up once the provider vouches for it again', async () => {
+      const { add: member, organisationId } = await host();
+      const { id, email } = await invited();
+      await signIn(email);
+      claims = { email: null, emailVerified: false };
+      await signIn(email);
+      await member(id, email, 'on_hold');
+      claims = {};
+      await signIn(email);
+      expect(await notificationAddress(db, id)).toBe(email);
+      expect(
+        await db.organisationMembership.findUniqueOrThrow({
+          where: { organisationId_userId: { organisationId, userId: id } },
+        }),
+      ).toMatchObject({ state: 'active' });
+    });
+
+    it('opens no account in the first place', async () => {
+      const { email } = await invited();
+      for (const said of [
+        { email: null, emailVerified: false },
+        { email: null, emailVerified: true },
+        { email, emailVerified: false },
+      ]) {
+        claims = said;
+        await expect(signIn(email)).rejects.toMatchObject({ reason: 'unknown_identity' });
+      }
+    });
   });
 
   describe('where Witness writes to', () => {
@@ -506,7 +927,11 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       const kept = { where: { addressHash: sha256(work) } };
       expect(await db.removedAddress.count(kept)).toBe(1);
 
-      // Proving it again brings it back.
+      // Proving the same one again does not bring it back, even here. A new
+      // identity with that address does, as a work sign-in.
+      expect(await add(atHome, work, false)).toBe('retired');
+      expect(await db.removedAddress.count(kept)).toBe(1);
+      claims = { subject: randomUUID() };
       expect(await add(atHome, work, false)).toBe('added');
       expect(await db.removedAddress.count(kept)).toBe(0);
     });
@@ -521,8 +946,12 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       const { id, email } = await invited();
       await signIn(email);
       const now = address();
-      // Saying nothing about an address is not saying it is no longer theirs.
+      // Saying nothing about an address is not saying it is no longer theirs,
+      // but it is not vouching for it either.
       claims = { email: null, emailVerified: false };
+      await signIn(email);
+      expect(await notificationAddress(db, id)).toBeNull();
+      claims = {};
       await signIn(email);
       expect(await notificationAddress(db, id)).toBe(email);
       claims = { email: now, emailVerified: false };
@@ -547,7 +976,9 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
         randomUUID(),
       ];
       const inOrganisation = { organisationId, scopeType: 'organisation' };
-      await db.organisation.create({ data: { id: organisationId, name: 'Host' } });
+      await db.organisation.create({
+        data: { id: organisationId, name: `Host ${organisationId}` },
+      });
       await db.workspace.create({ data: { id: workspaceId, organisationId, name: 'Program' } });
       await db.organisationMembership.createMany({
         data: [

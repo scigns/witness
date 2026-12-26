@@ -53,7 +53,10 @@ own subsection, regardless of size — those changes carry obligations for opera
   **Only a personal sign-in opens a personal workspace, its export, deletion and retention, or changes
   the account's settings.** Beside one, a work sign-in reaches only the memberships given to it. With
   only a work sign-in, an existing personal workspace is kept and stays closed until its owner sets up
-  a personal one. An address belongs to one account at most. Removing one signs the account out
+  a personal one. A sign-in that an organisation provided or invited stays a work one for good, and a
+  personal one needs a verified address separate from work: if that changes, what is private closes.
+  A removed identity never opens an account again, and its address is invited by nobody for 90 days
+  (`WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS`). An address belongs to one account at most. Removing one signs the account out
   everywhere else, ends its recording links and the invitations sent to it, and Witness never writes
   there again, apart from one notice without details. Migration `20261225120000_second_sign_in`:
   **stop the older API first and never return to it**

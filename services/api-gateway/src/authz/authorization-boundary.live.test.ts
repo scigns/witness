@@ -10,7 +10,7 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -284,6 +284,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
     const actors = { subject: { in: userIds.map((id) => `user:${id}`) } };
     await db.auditEvent.deleteMany({ where: { actor: actors } });
     await db.invitationNotification.deleteMany({ where: { userId: { in: userIds } } });
+    await db.workspaceInvitation.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
     await db.identityLink.deleteMany({ where: { userId: { in: userIds } } });
     await db.auditEvent.deleteMany({
       where: { subjectId: { in: [...records, ...memberships].map((row) => row.id) } },
@@ -865,6 +866,27 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
       tokens.set(key, token);
       return call(key, method, path, body);
     }
+    /**
+     * The whole round trip over HTTP, from a page of ours or from the provider's,
+     * as whoever the development provider is told it is.
+     */
+    async function atProvider(from: string, subject: string, email: string, token?: string) {
+      const follow = async (url: string) => {
+        const response = await fetch(url, {
+          redirect: 'manual',
+          headers: token === undefined ? {} : { cookie: `witness_session=${token}` },
+        });
+        return { to: response.headers.get('location')!, headers: response.headers };
+      };
+      const begun = from.startsWith('/') ? (await follow(`${base}/api/v1${from}`)).to : from;
+      const provider = new URL(begun);
+      provider.searchParams.set('subject', subject);
+      provider.searchParams.set('email', email);
+      const { to, headers } = await follow((await follow(provider.toString())).to);
+      const cookie = /^witness_session=([^;]+)/u.exec(headers.get('set-cookie') ?? '')?.[1];
+      const { pathname, search } = new URL(to);
+      return { to: `${pathname}${search}`, cookie: cookie ?? null };
+    }
     /** What is private to the account as a whole, and the bodies that would be accepted. */
     const privateRoutes = (recordId: string) =>
       [
@@ -928,7 +950,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
       const work = await liveSession(db, owner.id, { email: `work-${owner.id}@test.example` });
       // Open before there was a personal one, as an employer's would be.
       const home = await liveSession(db, owner.id, {
-        email: `home-${owner.id}@test.example`,
+        email: `home-${owner.id}@home.example`,
         personal: true,
       });
       await organisationRole(owner.id, orgA, 'admin', work.signInId);
@@ -1052,7 +1074,7 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
       expect([claimed.status, code(claimed.body)]).toEqual([409, 'SEPARATE_SIGN_IN_NEEDED']);
 
       const home = await liveSession(db, owner.id, {
-        email: `home-${owner.id}@test.example`,
+        email: `home-${owner.id}@home.example`,
         personal: true,
       });
       const kept = await using(home.token, 'GET', inside);
@@ -1074,6 +1096,116 @@ describe.skipIf(prisma === null)('authorisation boundary over HTTP (live Postgre
       expect((await using(only.token, 'GET', inside)).status).toBe(200);
       const events = await db.auditEvent.findMany({ where: { subjectId: owner.id } });
       expect(events.map((event) => event.action)).toEqual(['identity_link.marked_personal']);
+    });
+
+    it('ATTACK — a personal one that is no longer separate from work opens nothing private', async () => {
+      const owner = await withPersonalWorkspace('lapsed');
+      const work = await liveSession(db, owner.id, { email: `work-${owner.id}@test.example` });
+      const home = await liveSession(db, owner.id, { personal: true });
+      await organisationRole(owner.id, orgA, 'reader', work.signInId);
+      const inside = `/workspaces/${owner.personal}/records/${owner.recordId}`;
+      expect((await using(home.token, 'GET', inside)).status).toBe(200);
+
+      const { providerSubject } = await db.identityLink.findUniqueOrThrow({
+        where: { id: home.signInId },
+      });
+      const other = `another-${owner.id}@test.example`;
+      const { cookie } = await atProvider('/auth/login', providerSubject, other);
+      for (const token of [home.token, cookie!]) {
+        for (const [method, path, body] of [
+          ...privateRoutes(owner.recordId),
+          ['GET', inside, undefined] as const,
+        ]) {
+          const answer = await using(token, method, path, body);
+          expect([path, answer.status]).toEqual([path, 403]);
+          if (path !== inside) expect(code(answer.body)).toBe('PERSONAL_ADDRESS_NEEDED');
+        }
+        for (const [method, path, body] of accountRoutes(work.signInId)) {
+          expect([path, (await using(token, method, path, body)).status]).toEqual([path, 403]);
+        }
+        expect((await using(token, 'GET', '/me')).body).toMatchObject({
+          personalAccess: 'verify_personal_address',
+          addresses: [],
+        });
+        // Nor what was given to the work one.
+        expect((await using(token, 'GET', `/workspaces/${workspaceA1}/records`)).status).toBe(403);
+      }
+      // Work gains nothing by it, and keeps what it was given.
+      expect((await using(work.token, 'GET', inside)).status).toBe(403);
+      expect((await using(work.token, 'GET', `/workspaces/${workspaceA1}/records`)).status).toBe(
+        200,
+      );
+
+      await atProvider('/auth/login', providerSubject, `home-${owner.id}@home.example`);
+      expect((await using(home.token, 'GET', inside)).status).toBe(200);
+    });
+
+    it('ATTACK — an identity taken off an account opens nothing again, invited or not', async () => {
+      const owner = await withPersonalWorkspace('retired');
+      const address = `work-${owner.id}@test.example`;
+      const work = await liveSession(db, owner.id, { email: address });
+      const home = await liveSession(db, owner.id, { personal: true });
+      const { providerSubject } = await db.identityLink.findUniqueOrThrow({
+        where: { id: work.signInId },
+      });
+      expect((await atProvider('/auth/login', providerSubject, address)).cookie).not.toBeNull();
+      expect((await using(home.token, 'DELETE', `/me/sign-ins/${work.signInId}`)).status).toBe(200);
+      expect((await using(work.token, 'GET', '/me')).status).toBe(401);
+      const refused = { cookie: null, to: '/auth/error?reason=identity_retired' };
+      expect(await atProvider('/auth/login', providerSubject, address)).toEqual(refused);
+
+      const invite = () =>
+        call(orgAdmin, 'POST', `/organisations/${orgA}/users`, {
+          email: address,
+          displayName: 'New starter',
+          role: 'reader',
+        });
+      const early = await invite();
+      expect([early.status, code(early.body)]).toEqual([409, 'ADDRESS_REMOVED']);
+      await db.removedAddress.updateMany({
+        where: { addressHash: createHash('sha256').update(address).digest('hex') },
+        data: { quarantinedUntil: new Date() },
+      });
+      expect(await atProvider('/auth/login', providerSubject, address)).toEqual(refused);
+      expect((await invite()).status).toBe(201);
+      expect(await atProvider('/auth/login', providerSubject, address)).toEqual(refused);
+
+      const fresh = await atProvider('/auth/login', randomUUID(), address);
+      const starter = (await using(fresh.cookie!, 'GET', '/me')).body as CurrentUserView;
+      userIds.push(starter.id);
+      expect(starter.id).not.toBe(owner.id);
+      expect(starter).toMatchObject({
+        displayName: 'New starter',
+        personalAccess: 'set_up_personal_sign_in',
+        organisations: [{ id: orgA }],
+      });
+      expect(JSON.stringify(starter)).not.toContain(owner.personal);
+      expect((await using(home.token, 'GET', '/me')).body).toMatchObject({
+        id: owner.id,
+        personalAccess: 'open',
+      });
+    });
+
+    it('is not added when an organisation invited it, or it is at work', async () => {
+      const owner = await withPersonalWorkspace('separate');
+      const work = await liveSession(db, owner.id, { email: `work-${owner.id}@test.example` });
+      const wanted = `wanted-${owner.id}@home.example`;
+      const guest = await call(orgAdmin, 'POST', `/workspaces/${workspaceA1}/invitations`, {
+        invitedEmail: wanted,
+        role: 'reader',
+        affiliationType: 'independent',
+      });
+      expect(guest.status).toBe(201);
+      for (const [address, result] of [
+        [wanted, 'not_separate'],
+        [`second-${owner.id}@mail.test.example`, 'not_separate'],
+        [`home-${owner.id}@home.example`, 'added'],
+      ] as const) {
+        const begun = await using(work.token, 'POST', '/me/sign-ins', { personal: 'new' });
+        const { redirectUrl } = begun.body as { redirectUrl: string };
+        const { to } = await atProvider(redirectUrl, randomUUID(), address, work.token);
+        expect([address, to]).toEqual([address, `/profile?signIn=${result}`]);
+      }
     });
   });
 

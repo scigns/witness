@@ -481,6 +481,7 @@ export class WorkspaceInvitationsService {
       where: {
         userId,
         email: { equals: invitedEmail.trim(), mode: 'insensitive' },
+        emailConfirmed: true,
         ...(reach.limited ? { id: reach.signInId ?? '' } : {}),
       },
       orderBy: [{ linkedAt: 'asc' }, { id: 'asc' }],

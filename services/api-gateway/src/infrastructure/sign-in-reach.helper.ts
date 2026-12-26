@@ -5,7 +5,8 @@
  * one of them. So the session decides, not only the account:
  *
  * - What is private to the account, its personal workspace above all, is
- *   reached only from a sign-in its owner has marked personal.
+ *   reached only from a sign-in its owner has marked personal, and only while
+ *   that has a verified address of its own, separate from any work one.
  * - Once there is a personal one, any other reaches only the memberships that
  *   were given to it, and nothing the account holds elsewhere.
  *
@@ -20,8 +21,10 @@ type Tx = Pick<Prisma.TransactionClient, 'authSession' | 'identityLink'>;
 
 export interface SignInReach {
   readonly signInId: string | null;
-  /** This sign-in is personal. */
+  /** This sign-in is personal, with an address that is verified and separate. */
   readonly personal: boolean;
+  /** It was, but it has no such address now. */
+  readonly lapsed: boolean;
   /** Another one is, so this reaches only what was given to it. */
   readonly limited: boolean;
 }
@@ -30,7 +33,12 @@ export interface SignInReach {
  * For judging what an account may do when nobody is acting through it now,
  * such as whether whoever sent an invitation still could. Never for a request.
  */
-export const WHOLE_ACCOUNT: SignInReach = { signInId: null, personal: true, limited: false };
+export const WHOLE_ACCOUNT: SignInReach = {
+  signInId: null,
+  personal: true,
+  lapsed: false,
+  limited: false,
+};
 
 /** `null` when the session has ended, is somebody else's, or was not named. */
 export async function signInReach(
@@ -41,13 +49,16 @@ export async function signInReach(
   if (sessionId === undefined) return null;
   const session = await tx.authSession.findFirst({
     where: { id: sessionId, userId, expiresAt: { gt: new Date() } },
-    select: { identityLink: { select: { id: true, personal: true } } },
+    select: { identityLink: { select: { id: true, personal: true, email: true } } },
   });
   if (session === null) return null;
-  const personal = session.identityLink?.personal ?? false;
+  const link = session.identityLink;
+  const personal = link !== null && link.personal && link.email !== null;
   return {
-    signInId: session.identityLink?.id ?? null,
+    signInId: link?.id ?? null,
     personal,
+    lapsed: link !== null && link.personal && !personal,
+    // Counting lapsed ones, or an employer would gain by making one lapse.
     limited: !personal && (await tx.identityLink.count({ where: { userId, personal: true } })) > 0,
   };
 }
@@ -121,7 +132,20 @@ export function sessionEnded(): UnauthorizedException {
   });
 }
 
-export function notPersonal({ limited }: { readonly limited: boolean }): ForbiddenException {
+export function notPersonal({
+  limited,
+  lapsed,
+}: Pick<SignInReach, 'limited' | 'lapsed'>): ForbiddenException {
+  if (lapsed) {
+    return new ForbiddenException({
+      error: {
+        code: 'PERSONAL_ADDRESS_NEEDED',
+        message:
+          'Your personal sign-in has no verified address of its own now. Give it one that is ' +
+          'separate from your work, verify it, and sign in again.',
+      },
+    });
+  }
   return new ForbiddenException({
     error: limited
       ? {
