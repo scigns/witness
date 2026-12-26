@@ -81,7 +81,7 @@ wait_for_health() {
 }
 
 # One command in the image of the API that IMAGE_OVERRIDE names now.
-in_api() { "${RELEASE_COMPOSE[@]}" run --rm -T --no-deps --no-build "$@"; }
+in_api() { "${RELEASE_COMPOSE[@]}" run --rm -T --no-deps --pull never "$@"; }
 
 # shellcheck disable=SC2016 # Expanded inside the containers only.
 drop_rehearsal() {

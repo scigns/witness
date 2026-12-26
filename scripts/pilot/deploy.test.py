@@ -70,7 +70,8 @@ elif name == 'docker':
             if 'pg_restore' in args and os.environ.get('FAIL_ARCHIVE') == '1': sys.exit(9)
             sys.stdout.buffer.write(b'PGDMP synthetic fixture')
         elif 'run' in args:
-            assert '--no-build' in args
+            # Compose has no --no-build here, and would refuse it.
+            assert '--no-build' not in args and args[args.index('--pull') + 1] == 'never'
             files = [args[i + 1] for i, a in enumerate(args[:-1]) if a == '-f']
             image = Path(files[-1]).read_text()
             if 'migrate' in args:
@@ -251,7 +252,7 @@ class DeploySafety(unittest.TestCase):
         self.assertIn(NEW_API,(root/'migration-image.txt').read_text())
         self.assertIn(NEW_WEB,(root/'migration-image.txt').read_text())
         for _,args in calls:
-            if 'up' in args or 'migrate' in args:
+            if 'up' in args:
                 self.assertIn('--no-build',args)
 
     def test_success_records_exact_images_and_backs_up_before_migration(self):
