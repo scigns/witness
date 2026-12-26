@@ -18,6 +18,11 @@ own subsection, regardless of size — those changes carry obligations for opera
 
 - Workspace switcher: one signed-in identity can move between every workspace it belongs to, across
   organisations, and always sees the active workspace, organisation and role.
+- Release gates for the database: the API refuses to start on one whose migrations are not exactly its
+  own, or on a restored backup until what was revoked since is applied. Each deployment first rehearses
+  restoring its own backup. Migration `20261226120000_database_seal` renames a column, so an older API
+  signs nobody in. A database that already holds accounts has to be settled once
+  ([runbook](docs/operations/DATABASE_RELEASE_GATES.md)).
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).
   Help from Witness staff for someone who has lost every sign-in is required and not yet built.

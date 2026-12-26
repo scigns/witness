@@ -14,7 +14,9 @@ would go wrong:
 - It cannot read an account whose address has been removed. That person's requests would fail, and so
   would lists that include them.
 
-The migration does not stop an older API from starting, so this depends on whoever deploys.
+This migration does not stop an older API from starting. The one after it,
+`20261226120000_database_seal`, makes such an API sign nobody in
+([Database release gates](DATABASE_RELEASE_GATES.md)). Deploy the two together.
 
 ## What changes for people
 
@@ -73,25 +75,9 @@ not start the older one, and do not undo the migration: dropping its columns wou
 sign-ins are personal and which addresses were removed.
 
 **The database has to be restored from a backup.** A backup is from before some people removed a
-sign-in, so restoring it lets a former employer back in. Before anyone can reach the API:
-
-1. Keep the API stopped, and keep the damaged database.
-2. Restore a backup taken after the migration if there is one. Otherwise run the migration on it.
-3. Delete every row of `auth_session` and `auth_login_attempt`, so that nobody is signed in, and
-   revoke every live row of `participant_capture_token`.
-4. Copy every row of `retired_identity`, `removed_address` and `former_work_address` that the restored
-   database lacks from the damaged one, and delete each `identity_link` whose identity is retired. In
-   the damaged database, list the audit events whose action starts with `identity_link.`, and
-   `user.notification_address_changed`, since the backup. Each is on the account it concerns.
-5. For each account listed, make the restored one agree with the damaged one: its rows of
-   `identity_link`, and its two addresses. This changes who can sign in, so it
-   needs the founder's approval for that recovery and a second person to check it.
-6. If the damaged database cannot be read, nobody can know which sign-ins were removed. Do not reopen
-   accounts that hold a personal workspace until the founder has decided how.
-7. Invitations that ended since the backup are pending again. Revoke all that were pending then and
-   have administrators send them again.
-
-There is no script for steps 4 to 7. They have not been rehearsed, and that is owed before production.
+sign-in, so restoring it lets a former employer back in. Follow
+[Database release gates](DATABASE_RELEASE_GATES.md#restore). The API does not start on a restored
+database until that is done.
 
 ## Limits
 
