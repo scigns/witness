@@ -49,9 +49,15 @@ const OPERATOR_ALERTS: Readonly<Record<OperatorAlert, readonly [string, ...strin
     'Witness still answers. If its host were lost now, everything since the last backup would be',
     'lost too. Look at what scripts/pilot/backup.sh said when it last ran, or whether it ran.',
   ],
+  backups_unverified: [
+    'Nobody has verified a recent backup of Witness',
+    'Witness still answers, and its backups leave the host. Nobody outside production has read one',
+    'from the last two days to its end and signed for it, so nobody knows that they can be used.',
+    'Look at what inspect-backups.js said where the backups are looked after, or whether it ran.',
+  ],
   backups_current: [
-    'Backups of Witness leave its host again',
-    'Both databases have one from the last day, encrypted and off the host.',
+    'Backups of Witness leave its host and are verified again',
+    'Both databases have one from the last day off the host, and a recent one that was verified.',
   ],
   files_not_copied: [
     'Not every stored file of Witness has a copy off its host',

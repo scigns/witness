@@ -67,13 +67,15 @@ export interface Known {
   readonly secondFactors: readonly string[];
   /** It has to set one up. */
   readonly secondFactorRequired: boolean;
+  /** Something about it was about to change, and what came of that was never heard. */
+  readonly unsettled: boolean;
 }
 /** What Witness has, all by the identity's id at the provider. */
 export interface Evidence {
   readonly links: ReadonlyMap<string, Link>;
   readonly known: ReadonlyMap<string, Known>;
   readonly retired: ReadonlySet<string>;
-  /** A hash of the rules for signing in, as they were last. */
+  /** A hash of the rules for signing in, as they were last. Null if they were about to change. */
   readonly rules: string | null;
 }
 

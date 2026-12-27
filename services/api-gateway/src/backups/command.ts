@@ -5,6 +5,8 @@ import { S3ServiceException } from '@aws-sdk/client-s3';
 import {
   BACKUP_PERIODS,
   readBackupStore,
+  readReceiptKeys,
+  readReceiptSigning,
   type BackupPeriod,
   type BackupStoreConfig,
   type BackupStoreUse,
@@ -27,6 +29,22 @@ export async function runBackupCommand(
 export function backupStoreSettings(use: BackupStoreUse): BackupStoreConfig {
   const profile = process.env['WITNESS_DEPLOYMENT_PROFILE'] ?? 'sovereign';
   const { config, problems } = readBackupStore(process.env, profile, use);
+  if (config === null) throw new BackupRefusedError(problems.join('\n'));
+  return config;
+}
+
+/** The public keys of whoever verifies. */
+export function receiptKeys(): readonly string[] {
+  const { keys, problems } = readReceiptKeys(process.env);
+  if (problems.length > 0) throw new BackupRefusedError(problems.join('\n'));
+  return keys;
+}
+
+export function receiptSigning(): {
+  readonly signingKey: string;
+  readonly keys: readonly string[];
+} {
+  const { config, problems } = readReceiptSigning(process.env);
   if (config === null) throw new BackupRefusedError(problems.join('\n'));
   return config;
 }

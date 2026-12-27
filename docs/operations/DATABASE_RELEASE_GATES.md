@@ -34,7 +34,8 @@ each still need the founder's authorisation.
 | First enrolment is separate, and cannot stand in for recovery                                       | Yes                                            | GitHub; rehearsal                                                                                                                             | Enrolling production, once. As a part of `deploy.sh`: with a stand-in only      |
 | `deploy.sh` rehearses restoring its own backup before it changes anything                           | Yes                                            | Rehearsal, with the real script and images                                                                                                    | A run on the production host                                                    |
 | Backups are encrypted, off the host, and end                                                        | The software. [Lifecycle](BACKUP_LIFECYCLE.md) | GitHub; rehearsal, with a host that is recovered from the store alone                                                                         | The store, its people and approved periods (R-20)                               |
-| Only a backup that is on record in the archive is recovered                                         | Yes                                            | GitHub, with one that somebody else encrypted for the right key                                                                               | None known                                                                      |
+| A backup is checked against the archive before any of it is run                                     | Yes                                            | GitHub, with one that somebody else encrypted for the right key; rehearsal                                                                    | None known                                                                      |
+| An installation of PR 310 or 311 is taken over with a recoverable backup before and after           | Yes                                            | GitHub: from both schemas; `deploy.test.py`. By hand with the PR 310 release itself                                                           | A run on the production host                                                    |
 | Staff-assisted recovery                                                                             | No                                             | No                                                                                                                                            | Deferred by the founder, until it has a governance policy                       |
 
 ### What blocks a production release
@@ -49,8 +50,8 @@ Each of these does so by itself. None is done, and none of the checks above stan
 4. **A restoration drill like production**: its amount and kind of data, its people and credentials,
    and a second host.
 5. **The security archive itself**: provisioned, with the separation described below, and tried.
-6. **The backup store**: provisioned, with periods that were approved, and tried. The software for it
-   is [built and tested](BACKUP_LIFECYCLE.md), and not used on a real host.
+6. **The backup store**: provisioned, with periods that were approved, and tried. The software for
+   it is [built and tested](BACKUP_LIFECYCLE.md), and not used on a real host.
 
 ## An API serves only the database it was made for
 
@@ -215,7 +216,45 @@ An installation that is already in use: set `WITNESS_FIRST_ENROLMENT=<environmen
 deployment that brings this in, and remove it again. `deploy.sh` enrols the database it has just
 seen the API answer from, and then takes the first backup that can be recovered.
 
-**Backups from before enrolment cannot be recovered with this**, and nothing here opens them.
+An installation of PR 310 already has its database enrolled, and lacks only the identity provider.
+The same setting enrols just that. One of PR 311 lacks nothing. `deploy.sh` says what is missing,
+and stops before it changes anything if the setting is not there.
+
+**Backups of a database from before its enrolment cannot be recovered with this**, and nothing here
+opens them.
+
+### Coming from PR 310 or 311
+
+`deploy.sh` leaves no moment without a backup that can be recovered:
+
+1. Before it changes anything it backs up both databases, encrypted, and sends them. The API that is
+   still running puts Witness's on record in the archive, also the older ones: they journal what
+   this release's scripts write, although they do not know it. The restoration is
+   [rehearsed](#at-every-deployment).
+2. It migrates, and enrols what was not enrolled. What was journalled about earlier backups is taken
+   into the new tables.
+3. It backs up both again, into `migrated` in the same evidence folder, and rehearses the
+   restoration of that one too. If something was enrolled, this happens before anybody is served,
+   and a failure leaves the API stopped. Otherwise it happens afterwards, and a failure is recorded
+   as `success_without_backup` while the release goes on serving.
+4. Those are uploaded, and not yet verified. **Keep them and everything from before** until
+
+   ```bash
+   WITNESS_COMPOSE=1 bash scripts/ops/confirm-backups.sh <evidence folder>
+   ```
+
+   succeeds, which needs [somebody outside production](BACKUP_LIFECYCLE.md#uploaded-is-not-verified)
+   to have read them.
+
+A backup of Witness from before the upgrade is recovered with **this** release: `restore.sh`,
+`prisma migrate deploy`, `recover-database.js`. The release of PR 310 or 311 refuses that archive,
+because it holds entries of a kind that it does not know. That is another reason not to go back to
+it.
+
+A Keycloak backup from before Keycloak was enrolled can be restored only until that enrolment, which
+is what a failed upgrade needs. Afterwards it is refused. If Keycloak alone is lost between the
+first backup and the enrolment, somebody disabled in those minutes would be enabled again, because
+PR 310 did not record that.
 
 ## Recovering: after any restoration
 
@@ -224,11 +263,12 @@ The same for a backup, a disk or volume snapshot, and a copy on another server.
 1. Stop the API, the graph worker and everything else that uses the database. Keep the damaged one.
 2. If it can still be read, send what the archive may not have:
    `node dist/operations/ship-journal.js`, against the damaged database.
-3. Restore. For a backup, [bring it back](BACKUP_LIFECYCLE.md#bringing-one-back) from the store,
-   and then
-   `scripts/ops/restore.sh <backup> <private key>`. It refuses while anything is connected.
+3. Restore. For a backup, ask the keeper for a checkpoint that is newer than it, [bring it
+   back](BACKUP_LIFECYCLE.md#bringing-one-back) from the store, and then run `scripts/ops/restore.sh
+<backup> <private key>` with the recovery credentials. It decrypts nothing before the archive has
+   vouched for the file, and refuses while anything is connected.
 4. Run `prisma migrate deploy` with the release that will serve it.
-5. Ask the keeper of the archive for a last checkpoint:
+5. Ask the keeper of the archive for a last checkpoint, also if there was one for step 3:
 
    ```bash
    node dist/operations/checkpoint-archive.js --retention-days <days> --service-stopped
@@ -238,7 +278,7 @@ The same for a backup, a disk or volume snapshot, and a copy on another server.
    answering without, 15 minutes with the usual setting. **Nobody has to say when the service
    stopped, and nobody can.** The archive's own clock shows it.
 
-6. Recover, with the recovery credentials set for this one command, and never in `.env`:
+6. Recover, with the recovery credentials set for these commands only, and never in `.env`:
 
    ```bash
    node dist/operations/recover-database.js
@@ -285,13 +325,13 @@ review`, and the result counts them as `rolesWithheld`. So an organisation's adm
 made a contributor after the backup comes back without a role in it.
 
 **It refuses, and the database stays closed**, if the archive has no record of the backup that
-`restore.sh` restored, if a segment or entry is missing, altered, unsigned,
-written over or from another environment, or if the last checkpoint is missing, damaged, signed by
-anybody else, not of the very last segment, or too early to show that the service had closed, or if
-the archive is not protected now, or a segment was not locked when that checkpoint was made. There
-is no option to go on without. Someone has to find what is missing: another version in the archive,
-or the damaged database itself. If the archive is truly lost, so is the way to open an old backup,
-and what to do is a decision for the founder and a change to this software.
+`restore.sh` restored, if a segment or entry is missing, altered, unsigned, written over or from
+another environment, or if the last checkpoint is missing, damaged, signed by anybody else, not of
+the very last segment, or too early to show that the service had closed, or if the archive is not
+protected now, or a segment was not locked when that checkpoint was made. There is no option to go
+on without. Someone has to find what is missing: another version in the archive, or the damaged
+database itself. If the archive is truly lost, so is the way to open an old backup, and what to do
+is a decision for the founder and a change to this software.
 
 The keeper's own check finds a last segment that went missing after an earlier checkpoint. One that
 never arrived was never confirmed to anybody.
@@ -308,7 +348,8 @@ never arrived was never confirmed to anybody.
    migrations.
 3. It drops the copy. If any of this fails, it stops, with production running as it was.
 
-Only then does it stop the API, migrate, check the database and start the new API. If the migration
+Only then does it stop the API, migrate, check the database and start the new API. Then it takes and
+rehearses [a backup of the migrated database](#coming-from-pr-310-or-311). If the migration
 or that check fails, the API stays stopped. Correct the release and deploy it. Do not start the old
 one.
 
@@ -324,13 +365,13 @@ versioning, Object Lock and encryption, where the service, the recovery, the kee
 administrator have separate rights.
 
 It installs Witness, deploys a release, copies the disk, then removes a sign-in, reduces a role,
-revokes a membership, restricts knowledge and erases a session. Then it stops the archive,
-withdraws a consent, and sees that nobody is told that it is final. It tries to change the archive,
-restores the backup, tries to recover too early, and with segments missing, cut off, altered and
-written over, recovers properly, puts the old disk back, and recovers that. Last, it revokes a
-membership, withdraws a consent and erases a session, kills the API and PostgreSQL as soon as it
-has the answers, deletes the volume, and finds all three in force after recovering an earlier
-backup.
+revokes a membership, restricts knowledge and erases a session. Then it stops the archive, withdraws
+a consent, and sees that nobody is told that it is final. It tries to change the archive, tries to
+restore a forged backup, restores the real one, tries to recover too early, and with segments
+missing, cut off, altered and written over, recovers properly, puts the old disk back, and recovers
+that. Last, it revokes a membership, withdraws a consent and erases a session, kills the API and
+PostgreSQL as soon as it has the answers, deletes the volume, and finds all three in force after
+recovering an earlier backup.
 
 What it does not have: AWS, the bucket policy from step 5, a local model
 (something answers in its place), real data or its size, a second host, and an older

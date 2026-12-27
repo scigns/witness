@@ -40,6 +40,7 @@ describe('which identities a restored copy may not open any more', () => {
     addressHash: destinationHash('ana', 'ana@example.org'),
     secondFactors: [],
     secondFactorRequired: false,
+    unsettled: false,
   };
   const none = new Set<string>();
 

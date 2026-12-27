@@ -4,7 +4,7 @@
  *
  * Only for the commands that copy, check or bring back files. The copies have a
  * bucket of their own beside those of the databases, in the same store and with
- * the same two pairs of credentials: how long it keeps one is another period.
+ * the same three pairs of credentials: how long it keeps one is another period.
  */
 
 import { readBackupStore, type BackupStoreConfig, type BackupStoreUse } from './backup-store.js';

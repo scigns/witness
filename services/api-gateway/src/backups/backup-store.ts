@@ -57,8 +57,9 @@ export class BackupStore {
   }
 
   /**
-   * Keeps exactly the file its name speaks of, or nothing. `exists` when it was
-   * sent before: a name holds the checksum, so it is the same one.
+   * Keeps exactly the file its name speaks of, or nothing. `exists` when there is
+   * something of that name already. That may be this one, sent before, or not:
+   * whoever put it there chose the name. Only a receipt says (`receipt.ts`).
    */
   async store(
     period: BackupPeriod,
@@ -188,6 +189,45 @@ export class BackupStore {
     }
   }
 
+  /** What was signed about that one, or null where there is nothing. */
+  async receipt(period: BackupPeriod, name: string): Promise<string | null> {
+    try {
+      const { Body } = await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.config.buckets[period],
+          Key: this.receiptOf(name),
+        }),
+        limit(),
+      );
+      return (await Body?.transformToString()) ?? null;
+    } catch (error) {
+      // Who may not list is not told that there is none, only that they may not see it.
+      if (answered(error, 404) || answered(error, 403)) return null;
+      throw error;
+    }
+  }
+
+  /** Never over another. `exists` when there is one. */
+  async addReceipt(
+    period: BackupPeriod,
+    name: string,
+    content: string,
+  ): Promise<'stored' | 'exists'> {
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          ...{ Bucket: this.config.buckets[period], Key: this.receiptOf(name), Body: content },
+          ...{ IfNoneMatch: '*', ContentType: 'application/json', ChecksumAlgorithm: 'SHA256' },
+        }),
+        limit(),
+      );
+      return 'stored';
+    } catch (error) {
+      if (answered(error, 412)) return 'exists';
+      throw error;
+    }
+  }
+
   /** Until when nobody at all can remove it. Null for one that somebody could. */
   async lockedUntil(period: BackupPeriod, backup: StoredBackup): Promise<Date | null> {
     const { ObjectLockMode, ObjectLockRetainUntilDate } = await this.client.send(
@@ -213,6 +253,11 @@ export class BackupStore {
   /** What the bucket itself does with a backup whose time is over. */
   async expiry(period: BackupPeriod): Promise<Expiry> {
     return expiryOf(this.client, this.config.buckets[period]);
+  }
+
+  /** No environment can have such a name, so what may add a backup can add none of these. */
+  private receiptOf(name: string): string {
+    return `_receipts/${this.config.environment}/${name}.json`;
   }
 
   private keyOf(name: string): string {

@@ -337,8 +337,9 @@ services:
   # ── Encrypted backups, off this host ───────────────────────────────────────
   # Never up: scripts/ops/send-backups.sh runs one command in it for each file.
   # A service of its own so that the API never has these credentials. They may
-  # add a backup, and neither read nor list nor delete one. The reader's belong
-  # in no file on this host (docs/operations/BACKUP_LIFECYCLE.md).
+  # add a backup and read receipts, and neither read nor list nor delete a backup.
+  # The reader's and the verifier's belong in no file on this host
+  # (docs/operations/BACKUP_LIFECYCLE.md).
   backup-store:
     profiles: ["backup"]
     # The image that is deployed, set by the scripts. The default cannot run.
@@ -356,6 +357,7 @@ services:
       WITNESS_BACKUP_STORE_FORCE_PATH_STYLE: ${WITNESS_BACKUP_STORE_FORCE_PATH_STYLE:-false}
       WITNESS_BACKUP_STORE_ACCESS_KEY_ID: ${WITNESS_BACKUP_STORE_ACCESS_KEY_ID:-}
       WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY: ${WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY:-}
+      WITNESS_BACKUP_VERIFIER_KEYS: ${WITNESS_BACKUP_VERIFIER_KEYS:-}
       # Only names, to see that nothing is shared with what these are for.
       WITNESS_SECURITY_ARCHIVE_BUCKET: ${WITNESS_SECURITY_ARCHIVE_BUCKET:-}
       WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID: ${WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID:-}
@@ -383,6 +385,28 @@ services:
       S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
       S3_SERVER_SIDE_ENCRYPTION: ${S3_SERVER_SIDE_ENCRYPTION:-}
       ALLOW_OBJECT_STORAGE_EGRESS: ${ALLOW_OBJECT_STORAGE_EGRESS:-false}
+
+  # Never up either: scripts/ops/restore.sh asks the security archive in it
+  # whether a backup is on record, before anything of it is run. The credentials
+  # for a recovery are passed for that one command, and are in no file here.
+  backup-check:
+    profiles: ["backup"]
+    image: ${WITNESS_BACKUP_IMAGE:-ghcr.io/scigns/witness-api@sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    pull_policy: never
+    command: ["node", "dist/operations/authenticate-backup.js", "--list"]
+    healthcheck: { disable: true }
+    environment:
+      NODE_ENV: production
+      WITNESS_DEPLOYMENT_PROFILE: ${WITNESS_DEPLOYMENT_PROFILE:-sovereign}
+      WITNESS_ENVIRONMENT_ID: ${WITNESS_ENVIRONMENT_ID:-}
+      # Its public half is trusted. Nothing is signed here.
+      WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: ${WITNESS_SECURITY_ARCHIVE_SIGNING_KEY:-}
+      WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: ${WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS:-}
+      WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: ${WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS:-}
+      WITNESS_SECURITY_ARCHIVE_ENDPOINT: ${WITNESS_SECURITY_ARCHIVE_ENDPOINT:-}
+      WITNESS_SECURITY_ARCHIVE_REGION: ${WITNESS_SECURITY_ARCHIVE_REGION:-}
+      WITNESS_SECURITY_ARCHIVE_BUCKET: ${WITNESS_SECURITY_ARCHIVE_BUCKET:-}
+      WITNESS_SECURITY_ARCHIVE_FORCE_PATH_STYLE: ${WITNESS_SECURITY_ARCHIVE_FORCE_PATH_STYLE:-false}
 
   # ── Public ingress, Cloudflare topology ────────────────────────────────────
   # The connector dials out to Cloudflare; nothing dials in. The host needs no

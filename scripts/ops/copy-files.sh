@@ -16,8 +16,6 @@ set -euo pipefail
 ONLY_WITNESS=1
 # shellcheck source=scripts/ops/identity-common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/identity-common.sh"
-# shellcheck disable=SC2034 # Used by store_command.
-STORE_SERVICE=file-copies
 # shellcheck source=scripts/ops/backup-store-common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/backup-store-common.sh"
 
@@ -30,4 +28,4 @@ CERTIFICATE="$(setting WITNESS_BACKUP_CERTIFICATE)"
   echo "WITNESS_BACKUP_CERTIFICATE must be the file of a certificate" >&2
   exit 1
 }
-store_command copy-files <"$CERTIFICATE"
+api_command file-copies copy-files <"$CERTIFICATE"

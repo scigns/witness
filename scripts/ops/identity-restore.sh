@@ -22,19 +22,41 @@ OWNER="$(setting KEYCLOAK_DB_USER)"
 
 # Exactly what was written down when it was taken, or nothing: a file from
 # somebody else could hold accounts of theirs.
-SHA256="$(sha256sum "$ARCHIVE" | cut -d' ' -f1)"
-KNOWN="$(ask WITNESS sha256="$SHA256" <<<"SELECT count(*) FROM identity_backup WHERE sha256 = :'sha256'")"
-if [[ "$KNOWN" != 1 ]]; then
+# A copy, so that what is restored is what was looked at.
+umask 077
+WORK="$(mktemp -d)"
+forget_copy() {
+  rm -f -- "${WORK:?}/backup"
+  rmdir -- "${WORK:?}"
+}
+trap forget_copy EXIT
+cp -- "$ARCHIVE" "$WORK/backup"
+SHA256="$(sha256sum "$WORK/backup" | cut -d' ' -f1)"
+KNOWN="$(ask WITNESS sha256="$SHA256" <<<"SELECT coalesce(certificate_sha256, 'unknown') FROM identity_backup WHERE sha256 = :'sha256'")"
+if [[ -z "$KNOWN" ]]; then
   echo "Witness's own database knows of no such backup. Either the file was changed, or that" >&2
   echo "database has to be recovered first (recover-database.js)." >&2
   exit 1
 fi
+# Before that, nothing followed what happened there. Until it is enrolled, such a
+# one is all there is, and can still be put back and then enrolled.
+LATE="$(ask WITNESS sha256="$SHA256" <<<"
+  SELECT coalesce(b.taken_at < (SELECT min((body::jsonb ->> 'at')::timestamptz) FROM security_journal
+    WHERE body::jsonb ->> 'kind' = 'identity_provider' AND body::jsonb -> 'detail' ->> 'binding' IS NOT NULL), false)
+  FROM identity_backup b WHERE sha256 = :'sha256' LIMIT 1")"
+if [[ "$LATE" != f ]]; then
+  echo "This one is from before the identity provider was enrolled, so nothing can tell what is" >&2
+  echo "missing from it. Use one from after." >&2
+  exit 1
+fi
+echo "On record. It is encrypted for certificate ${KNOWN}."
 
 BEFORE="${PROVIDER_NAME}_before_$(date -u +%Y%m%d%H%M%S)"
 MOVED=""
 MADE=""
 undo() {
   local status=$?
+  forget_copy
   if [[ "$status" -ne 0 && -n "$MADE" ]]; then
     ask SERVER name="$PROVIDER_NAME" <<<'DROP DATABASE IF EXISTS :"name" WITH (FORCE)' || true
   fi
@@ -63,7 +85,7 @@ MADE=1
 ask SERVER name="$PROVIDER_NAME" owner="$OWNER" <<<'REVOKE CONNECT ON DATABASE :"name" FROM PUBLIC, :"owner"'
 # Nothing is kept of one that cannot be decrypted to its end: see undo. Through psql
 # for the reason that restore.sh gives.
-openssl cms -decrypt -binary -inform DER -inkey "$KEY" -in "$ARCHIVE" |
+decrypt_backup "$KEY" "$WORK/backup" |
   "${PG[@]}" pg_restore --file=- |
   sed '1,40{/^SET transaction_timeout = 0;$/d}' |
   "${PG[@]}" psql -Xq -o /dev/null -v ON_ERROR_STOP=1 --single-transaction "${PROVIDER[@]}"

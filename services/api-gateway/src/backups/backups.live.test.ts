@@ -8,13 +8,14 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -55,6 +56,8 @@ describe.skipIf(!reachable)('backups that leave the host (live PostgreSQL)', () 
   at.pathname = `/${name}`;
   let store: FakeStore;
   let db: PrismaClient;
+  /** Of whoever verifies them, on another machine. The host has the public one. */
+  const verifier = generateKeyPairSync('ed25519');
 
   /** Not waited for in one go: the store it talks to is in this process. */
   async function command(file: string, args: string[], env: Record<string, string> = {}) {
@@ -78,6 +81,9 @@ describe.skipIf(!reachable)('backups that leave the host (live PostgreSQL)', () 
           WITNESS_BACKUP_STORE_FORCE_PATH_STYLE: 'true',
           WITNESS_BACKUP_STORE_ACCESS_KEY_ID: 'writer',
           WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY: 'x',
+          WITNESS_BACKUP_VERIFIER_KEYS: verifier.publicKey
+            .export({ format: 'der', type: 'spki' })
+            .toString('base64'),
           WITNESS_BACKUP_CONFIRM_SECONDS: '1',
           ...env,
         },
@@ -94,13 +100,28 @@ describe.skipIf(!reachable)('backups that leave the host (live PostgreSQL)', () 
     WITNESS_BACKUP_STORE_READER_ACCESS_KEY_ID: 'reader',
     WITNESS_BACKUP_STORE_READER_SECRET_ACCESS_KEY: 'x',
   };
+  const DAYS = ['--daily-days', '30', '--weekly-days', '90', '--monthly-days', '365'];
+  /** With rights and a key that the host does not have, and without its database. */
+  const inspect = (args = DAYS) =>
+    command('inspect-backups.js', args, {
+      DATABASE_URL: 'postgresql://nobody@127.0.0.1:1/none',
+      WITNESS_BACKUP_STORE_VERIFIER_ACCESS_KEY_ID: 'verifier',
+      WITNESS_BACKUP_STORE_VERIFIER_SECRET_ACCESS_KEY: 'x',
+      WITNESS_BACKUP_VERIFIER_SIGNING_KEY: verifier.privateKey
+        .export({ format: 'der', type: 'pkcs8' })
+        .toString('base64'),
+    });
   const send = (env = {}) => command('send-backups.sh', [local], env);
   const backups = () =>
     readdirSync(local)
       .filter((file) => file.endsWith('.cms'))
       .sort();
   const inBucket = (period: string) =>
-    [...store.kept.keys()].filter((key) => key.startsWith(`backups-${period}/`)).sort();
+    [...store.kept.keys()]
+      .filter((key) => key.startsWith(`backups-${period}/rehearsal-tests/`))
+      .sort();
+  const keyOf = (file: string, sha256: string) =>
+    `backups-daily/rehearsal-tests/${file.split('/').at(-1)!.replace('.dump', `-${sha256}.dump`)}`;
   /** As one that was taken at that moment, by either script. */
   const plant = (system: string, takenAt: string) => {
     const file = join(local, `${system}-${takenAt}.dump.cms`);
@@ -149,7 +170,14 @@ describe.skipIf(!reachable)('backups that leave the host (live PostgreSQL)', () 
     const [file] = backups();
     const content = readFileSync(join(local, file!));
     const sha256 = createHash('sha256').update(content).digest('hex');
-    expect(await db.witnessBackup.findMany({ select: { sha256: true } })).toEqual([{ sha256 }]);
+    // With the certificate it is for, as anybody would work it out from the certificate.
+    const printed = spawnSync('openssl', [
+      ...['x509', '-in', join(folder, 'backup.crt'), '-noout', '-fingerprint', '-sha256'],
+    ]).stdout.toString();
+    const certificateSha256 = printed.split('=')[1]!.trim().replaceAll(':', '').toLowerCase();
+    expect(
+      await db.witnessBackup.findMany({ select: { sha256: true, certificateSha256: true } }),
+    ).toEqual([{ sha256, certificateSha256 }]);
 
     const unknown = await send();
     expect(unknown).toMatchObject({
@@ -206,11 +234,97 @@ describe.skipIf(!reachable)('backups that leave the host (live PostgreSQL)', () 
     store.broken = false;
     const sent = await send();
     expect(sent.ok, sent.said).toBe(true);
-    expect(await db.storedBackup.count({ where: { sha256: waiting.sha256 } })).toBe(3);
-    // Old enough to end here, now that it is there. The one from today stays.
+    const uploaded = await db.storedBackup.findMany({ where: { sha256: waiting.sha256 } });
+    expect(uploaded.map(({ verifiedAt }) => verifiedAt)).toEqual([null, null, null]);
+    // The store took it, and that is all that anybody knows.
+    expect(sent.said).toContain('nobody has verified the copy off this host. It stays.');
+    expect(existsSync(waiting.file)).toBe(true);
+
+    // Not even if the database here says otherwise.
+    const verifiedAt = new Date();
+    await db.storedBackup.updateMany({ where: { sha256: waiting.sha256 }, data: { verifiedAt } });
+    expect((await send()).ok).toBe(true);
+    expect(existsSync(waiting.file)).toBe(true);
+    const nothing = { verifiedAt: null };
+    await db.storedBackup.updateMany({ where: { sha256: waiting.sha256 }, data: nothing });
+
+    await inspect();
+    const known = await send();
+    expect(known.said).toContain('verified elsewhere');
+    expect(await db.storedBackup.count({ where: { verifiedAt: null } })).toBe(0);
+    // Old enough to end here, now that it is known to be there. The one from today stays.
     expect(existsSync(waiting.file)).toBe(false);
     expect(existsSync(`${waiting.file}.sha256`)).toBe(false);
     expect(backups()).toHaveLength(1);
+  }, 60_000);
+
+  it('do not count as sent because the store has something of that name', async () => {
+    const planted = plant('witness', '20261202T030000Z');
+    const old = new Date(Date.now() - 20 * DAY_MS);
+    utimesSync(planted.file, old, old);
+    const key = keyOf(planted.file, planted.sha256);
+    const other = [...store.kept.values()][0]![0]!;
+    store.kept.set(key, [{ ...other, id: 'other', content: Buffer.from('something else') }]);
+    for (let time = 0; time < 2; time += 1) {
+      const refused = await send();
+      expect(refused).toMatchObject({
+        ok: false,
+        said: expect.stringContaining('nobody has verified what it'),
+      });
+      expect(existsSync(planted.file)).toBe(true);
+      const daily = { sha256: planted.sha256, period: 'daily' };
+      expect(await db.storedBackup.count({ where: daily })).toBe(0);
+      // Whoever looks from outside signs for no such thing.
+      expect((await inspect()).said).toContain('cannot be read to its end');
+    }
+
+    // The same again, where an answer got lost: then it is the right one.
+    store.kept.set(key, [{ ...other, id: 'same', content: readFileSync(planted.file) }]);
+    expect((await send()).ok).toBe(false);
+    await inspect();
+    const sent = await send();
+    expect(sent.ok, sent.said).toBe(true);
+    expect(existsSync(planted.file)).toBe(false);
+  }, 60_000);
+
+  it('are confirmed only by a receipt that production could not have signed', async () => {
+    const folderOf = join(folder, 'released');
+    mkdirSync(folderOf);
+    const pair = ['witness', 'keycloak'].map((system) => {
+      const { file, sha256 } = plant(system, '20261203T030000Z');
+      for (const end of ['', '.sha256']) {
+        renameSync(`${file}${end}`, join(folderOf, `${file.split('/').at(-1)}${end}`));
+      }
+      return { key: keyOf(file, sha256), sha256 };
+    });
+    const confirm = (env = {}) => command('confirm-backups.sh', [folderOf], env);
+    expect(await confirm()).toMatchObject({ ok: false });
+    const sent = await command('send-backups.sh', [folderOf]);
+    expect(sent.ok, sent.said).toBe(true);
+    expect(await confirm()).toMatchObject({
+      ok: false,
+      said: expect.stringContaining('Not verified by anybody outside production yet'),
+    });
+    await inspect();
+    const confirmed = await confirm();
+    expect(confirmed.ok, confirmed.said).toBe(true);
+    // For the alerts, as well.
+    const rows = { sha256: { in: pair.map(({ sha256 }) => sha256) }, period: 'daily' };
+    expect(await db.storedBackup.count({ where: { ...rows, verifiedAt: { not: null } } })).toBe(2);
+
+    const receipt = pair[0]!.key.replace('/rehearsal', '/_receipts/rehearsal') + '.json';
+    const [version] = store.kept.get(receipt)!;
+    const { content } = version!;
+    version!.content = store.kept.get(
+      pair[1]!.key.replace('/rehearsal', '/_receipts/rehearsal') + '.json',
+    )![0]!.content;
+    expect(await confirm()).toMatchObject({ ok: false });
+    version!.content = content;
+    expect((await confirm()).ok).toBe(true);
+    expect(await confirm({ WITNESS_BACKUP_VERIFIER_KEYS: '' })).toMatchObject({
+      ok: false,
+      said: expect.stringContaining('WITNESS_BACKUP_VERIFIER_KEYS must be set'),
+    });
   }, 60_000);
 
   it('are kept longer for the first of each week, from Sunday, and of each month', async () => {
@@ -247,16 +361,14 @@ describe.skipIf(!reachable)('backups that leave the host (live PostgreSQL)', () 
   }, 60_000);
 
   it('are looked at from outside, without a key or this database', async () => {
-    const days = ['--daily-days', '30', '--weekly-days', '90', '--monthly-days', '365'];
-    const nowhere = { ...READER, DATABASE_URL: 'postgresql://nobody@127.0.0.1:1/none' };
-    const looked = await command('inspect-backups.js', days, nowhere);
+    const looked = await inspect();
     // Those planted above are from another time.
-    expect(JSON.parse(looked.out)).toMatchObject({ periods: { daily: { count: 8 } } });
-    expect((await command('inspect-backups.js', days.slice(2), nowhere)).said).toContain(
-      '--daily-days <days> is needed',
-    );
+    const { count, receipts } = JSON.parse(looked.out).periods.daily;
+    expect(count).toBe(inBucket('daily').length);
+    expect(receipts).toBe(count);
+    expect((await inspect(DAYS.slice(2))).said).toContain('--daily-days <days> is needed');
     store.days['backups-daily'] = { lock: 1, end: null };
-    const short = await command('inspect-backups.js', days, nowhere);
+    const short = await inspect();
     expect(short).toMatchObject({ ok: false, said: expect.stringContaining('Nothing ends') });
   }, 60_000);
 });

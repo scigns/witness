@@ -5,8 +5,10 @@
  * A bucket for each period, because a store has one default retention for each
  * bucket. How long that is, is only ever decided there: this software neither
  * sets a period nor has the right to. The running service has none of these
- * credentials. The commands that send a backup may only add one, and whoever
- * checks or fetches them has another pair.
+ * credentials. The commands that send a backup may only add one, and see the
+ * receipts of whoever verified it. Whoever fetches them has another pair, and so
+ * has whoever verifies them, with a key that nobody else has: a receipt is worth
+ * something only if production could not have written it.
  */
 
 import {
@@ -31,20 +33,62 @@ export interface BackupStoreConfig {
   readonly credentials: ArchiveCredentials;
 }
 
-/** `writer` may only add. `reader` may only list and read, and is never on the production host. */
-export type BackupStoreUse = 'writer' | 'reader';
+/**
+ * `writer` may only add, and see receipts. `reader` may only list and read.
+ * `verifier` may also add receipts. The last two are never on the production host.
+ */
+export type BackupStoreUse = 'writer' | 'reader' | 'verifier';
 
 const PREFIX = {
   writer: 'WITNESS_BACKUP_STORE',
   reader: 'WITNESS_BACKUP_STORE_READER',
+  verifier: 'WITNESS_BACKUP_STORE_VERIFIER',
 } as const;
+const VERIFIER_KEY = 'WITNESS_BACKUP_VERIFIER_SIGNING_KEY';
+const VERIFIER_KEYS = 'WITNESS_BACKUP_VERIFIER_KEYS';
 
 export function hasBackupCredentials(env: Env): boolean {
-  return Object.values(PREFIX).some((prefix) =>
-    [`${prefix}_ACCESS_KEY_ID`, `${prefix}_SECRET_ACCESS_KEY`].some(
-      (name) => (env[name] ?? '').trim() !== '',
-    ),
-  );
+  return [
+    VERIFIER_KEY,
+    ...Object.values(PREFIX).flatMap((prefix) => [
+      `${prefix}_ACCESS_KEY_ID`,
+      `${prefix}_SECRET_ACCESS_KEY`,
+    ]),
+  ].some((name) => (env[name] ?? '').trim() !== '');
+}
+
+/** The public keys that receipts are believed by, for whoever has no other proof. */
+export function readReceiptKeys(env: Env): {
+  readonly keys: readonly string[];
+  readonly problems: readonly string[];
+} {
+  const settings = new Settings(env);
+  const { problems, value } = settings;
+  settings.required(VERIFIER_KEYS, 'without it no backup counts as verified by anybody');
+  const keys = settings.publicKeys(VERIFIER_KEYS);
+  const own = value('WITNESS_SECURITY_ARCHIVE_SIGNING_KEY');
+  if (own !== '' && keys.includes(settings.ownKey('WITNESS_SECURITY_ARCHIVE_SIGNING_KEY', own))) {
+    problems.push(`${VERIFIER_KEYS} has a key of the service itself, which proves nothing.`);
+  }
+  if (value(VERIFIER_KEY) !== '') {
+    problems.push(
+      `${VERIFIER_KEY} is set here. It belongs to whoever verifies the backups, on another machine.`,
+    );
+  }
+  return { keys: problems.length > 0 ? [] : keys, problems };
+}
+
+/** What receipts are signed with, and those that are believed: its own, and any it replaced. */
+export function readReceiptSigning(env: Env): {
+  readonly config: { readonly signingKey: string; readonly keys: readonly string[] } | null;
+  readonly problems: readonly string[];
+} {
+  const settings = new Settings(env);
+  const { problems } = settings;
+  const signingKey = settings.required(VERIFIER_KEY, 'a receipt has to be signed');
+  const own = settings.ownKey(VERIFIER_KEY, signingKey);
+  const keys = [...new Set([own, ...settings.publicKeys(VERIFIER_KEYS)])];
+  return { config: problems.length > 0 ? null : { signingKey, keys }, problems };
 }
 
 export function readBackupStore(

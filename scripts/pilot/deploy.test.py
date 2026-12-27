@@ -61,16 +61,24 @@ elif name == 'docker':
         elif 'exec' in args:
             if 'sh' in args:
                 command = args[args.index('sh') + 2]
+                if command.startswith('psql -XAtq'):
+                    assert 'identity_provider_state' in sys.stdin.read()
+                    print(os.environ.get('NOT_ENROLLED', ''))
+                    sys.exit(0)
                 if command.startswith('pg_restore'):
                     assert args[-1] == 'witness_rehearsal' and sys.stdin.buffer.read().startswith(b'PGDMP')
                     if '1' in (os.environ.get('FAIL_RESTORE'), os.environ.get('FAIL_ARCHIVE')): sys.exit(12)
                 print('migration|checksum|finished|')
                 sys.exit(0)
             if os.environ.get('FAIL_BACKUP') == '1': sys.exit(7)
+            released = (root / 'state').exists() and (root / 'state').read_text() == 'new'
+            if os.environ.get('FAIL_BACKUP_AFTER') == '1' and released and 'pg_dump' in args: sys.exit(7)
             if 'pg_restore' in args and os.environ.get('FAIL_ARCHIVE') == '1': sys.exit(9)
             if 'pg_restore' in args: sys.stdin.buffer.read()
             sys.stdout.buffer.write(b'PGDMP synthetic fixture')
         elif 'backup-store' in args:
+            if args[args.index('backup-store') + 2].endswith('read-receipts.js'):
+                sys.exit(0)
             # What leaves the host: encrypted, with the image that is being released.
             sent = sys.stdin.buffer.read()
             assert sent and b'PGDMP' not in sent and args[args.index('backup-store') + 2].endswith('store-backup.js')
@@ -86,9 +94,9 @@ elif name == 'docker':
                 sys.exit(1 if os.environ.get('FAIL_MIGRATION') == '1' else 0)
             if 'sh' not in args:
                 sys.exit(1 if os.environ.get('FAIL_CHECK') == '1' else 0)
-            if 'enrol-database' in args[-4]:
-                assert args[-2:] == ['fixture-environment', 'keycloak']
-                assert 'enrol-identity' in args[-4]
+            if 'enrol-database' in args[-5]:
+                assert args[-3:] == ['fixture-environment', 'keycloak', os.environ['NOT_ENROLLED']]
+                assert 'enrol-identity' in args[-5]
                 sys.exit(1 if os.environ.get('FAIL_ENROLMENT') == '1' else 0)
             assert args[-1] == 'witness_rehearsal' and 'DATABASE_URL=' in args[-3]
             candidate = ('sha256:' + '3' * 64) in image
@@ -273,8 +281,11 @@ class DeploySafety(unittest.TestCase):
             self.assertIn(value, manifest)
         backups = [i for i, (_, args) in enumerate(calls) if "pg_dump" in args]
         migration = next(i for i, (_, args) in enumerate(calls) if "migrate" in args)
-        self.assertEqual(len(backups), 2)
-        self.assertLess(max(backups), migration)
+        # Both databases before, and both again once the release is served.
+        self.assertEqual(len(backups), 4)
+        self.assertLess(backups[1], migration)
+        served = max(i for i, (_, args) in enumerate(calls) if "up" in args)
+        self.assertGreater(backups[2], served)
 
     def test_wrong_build_rolls_back_exact_previous_images_and_identity(self):
         result, _, root = self.run_deploy(WRONG_BUILD="1")
@@ -297,7 +308,9 @@ class DeploySafety(unittest.TestCase):
         result, calls, root = self.run_deploy()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         flat = [" ".join(args) for _, args in calls]
-        def last(text): return max(i for i, call in enumerate(flat) if text in call)
+        # What comes after the release is served is looked at below.
+        served = max(i for i, call in enumerate(flat) if " up " in call)
+        def last(text): return max(i for i, call in enumerate(flat[:served + 1]) if text in call)
         # The dump is restored while it is taken, and the identity provider's comes after both.
         steps = [last("createdb"), last("pg_restore --exit-on-error"), last("pg_dump"), last("backup-store"), last("rehearse-recovery"),
                  last("dropdb"), last(" stop api"), next(i for i, (_, args) in enumerate(calls) if "migrate" in args),
@@ -305,18 +318,55 @@ class DeploySafety(unittest.TestCase):
         self.assertEqual(steps, sorted(steps))
         self.assertIn("restoration=rehearsed", (root / "evidence/manifest.txt").read_text())
 
-    def test_first_enrolment_is_asked_for_and_followed_by_a_backup(self):
+    def test_the_migrated_database_is_backed_up_and_that_backup_rehearsed(self):
         result, calls, root = self.run_deploy()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(any("enrol-database" in " ".join(args) for _, args in calls))
-        result, calls, root = self.run_deploy(WITNESS_FIRST_ENROLMENT="fixture-environment")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        flat = [" ".join(args) for _, args in calls]
+        after = flat[max(i for i, call in enumerate(flat) if " up " in call):]
+        def at(text): return next(i for i, call in enumerate(after) if text in call)
+        steps = [at("createdb"), at("pg_dump"), at("backup-store"), at("rehearse-recovery"),
+                 max(i for i, call in enumerate(after) if "dropdb" in call)]
+        self.assertEqual(steps, sorted(steps))
+        self.assertIn("migrated_restoration=rehearsed", (root / "evidence/manifest.txt").read_text())
+        for system in ("witness", "keycloak"):
+            self.assertEqual(len(list((root / "evidence/migrated").glob(f"{system}-*.dump.cms"))), 1)
+        # Uploaded is not verified, and it says so.
+        self.assertIn("verified by nobody yet", result.stdout)
+        self.assertIn("confirm-backups.sh", result.stdout)
+
+    def test_a_failed_backup_afterwards_is_told_and_takes_nothing_down(self):
+        result, calls, root = self.run_deploy(FAIL_BACKUP_AFTER="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ITS BACKUP FAILED", result.stderr)
+        self.assertEqual((root / "state").read_text(), "new")
+        self.assertIn("success_without_backup", (root / "deployments/cloud-managed/.deploy-history.log").read_text())
+        self.assertIn("dropdb", " ".join(calls[-1][1]))
+
+    def test_what_is_not_enrolled_is_found_before_anything_changes(self):
+        for missing in ("database\nidentity", "identity"):
+            with self.subTest(missing=missing):
+                result, calls, root = self.run_deploy(NOT_ENROLLED=missing)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("WITNESS_FIRST_ENROLMENT", result.stderr)
+                self.assertFalse(any(any(action in args for action in ("pg_dump", "migrate", "stop", "up")) for _, args in calls))
+
+    def test_first_enrolment_is_asked_for_and_followed_by_a_backup(self):
+        # Nor when it is named, and there is nothing left to enrol.
+        for named in ("", "fixture-environment"):
+            result, calls, root = self.run_deploy(WITNESS_FIRST_ENROLMENT=named)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(any("enrol-database" in " ".join(args) for _, args in calls))
+        result, calls, root = self.run_deploy(WITNESS_FIRST_ENROLMENT="fixture-environment", NOT_ENROLLED="identity")
         self.assertEqual(result.returncode, 0, result.stderr)
         flat = [" ".join(args) for _, args in calls]
         enrolled = next(i for i, call in enumerate(flat) if "enrol-database" in call)
-        self.assertGreater(enrolled, max(i for i, call in enumerate(flat) if "migrate deploy" in call))
-        self.assertTrue(any("pg_dump" in call for call in flat[enrolled:]))
-        self.assertTrue(list((root / "evidence/enrolled").glob("witness-*.dump.cms")))
-        self.assertTrue(list((root / "evidence/enrolled").glob("keycloak-*.dump.cms")))
+        self.assertGreater(enrolled, next(i for i, (_, args) in enumerate(calls) if "migrate" in args))
+        # Before anybody is served, and only once.
+        served = max(i for i, call in enumerate(flat) if " up " in call)
+        self.assertEqual(sum("pg_dump" in call for call in flat[enrolled:served]), 2)
+        self.assertEqual(sum("pg_dump" in call for call in flat[served:]), 0)
+        self.assertTrue(list((root / "evidence/migrated").glob("witness-*.dump.cms")))
+        self.assertTrue(list((root / "evidence/migrated").glob("keycloak-*.dump.cms")))
 
     def test_backups_are_only_ever_encrypted_and_leave_the_host(self):
         result, calls, root = self.run_deploy()
@@ -325,7 +375,7 @@ class DeploySafety(unittest.TestCase):
             [backup] = (root / "evidence").glob(f"{system}-*[!6]")
             self.assertTrue(backup.name.endswith(".dump.cms"))
             self.assertNotIn(b"PGDMP", backup.read_bytes())
-        self.assertEqual(sum("backup-store" in args for _, args in calls), 2)
+        self.assertEqual(sum(any("store-backup" in arg for arg in args) for _, args in calls), 4)
 
     def test_a_backup_that_does_not_leave_the_host_stops_the_release(self):
         result, calls, root = self.run_deploy(FAIL_STORE="1")
@@ -343,7 +393,8 @@ class DeploySafety(unittest.TestCase):
         self.assertFalse(any("migrate" in args or "up" in args for _, args in calls))
 
     def test_failed_enrolment_starts_nothing(self):
-        result, calls, root = self.run_deploy(WITNESS_FIRST_ENROLMENT="fixture-environment", FAIL_ENROLMENT="1")
+        result, calls, root = self.run_deploy(WITNESS_FIRST_ENROLMENT="fixture-environment",
+                                              NOT_ENROLLED="database\nidentity", FAIL_ENROLMENT="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any("up" in args for _, args in calls))
         self.assertIn("enrolment_failed", (root / "deployments/cloud-managed/.deploy-history.log").read_text())

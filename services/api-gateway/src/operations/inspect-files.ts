@@ -4,7 +4,8 @@
  *   node dist/operations/inspect-files.js --days <n> --backup-days <n>
  *
  * How long a copy of a file is kept, and how long the longest-lived database
- * backup is, as they were agreed. It needs neither a key nor a database, and
+ * backup is, as they were agreed. With the credentials of whoever verifies the
+ * database backups. It needs neither a key nor a database, and
  * cannot read what is in a file. It fails when something is wrong, and also when
  * the host has said nothing for a day. Whatever runs it has to raise that.
  */
@@ -23,7 +24,7 @@ await runBackupCommand(async (args) => {
     return days;
   };
   const agreed = { days: daysOf('--days'), backupDays: daysOf('--backup-days') };
-  const found = await inspectFiles(fileCopyStore('reader'), agreed);
+  const found = await inspectFiles(fileCopyStore('verifier'), agreed);
   process.stdout.write(`${JSON.stringify(found)}\n`);
   for (const problem of found.problems) process.stderr.write(`${problem}\n`);
   return found.problems.length === 0;

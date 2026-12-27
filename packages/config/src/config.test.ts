@@ -17,9 +17,12 @@ import {
   loadConfig,
   publicConfig,
   readArchiveInspection,
+  readArchiveRecords,
   readBackupStore,
   readFileCopyStore,
   readFileStore,
+  readReceiptKeys,
+  readReceiptSigning,
   recoveryCredentials,
 } from './index.js';
 
@@ -623,9 +626,44 @@ describe('where backups go', () => {
     for (const name of [
       'WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY',
       'WITNESS_BACKUP_STORE_READER_ACCESS_KEY_ID',
+      'WITNESS_BACKUP_STORE_VERIFIER_ACCESS_KEY_ID',
+      'WITNESS_BACKUP_VERIFIER_SIGNING_KEY',
     ]) {
       expect(() => loadConfig({ ...base, [name]: 'x' })).toThrow(/WITNESS_BACKUP_STORE_/u);
     }
+  });
+
+  it('is verified by somebody whose key production does not have', () => {
+    const { WITNESS_SECURITY_ARCHIVE_SIGNING_KEY } = archiveBase;
+    const verifier = keyOf('ed25519');
+    const keys = { WITNESS_BACKUP_VERIFIER_KEYS: publicOf(verifier) };
+    expect(readReceiptKeys(keys)).toEqual({ keys: [publicOf(verifier)], problems: [] });
+    for (const [changes, why] of [
+      [{ WITNESS_BACKUP_VERIFIER_KEYS: '' }, 'must be set'],
+      [{ WITNESS_BACKUP_VERIFIER_KEYS: 'x' }, 'not a public key'],
+      [{ WITNESS_BACKUP_VERIFIER_SIGNING_KEY: verifier }, 'on another machine'],
+      [
+        {
+          WITNESS_SECURITY_ARCHIVE_SIGNING_KEY,
+          WITNESS_BACKUP_VERIFIER_KEYS: publicOf(WITNESS_SECURITY_ARCHIVE_SIGNING_KEY),
+        },
+        'proves nothing',
+      ],
+    ] as const) {
+      const refused = readReceiptKeys({ ...keys, ...changes });
+      expect(refused).toEqual({ keys: [], problems: [expect.stringContaining(why)] });
+    }
+
+    const signing = { WITNESS_BACKUP_VERIFIER_SIGNING_KEY: verifier };
+    expect(readReceiptSigning(signing).config?.keys).toEqual([publicOf(verifier)]);
+    // Those it replaced are still believed.
+    const before = { WITNESS_BACKUP_VERIFIER_KEYS: publicOf(checkpointSigningKey) };
+    expect(readReceiptSigning({ ...signing, ...before }).config?.keys).toHaveLength(2);
+    expect(readReceiptSigning({}).config).toBeNull();
+    expect(readReceiptSigning({ WITNESS_BACKUP_VERIFIER_SIGNING_KEY: 'x' }).config).toBeNull();
+    expect(readBackupStore(env, 'hybrid', 'verifier').problems.join()).toContain(
+      'WITNESS_BACKUP_STORE_VERIFIER_ACCESS_KEY_ID',
+    );
   });
 });
 
@@ -732,6 +770,34 @@ describe('security archive', () => {
     };
     expect(problems(same)).toContain('must not be one that the service signs with');
     expect(problems({ WITNESS_SECURITY_ARCHIVE_ENDPOINT: '' })).toContain('ADR-0009');
+  });
+
+  it('says what is on record only to whoever may read all of it', () => {
+    const { WITNESS_SECURITY_ARCHIVE_SIGNING_KEY, ...service } = archiveBase;
+    const recovery = {
+      ...service,
+      WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: publicOf(WITNESS_SECURITY_ARCHIVE_SIGNING_KEY),
+      WITNESS_SECURITY_ARCHIVE_RECOVERY_ACCESS_KEY_ID: 'recovery',
+      WITNESS_SECURITY_ARCHIVE_RECOVERY_SECRET_ACCESS_KEY: 'SYNTHETIC-RECOVERY',
+    };
+    const problems = (changes: NodeJS.ProcessEnv) =>
+      readArchiveRecords({ ...recovery, ...changes }, 'hybrid').problems.join(' ');
+    expect(readArchiveRecords(recovery, 'hybrid').config).toMatchObject({
+      trustedKeys: [publicOf(WITNESS_SECURITY_ARCHIVE_SIGNING_KEY)],
+      target: { credentials: { accessKeyId: 'recovery' } },
+    });
+    // On the host itself, the key that signs says the same.
+    const own = { WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: '', WITNESS_SECURITY_ARCHIVE_SIGNING_KEY };
+    expect(problems(own)).toBe('');
+    expect(problems({ WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: '' })).toContain('public keys');
+    expect(problems({ WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: '' })).toContain('CHECKPOINT_KEYS');
+    expect(
+      problems({
+        WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: publicOf(WITNESS_SECURITY_ARCHIVE_SIGNING_KEY),
+      }),
+    ).toContain('a key of the service itself');
+    // Its own can only add, and see one that it can name.
+    expect(problems({ WITNESS_SECURITY_ARCHIVE_RECOVERY_ACCESS_KEY_ID: '' })).toContain('RECOVERY');
   });
 
   it('never shows a secret, not even in what it refuses', () => {

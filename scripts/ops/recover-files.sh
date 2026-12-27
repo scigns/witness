@@ -21,17 +21,15 @@ set -euo pipefail
 # founder's authorisation (docs/operations/STORED_FILE_RECOVERY.md).
 
 USAGE="usage: $0 --check | [--replace-altered] <private-key.pem> [older-key.pem…]"
-# shellcheck disable=SC2034 # These two are used by store_command.
+# shellcheck disable=SC2034 # Used by api_command.
 STORE_GIVES="WITNESS_BACKUP_STORE_READER_ACCESS_KEY_ID WITNESS_BACKUP_STORE_READER_SECRET_ACCESS_KEY"
-# shellcheck disable=SC2034
-STORE_SERVICE=file-copies
 # shellcheck source=scripts/ops/backup-store-common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/backup-store-common.sh"
 
 case "${1:?$USAGE}" in
   --check)
     # Without the reader's credentials, which this has no use for.
-    STORE_GIVES="" store_command recover-files --check </dev/null
+    STORE_GIVES="" api_command file-copies recover-files --check </dev/null
     exit
     ;;
   --replace-altered)
@@ -45,4 +43,4 @@ for key in "$@"; do
   [[ -r "$key" ]] || { echo "$key cannot be read" >&2; exit 2; }
 done
 for key in "$@"; do openssl pkey -in "$key"; done |
-  store_command recover-files ${OPTIONS[@]+"${OPTIONS[@]}"}
+  api_command file-copies recover-files ${OPTIONS[@]+"${OPTIONS[@]}"}

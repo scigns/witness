@@ -10,7 +10,8 @@ set -euo pipefail
 # in S3 (copy-files.sh) and the identity provider are separate.
 #
 # What was written is then recorded in the database, and so in the security
-# archive: recover-database.js accepts nothing else. This leaves the backup on
+# archive, with the certificate it is encrypted for: restore.sh accepts nothing
+# else. This leaves the backup on
 # this host. send-backups.sh sends it off.
 #
 #   DATABASE_URL=... scripts/ops/backup.sh <destination-directory>
@@ -77,16 +78,12 @@ wait "$READER" || READ=""
 }
 
 SHA256="$(sha256sum "${ARCHIVE}.tmp" | cut -d' ' -f1)"
-KNOWN="$(ask WITNESS <<<"SELECT to_regclass('witness_backup') IS NOT NULL")"
-if [[ "$KNOWN" == t ]]; then
-  ask WITNESS sha256="$SHA256" \
-    <<<"INSERT INTO witness_backup (id, sha256) VALUES (gen_random_uuid(), :'sha256')"
-fi
+CERTIFICATE_ID="$(certificate_id "$CERTIFICATE")"
+RECORDED="$(record_backup witness_backup "$(ask WITNESS <<<'SELECT gen_random_uuid()')" "$SHA256" "$CERTIFICATE_ID")"
 mv -- "${ARCHIVE}.tmp" "$ARCHIVE"
 (cd "$DESTINATION" && printf '%s  %s\n' "$SHA256" "$(basename "$ARCHIVE")" >"$(basename "$ARCHIVE").sha256")
 
 echo "Wrote ${ARCHIVE} ($(du -h "$ARCHIVE" | cut -f1)), encrypted"
 echo "Checksum ${ARCHIVE}.sha256"
-if [[ "$KNOWN" != t ]]; then
-  echo "WARNING: this database is from before backups were recorded, so this one can never be recovered." >&2
-fi
+echo "Encrypted for certificate ${CERTIFICATE_ID}"
+warn_unless_recorded "$RECORDED"

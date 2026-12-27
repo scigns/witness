@@ -54,7 +54,7 @@ everything else that was erased:
 
 **A copy's checksum is in the database too.** A database backup is recovered only if the security
 archive knows it, so what is brought back is what that backup says, whoever could write to the
-store. This rests on [the check of the backup](BACKUP_LIFECYCLE.md#encryption).
+store. This rests on [the check of the backup](BACKUP_LIFECYCLE.md#checked-before-any-of-it-is-run).
 
 **A name says nothing.** It is the checksum of the encrypted copy. There is no organisation, person
 or file name in it. The store does see how large each copy is, and when it came.
@@ -80,8 +80,9 @@ key until the last database backup that was made for it has ended, as for those 
 newer needs it. Until then a recovery may need both, and takes several:
 `recover-files.sh <new.key> <old.key>`. If a key is missing it says which certificate it belongs to.
 
-Private keys stay outside production, in protected copies held by two people, and a recovery needs
-both of them. The software does not enforce that: how the key and its password are divided does.
+Who keeps the private keys, and that a recovery takes two people, is the same as
+[for the database backups](BACKUP_LIFECYCLE.md#keeping-it-two-people-and-copies). Nothing in the
+software enforces it.
 
 ## How long a copy is kept
 
@@ -110,8 +111,9 @@ Not provisioned, and not to be before the founder authorises it. Everything in
    is too long cannot be undone. Try it with one day first.
 2. **A lifecycle rule** for the whole bucket: expire current versions one day after the period,
    delete noncurrent ones a day later, and abort incomplete uploads after a day.
-3. **The same two pairs of credentials.** The host's may do `s3:PutObject` below `<environment>/` in
-   this bucket as well. The reader's may read it, and are never on the host.
+3. **The same three pairs of credentials.** The host's may do `s3:PutObject` below `<environment>/`
+   in this bucket as well. Those of the recovery may read it, and those of whoever verifies may look
+   at its settings too, as in the other buckets. Neither of the last two is ever on the host.
 4. **`WITNESS_FILE_RECOPY_DAYS`**, if it is not to be 365.
 
 The store has to be another than the file store, with other administrators. The software refuses the
@@ -126,13 +128,13 @@ or not one that is recent enough, and sends a list of the copies that the databa
 files fail, the databases are backed up all the same, and it fails at the end. A deployment does not
 copy files.
 
-Outside production, with the reader's credentials and neither a key nor the database, whoever looks
-after the backups runs this once a day, after the host's:
+Outside production, whoever verifies the database backups runs this once a day as well, after the
+host's. It needs their credentials, and neither a key nor the database:
 
 ```bash
 WITNESS_ENVIRONMENT_ID=<environment> \
-  WITNESS_BACKUP_STORE_READER_ACCESS_KEY_ID=… \
-  WITNESS_BACKUP_STORE_READER_SECRET_ACCESS_KEY=… \
+  WITNESS_BACKUP_STORE_VERIFIER_ACCESS_KEY_ID=… \
+  WITNESS_BACKUP_STORE_VERIFIER_SECRET_ACCESS_KEY=… \
   node dist/operations/inspect-files.js --days 750 --backup-days 365
 ```
 
@@ -142,7 +144,9 @@ has listed nothing for 26 hours; if files were gone or altered; or if the bucket
 described. **Whatever runs this has to tell a person when it fails.**
 
 That a copy was sent means only that the store took it. Nothing in Witness treats it as more than
-that, and nothing is ever deleted because of it.
+that, and nothing is ever deleted because of it. So there are no receipts for these copies, as there
+are [for the database backups](BACKUP_LIFECYCLE.md#uploaded-is-not-verified): the files stay where
+they are.
 
 ## When it fails
 

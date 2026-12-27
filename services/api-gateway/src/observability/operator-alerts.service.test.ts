@@ -21,6 +21,8 @@ function setUp(
     /** Of each database, the last that left the host. */
     left: { witness: new Date(8.64e15), keycloak: new Date(8.64e15) },
     allCopiedAt: null as Date | null,
+    /** And the last that somebody outside production verified. */
+    verified: { witness: new Date(8.64e15), keycloak: new Date(8.64e15) },
   };
   const prisma = {
     databaseSeal: { findUnique: async () => ({ sealedAt: service.sealedAt }) },
@@ -29,8 +31,10 @@ function setUp(
         service.allCopiedAt === null ? null : { allCopiedAt: service.allCopiedAt },
     },
     storedBackup: {
-      findMany: async ({ where }: { where: { takenAt: { gt: Date } } }) =>
-        Object.values(service.left).filter((at) => at > where.takenAt.gt),
+      findMany: async ({ where }: { where: { takenAt: { gt: Date }; verifiedAt?: object } }) =>
+        Object.values(where.verifiedAt === undefined ? service.left : service.verified).filter(
+          (at) => at > where.takenAt.gt,
+        ),
     },
   };
   const sendOperatorAlert = vi.fn().mockResolvedValue({ messageId: null });
@@ -108,6 +112,23 @@ describe('operator alerts', () => {
     await alerts.look(28 * HOUR);
     await alerts.look(54 * HOUR);
     expect(told()).toEqual(['files_not_copied', 'files_copied', 'files_not_copied']);
+  });
+
+  it('say when backups leave the host and nobody has verified one for two days', async () => {
+    const { service, alerts, told } = setUp();
+    const HOUR = 60 * MINUTE;
+    service.verified.witness = new Date(0);
+    await alerts.look(51 * HOUR);
+    expect(told()).toEqual([]);
+    await alerts.look(53 * HOUR);
+    expect(told()).toEqual(['backups_unverified']);
+    // None at all is worse, and is what is said then.
+    service.left.witness = new Date(0);
+    await alerts.look(54 * HOUR);
+    service.left.witness = new Date(54 * HOUR);
+    service.verified.witness = new Date(30 * HOUR);
+    await alerts.look(55 * HOUR);
+    expect(told()).toEqual(['backups_unverified', 'backups_overdue', 'backups_current']);
   });
 
   it('are repeated while it lasts, and until they can be sent', async () => {
