@@ -201,6 +201,12 @@ export async function requireCheckpoint(
     );
   }
   requireSameHistory(found, evidence);
+  const shortcomings = await archive.shortcomings(found.checkpoint.retentionDays);
+  if (shortcomings.length > 0) {
+    throw new EvidenceRefusedError(
+      `The archive is not protected, so nobody can rely on it. ${shortcomings.join(' ')}`,
+    );
+  }
   if (evidence.last.number > found.checkpoint.segment) {
     throw new EvidenceRefusedError(
       `The archive went on to segment ${evidence.last.number} after the last checkpoint, which is ` +
@@ -214,12 +220,6 @@ export async function requireCheckpoint(
     throw new EvidenceRefusedError(
       'When the last checkpoint was made the service could still have been answering. Have ' +
         `another one made after ${closed.toISOString()}.`,
-    );
-  }
-  const shortcomings = await archive.shortcomings(found.checkpoint.retentionDays);
-  if (shortcomings.length > 0) {
-    throw new EvidenceRefusedError(
-      `The archive is not protected, so nobody can rely on it. ${shortcomings.join(' ')}`,
     );
   }
   const open = evidence.locks.find(
