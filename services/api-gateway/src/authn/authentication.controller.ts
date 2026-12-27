@@ -33,6 +33,7 @@ import {
   Query,
   Req,
   Res,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
@@ -55,6 +56,7 @@ import type { WitnessConfig } from '@witness/config';
 
 import type { Principal } from '../authz/authorization.port.js';
 import { notPersonal, sessionEnded } from '../infrastructure/sign-in-reach.helper.js';
+import { IdentityProviderGate } from '../identity-provider/identity-provider-gate.js';
 import { ChangeNotConfirmedError } from '../security-journal/confirmed-changes.interceptor.js';
 import { SecurityJournalService } from '../security-journal/security-journal.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
@@ -95,20 +97,36 @@ export class AuthenticationController {
         error: { code: 'INVALID_PROMPT', message: 'Unsupported sign-in prompt.' },
       });
     }
-    const { redirectUrl } = await this.authentication.startLogin(prompt, returnTo);
-    response.redirect(302, redirectUrl);
+    await this.sendTo(response, this.authentication.startLogin(prompt, returnTo));
   }
 
   @Get('register')
   async register(@Res() response: Response): Promise<void> {
-    const { redirectUrl } = await this.authentication.startLogin('create');
-    response.redirect(302, redirectUrl);
+    await this.sendTo(response, this.authentication.startLogin('create'));
   }
 
   @Get('forgot-password')
   async forgotPassword(@Res() response: Response): Promise<void> {
-    const { redirectUrl } = await this.authentication.startPasswordRecovery();
-    response.redirect(302, redirectUrl);
+    await this.sendTo(response, this.authentication.startPasswordRecovery());
+  }
+
+  /** To the provider, or to the page that says why not. */
+  private async sendTo(
+    response: Response,
+    start: Promise<{ readonly redirectUrl: string }>,
+  ): Promise<void> {
+    try {
+      response.redirect(302, (await start).redirectUrl);
+    } catch (error) {
+      if (!(error instanceof AuthenticationDeniedError)) throw error;
+      response.redirect(302, this.errorPage(error.reason));
+    }
+  }
+
+  private errorPage(reason: string): string {
+    const target = new URL('auth/error', this.config.webBaseUrl);
+    target.searchParams.set('reason', reason);
+    return target.toString();
   }
 
   @Get('callback')
@@ -146,9 +164,7 @@ export class AuthenticationController {
         return;
       }
       const reason = error instanceof AuthenticationDeniedError ? error.reason : 'invalid_callback';
-      const target = new URL('auth/error', this.config.webBaseUrl);
-      target.searchParams.set('reason', reason);
-      response.redirect(302, target.toString());
+      response.redirect(302, this.errorPage(reason));
     }
   }
 
@@ -413,6 +429,7 @@ export class SignInsController {
     private readonly authentication: AuthenticationService,
     private readonly sessions: SessionService,
     private readonly signIns: SignInsService,
+    private readonly identityProvider: IdentityProviderGate,
   ) {}
 
   @Get()
@@ -436,6 +453,16 @@ export class SignInsController {
       });
     }
     const { sessionId } = await this.signIns.assertMayChange(userId, token);
+    if (!(await this.identityProvider.isOpen())) {
+      throw new ServiceUnavailableException({
+        error: {
+          code: 'SIGN_IN_CLOSED',
+          message:
+            'A sign-in cannot be added at the moment, because the sign-in service is being ' +
+            'checked or recovered. Nothing was changed. Try again later.',
+        },
+      });
+    }
     return this.authentication.startLogin('login', undefined, {
       linkingSessionId: sessionId,
       linkingPersonal: parsed.data.personal === 'new',

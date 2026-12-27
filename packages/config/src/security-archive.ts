@@ -56,9 +56,9 @@ export interface ArchiveInspectionConfig {
   readonly target: ArchiveTarget;
 }
 
-type Env = Readonly<Record<string, string | undefined>>;
+export type Env = Readonly<Record<string, string | undefined>>;
 
-const REHEARSAL = /^rehearsal-/u;
+export const REHEARSAL = /^rehearsal-/u;
 
 function publicKeyOf(signingKey: string): string {
   const key = createPrivateKey({
@@ -79,13 +79,13 @@ function isEd25519(key: string): boolean {
 }
 
 /** By whole labels of the name, a final dot and the names in China included. */
-function isAtAws(host: string): boolean {
+export function isAtAws(host: string): boolean {
   const name = `.${host.toLowerCase().replace(/\.$/u, '')}`;
   return ['.amazonaws.com', '.amazonaws.com.cn', '.api.aws'].some((end) => name.endsWith(end));
 }
 
 /** Every problem at once, and never a value: some of these are secrets. */
-class Settings {
+export class Settings {
   readonly problems: string[] = [];
   constructor(private readonly env: Env) {}
 
@@ -284,6 +284,55 @@ export function readArchiveInspection(
       checkpointKeys,
       target,
     },
+    problems,
+  };
+}
+
+/** What it takes to tell what the archive has on record. Nothing here can add to it. */
+export interface ArchiveRecordsConfig {
+  readonly environment: string;
+  readonly trustedKeys: readonly string[];
+  readonly checkpointKeys: readonly string[];
+  readonly target: ArchiveTarget;
+}
+
+/** For whoever recovers, before there is a database. With the credentials for a recovery only. */
+export function readArchiveRecords(
+  env: Env,
+  profile: string,
+): { readonly config: ArchiveRecordsConfig | null; readonly problems: readonly string[] } {
+  const settings = new Settings(env);
+  const { problems, value } = settings;
+  const environment = settings.environment();
+  const own = settings.ownKey(
+    'WITNESS_SECURITY_ARCHIVE_SIGNING_KEY',
+    value('WITNESS_SECURITY_ARCHIVE_SIGNING_KEY'),
+  );
+  const trustedKeys = [
+    ...new Set([
+      ...(own === '' ? [] : [own]),
+      ...settings.publicKeys('WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS'),
+    ]),
+  ];
+  if (trustedKeys.length === 0) {
+    problems.push(
+      'WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS must have the public keys that the service signs with.',
+    );
+  }
+  settings.required(
+    'WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS',
+    'without a checkpoint nobody vouches for what the archive says',
+  );
+  const checkpointKeys = settings.publicKeys('WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS');
+  if (checkpointKeys.some((key) => trustedKeys.includes(key))) {
+    problems.push(
+      'WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS has a key of the service itself. A checkpoint ' +
+        'is worth something only if the service could not have signed it.',
+    );
+  }
+  const target = settings.target(environment, profile, 'WITNESS_SECURITY_ARCHIVE_RECOVERY');
+  return {
+    config: problems.length > 0 ? null : { environment, trustedKeys, checkpointKeys, target },
     problems,
   };
 }

@@ -243,7 +243,19 @@ jobs:
         run: |
           pnpm --filter @witness/api exec prisma generate
           pnpm --filter @witness/api exec prisma migrate deploy
-      - name: API live suite (real Postgres)
+      # The release that the pilot's image has. Recovery works on its tables directly.
+      - name: Get Keycloak
+        env:
+          KEYCLOAK_VERSION: 26.0.8
+          DISTRIBUTION_SHA256: 8cf143b894afcf7d3be4549dc5af4790bda63bd471a5ac8e384094fb729e4b15
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/keycloak.tar.gz" \
+            "https://github.com/keycloak/keycloak/releases/download/${KEYCLOAK_VERSION}/keycloak-${KEYCLOAK_VERSION}.tar.gz"
+          echo "${DISTRIBUTION_SHA256}  $RUNNER_TEMP/keycloak.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/keycloak.tar.gz" -C "$RUNNER_TEMP"
+          echo "KEYCLOAK_HOME=$RUNNER_TEMP/keycloak-${KEYCLOAK_VERSION}" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - name: API live suite (real Postgres and Keycloak)
         run: pnpm --filter @witness/api test:live
       - name: Knowledge graph live suite (real Neo4j)
         run: pnpm --filter @witness/knowledge-graph test:live

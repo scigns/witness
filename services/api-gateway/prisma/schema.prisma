@@ -982,6 +982,83 @@ model UnconfirmedRequest {
   @@map("unconfirmed_request")
 }
 
+/// Which copy of the identity provider's database Witness relies on, and
+/// whether it may (see `src/identity-provider`).
+model IdentityProviderState {
+  id                   Int     @id @default(1) @db.SmallInt
+  binding              String? @db.Uuid
+  settled              Boolean @default(false)
+  mark                 BigInt  @default(0)
+  rules                String? @db.Char(64)
+  recoveredFromSegment BigInt? @map("recovered_from_segment")
+
+  @@map("identity_provider_state")
+}
+
+/// The last that was heard from the provider about each identity there. Never
+/// an address or a secret: only hashes made with ids.
+model ProviderIdentity {
+  id          String   @id @db.VarChar(255)
+  enabled     Boolean
+  removed     Boolean
+  addressHash String?  @map("address_hash") @db.Char(64)
+  secondFactors        String[] @default([]) @map("second_factors")
+  secondFactorRequired Boolean  @default(false) @map("second_factor_required")
+  unsettled            Boolean  @default(false)
+  changedAt   DateTime @map("changed_at") @db.Timestamptz(6)
+
+  @@map("provider_identity")
+}
+
+/// Encrypted backups of the provider. One that is not here is not restored.
+model IdentityBackup {
+  id                String   @id @db.Uuid
+  sha256            String   @db.Char(64)
+  takenAt           DateTime @default(dbgenerated("clock_timestamp()")) @map("taken_at") @db.Timestamptz(6)
+  /// Of the certificate it is encrypted for, so that its key can be found. Null
+  /// for one from before this was written down.
+  certificateSha256 String?  @map("certificate_sha256") @db.Char(64)
+
+  @@map("identity_backup")
+}
+
+/// Encrypted backups of this database. One that neither this nor the security
+/// archive knows is not recovered.
+model WitnessBackup {
+  id                String   @id @db.Uuid
+  sha256            String   @db.Char(64)
+  takenAt           DateTime @default(dbgenerated("clock_timestamp()")) @map("taken_at") @db.Timestamptz(6)
+  /// Of the certificate it is encrypted for.
+  certificateSha256 String?  @map("certificate_sha256") @db.Char(64)
+
+  @@map("witness_backup")
+}
+
+/// Which backup this database was restored from, until it is recovered.
+model RestoredBackup {
+  id     Int    @id @default(1) @db.SmallInt
+  sha256 String @db.Char(64)
+
+  @@map("restored_backup")
+}
+
+/// Copies off this host (`src/backups`). That one was uploaded says only that the
+/// store took it. That it is there, whole, encrypted and locked is known once
+/// somebody outside production has read it and signed a receipt.
+model StoredBackup {
+  sha256     String    @db.Char(64)
+  period     String    @db.VarChar(16)
+  system     String    @db.VarChar(16)
+  takenAt    DateTime  @map("taken_at") @db.Timestamptz(6)
+  uploadedAt DateTime  @default(dbgenerated("clock_timestamp()")) @map("uploaded_at") @db.Timestamptz(6)
+  /// By the receipt. Null until one was seen.
+  verifiedAt DateTime? @map("verified_at") @db.Timestamptz(6)
+
+  @@id([sha256, period])
+  @@index([system, period, takenAt])
+  @@map("stored_backup")
+}
+
 /// An identity at the provider that was removed from an account. A trigger
 /// writes it whenever a link is deleted, and another refuses to link it again.
 /// It has no end date: whoever has the old password there still proves it.
@@ -1920,6 +1997,8 @@ model EvidenceAttachment {
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  copies FileCopy[]
+
   @@map("evidence_attachment")
 }
 
@@ -2681,6 +2760,9 @@ model Resource {
   originalFilename String? @map("original_filename") @db.VarChar(300)
   contentType      String? @map("content_type") @db.VarChar(100)
   sizeBytes        Int?    @map("size_bytes")
+  /// Null for a link, and for a file from before this was recorded that has not
+  /// been copied off the host yet.
+  checksumSha256   String? @map("checksum_sha256") @db.VarChar(64)
   content          Bytes?
   storageKey       String? @map("storage_key") @db.VarChar(500)
 
@@ -2691,10 +2773,39 @@ model Resource {
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  copies FileCopy[]
+
   @@index([workspaceId])
   @@index([sessionId])
   @@index([agendaItemId])
   @@map("resource")
+}
+
+/// An encrypted copy of a stored file, off the host (docs/operations/STORED_FILE_RECOVERY.md).
+/// `wrappedKey` is the only thing that opens it, and goes with the file's record.
+model FileCopy {
+  id           String              @id @db.Uuid
+  attachmentId String?             @map("attachment_id") @db.Uuid
+  attachment   EvidenceAttachment? @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  resourceId   String?             @map("resource_id") @db.Uuid
+  resource     Resource?           @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+  sealedSha256      String   @unique @map("sealed_sha256") @db.Char(64)
+  wrappedKey        Bytes    @map("wrapped_key")
+  certificateSha256 String   @map("certificate_sha256") @db.Char(64)
+  storedAt          DateTime @default(dbgenerated("clock_timestamp()")) @map("stored_at") @db.Timestamptz(6)
+
+  @@index([attachmentId])
+  @@index([resourceId])
+  @@map("file_copy")
+}
+
+/// When every stored file last had a copy that is recent enough.
+model FileCopyState {
+  id          Int      @id @default(1) @db.SmallInt
+  allCopiedAt DateTime @map("all_copied_at") @db.Timestamptz(6)
+
+  @@map("file_copy_state")
 }
 
 // ---------------------------------------------------------------------------

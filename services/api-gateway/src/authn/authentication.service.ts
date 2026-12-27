@@ -68,6 +68,7 @@ import {
   type SignInPrompt,
   type VerifiedIdentity,
 } from './identity-provider.port.js';
+import type { IdentityProviderGate } from '../identity-provider/identity-provider-gate.js';
 import { SessionService, type IssuedSession } from './session.service.js';
 import { normalisedAddress, SignInsService } from './sign-ins.service.js';
 import {
@@ -86,12 +87,19 @@ export class AuthenticationDeniedError extends Error {
       | 'account_suspended'
       | 'account_deactivated'
       | 'invalid_callback'
-      | 'invitation_paused',
+      | 'invitation_paused'
+      | 'sign_in_closed',
   ) {
     super(message);
     this.name = 'AuthenticationDeniedError';
   }
 }
+
+const signInClosed = () =>
+  new AuthenticationDeniedError(
+    'The identity provider cannot be relied on at present.',
+    'sign_in_closed',
+  );
 
 const LOGIN_ATTEMPT_TTL_MINUTES = 10;
 
@@ -134,7 +142,13 @@ export class AuthenticationService {
     private readonly redirectUri: string,
     private readonly sessionTtlMinutes: number,
     private readonly signIns: SignInsService = new SignInsService(prisma),
+    private readonly gate: Pick<IdentityProviderGate, 'isOpen' | 'vouchesFor'> | null = null,
   ) {}
+
+  /** Nobody is sent to a provider that may be an old copy: not to sign in, nor to reset a password. */
+  private async requireOpen(): Promise<void> {
+    if (this.gate !== null && !(await this.gate.isOpen())) throw signInClosed();
+  }
 
   /** `adding` is somebody adding a sign-in to their own account, not signing in. */
   async startLogin(
@@ -143,6 +157,7 @@ export class AuthenticationService {
     adding?: { readonly linkingSessionId: string; readonly linkingPersonal: boolean },
   ): Promise<{ redirectUrl: string }> {
     const safeReturnPath = validateApplicationReturnPath(returnPath);
+    await this.requireOpen();
     const state = generateState();
     const nonce = generateNonce();
     const codeVerifier = generateCodeVerifier();
@@ -181,6 +196,7 @@ export class AuthenticationService {
   }
 
   async startPasswordRecovery(): Promise<{ redirectUrl: string }> {
+    await this.requireOpen();
     const state = generateState();
     const nonce = generateNonce();
     const codeVerifier = generateCodeVerifier();
@@ -262,6 +278,12 @@ export class AuthenticationService {
         'Could not verify the signed-in identity.',
         'invalid_callback',
       );
+    }
+
+    // Before anything is done with it, whether to sign in or to add one.
+    const { sessionId: session, subject } = verified;
+    if (this.gate !== null && !(await this.gate.vouchesFor({ session, subject }))) {
+      throw signInClosed();
     }
 
     if (attempt.linkingSessionId != null) {

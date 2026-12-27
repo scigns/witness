@@ -48,7 +48,7 @@ function fakePrisma(options: {
   const prisma = {
     authSession: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        sessions.push({ ...data });
+        sessions.push({ identityLink: null, ...data });
         return { ...data };
       },
       findUnique: async ({ where }: { where: { tokenHash: string } }) => {

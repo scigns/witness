@@ -13,40 +13,45 @@ each still need the founder's authorisation.
 "GitHub" means a check that every pull request must pass. "Rehearsal" means
 `scripts/release/rehearse_recovery.py`, which is one of them.
 
-| Safeguard                                                                                           | Implemented                         | Tested by                                                                                                                                     | Outstanding before production                                                   |
-| --------------------------------------------------------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| An API serves only a database with exactly its own migrations                                       | Yes                                 | GitHub: `restoration.live.test.ts`; rehearsal                                                                                                 | None known                                                                      |
-| Changes that take something away are journalled as they are made, sign-ins and their types included | Yes                                 | GitHub: a test that covers every kind                                                                                                         | A new column of that sort needs a trigger and a handler                         |
-| Nobody is told that one is final before the archive has it                                          | Yes                                 | GitHub, with the API killed and its database dropped straight after the answer; rehearsal, with both containers killed and the volume deleted | A host that really loses power. The archive's own durability is its provider's  |
-| It is not said by another API instance either, or after the first one was lost                      | Yes                                 | GitHub: two running instances, the archive out of reach, one of them killed                                                                   | An installation that really runs two                                            |
-| A recovered sign-in reaches no more than it did                                                     | Yes                                 | GitHub, with a backup from before the personal sign-in                                                                                        | A way back for people whose personal sign-in was lost (staff-assisted recovery) |
-| Nothing is sent to an address its owner had replaced                                                | Yes                                 | GitHub, with a backup from before the personal address was chosen                                                                             | None known                                                                      |
-| A recovered role permits no more than either record of it                                           | Yes                                 | GitHub: every pair of roles, in every scope                                                                                                   | None known                                                                      |
-| The journal is numbered, chained, signed and bound to one environment                               | Yes                                 | GitHub: `evidence.test.ts`; rehearsal                                                                                                         | A signing key made and kept by whoever is chosen for it                         |
-| It is sent to an archive that the service cannot change or delete from                              | The service                         | Rehearsal, with an S3-compatible store and Object Lock                                                                                        | **The AWS account, bucket, policies and people.** Never tried against AWS       |
-| A recovery needs a checkpoint that production cannot make                                           | Yes                                 | GitHub; rehearsal, with separate rights for each                                                                                              | Somebody to keep the key and run the hourly check                               |
-| No checkpoint is made or relied on where the archive is not protected                               | Yes                                 | GitHub; rehearsal, without encryption, versioning, Object Lock, enough retention, and a lock on what was there before                         | The same against AWS                                                            |
-| Old copies are recognised, disk snapshots included                                                  | Yes                                 | GitHub, with copied databases; rehearsal, with a copied volume                                                                                | A snapshot by the actual hosting provider                                       |
-| Nothing is served without the archive's confirmation                                                | Yes                                 | GitHub; rehearsal, with the archive stopped                                                                                                   | None known. 15 minutes is accepted for the pilot                                |
-| The operator is told by email, and people see why Witness is closed                                 | Yes                                 | GitHub, without a mail server                                                                                                                 | A real address, and a real message received                                     |
-| The API, background work and graph worker all enforce this                                          | Yes                                 | GitHub; rehearsal                                                                                                                             | None known                                                                      |
-| Recovery needs the whole record, and repeats what it says                                           | Yes                                 | GitHub; rehearsal                                                                                                                             | A drill with a copy of real data, by the people who would do it                 |
-| First enrolment is separate, and cannot stand in for recovery                                       | Yes                                 | GitHub; rehearsal                                                                                                                             | Enrolling production, once. As a part of `deploy.sh`: with a stand-in only      |
-| `deploy.sh` rehearses restoring its own backup before it changes anything                           | Yes                                 | Rehearsal, with the real script and images                                                                                                    | A run on the production host                                                    |
-| Backups are encrypted, off the host, and end                                                        | No. [Proposed](BACKUP_LIFECYCLE.md) | `backup.sh` only, in the rehearsal                                                                                                            | All of it (R-20)                                                                |
-| Staff-assisted recovery                                                                             | No                                  | No                                                                                                                                            | Deferred by the founder, until it has a governance policy                       |
+| Safeguard                                                                                           | Implemented                                    | Tested by                                                                                                                                     | Outstanding before production                                                   |
+| --------------------------------------------------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| An API serves only a database with exactly its own migrations                                       | Yes                                            | GitHub: `restoration.live.test.ts`; rehearsal                                                                                                 | None known                                                                      |
+| Changes that take something away are journalled as they are made, sign-ins and their types included | Yes                                            | GitHub: a test that covers every kind                                                                                                         | A new column of that sort needs a trigger and a handler                         |
+| Nobody is told that one is final before the archive has it                                          | Yes                                            | GitHub, with the API killed and its database dropped straight after the answer; rehearsal, with both containers killed and the volume deleted | A host that really loses power. The archive's own durability is its provider's  |
+| It is not said by another API instance either, or after the first one was lost                      | Yes                                            | GitHub: two running instances, the archive out of reach, one of them killed                                                                   | An installation that really runs two                                            |
+| A recovered sign-in reaches no more than it did                                                     | Yes                                            | GitHub, with a backup from before the personal sign-in                                                                                        | A way back for people whose personal sign-in was lost (staff-assisted recovery) |
+| Nothing is sent to an address its owner had replaced                                                | Yes                                            | GitHub, with a backup from before the personal address was chosen                                                                             | None known                                                                      |
+| A recovered role permits no more than either record of it                                           | Yes                                            | GitHub: every pair of roles, in every scope                                                                                                   | None known                                                                      |
+| The journal is numbered, chained, signed and bound to one environment                               | Yes                                            | GitHub: `evidence.test.ts`; rehearsal                                                                                                         | A signing key made and kept by whoever is chosen for it                         |
+| It is sent to an archive that the service cannot change or delete from                              | The service                                    | Rehearsal, with an S3-compatible store and Object Lock                                                                                        | **The AWS account, bucket, policies and people.** Never tried against AWS       |
+| A recovery needs a checkpoint that production cannot make                                           | Yes                                            | GitHub; rehearsal, with separate rights for each                                                                                              | Somebody to keep the key and run the hourly check                               |
+| No checkpoint is made or relied on where the archive is not protected                               | Yes                                            | GitHub; rehearsal, without encryption, versioning, Object Lock, enough retention, and a lock on what was there before                         | The same against AWS                                                            |
+| Old copies are recognised, disk snapshots included                                                  | Yes                                            | GitHub, with copied databases; rehearsal, with a copied volume                                                                                | A snapshot by the actual hosting provider                                       |
+| Nothing is served without the archive's confirmation                                                | Yes                                            | GitHub; rehearsal, with the archive stopped                                                                                                   | None known. 15 minutes is accepted for the pilot                                |
+| The operator is told by email, and people see why Witness is closed                                 | Yes                                            | GitHub, without a mail server                                                                                                                 | A real address, and a real message received                                     |
+| The API, background work and graph worker all enforce this                                          | Yes                                            | GitHub; rehearsal                                                                                                                             | None known                                                                      |
+| Recovery needs the whole record, and repeats what it says                                           | Yes                                            | GitHub; rehearsal                                                                                                                             | A drill with a copy of real data, by the people who would do it                 |
+| First enrolment is separate, and cannot stand in for recovery                                       | Yes                                            | GitHub; rehearsal                                                                                                                             | Enrolling production, once. As a part of `deploy.sh`: with a stand-in only      |
+| `deploy.sh` rehearses restoring its own backup before it changes anything                           | Yes                                            | Rehearsal, with the real script and images                                                                                                    | A run on the production host                                                    |
+| Backups are encrypted, off the host, and end                                                        | The software. [Lifecycle](BACKUP_LIFECYCLE.md) | GitHub; rehearsal, with a host that is recovered from the store alone                                                                         | The store, its people and approved periods (R-20)                               |
+| A backup is checked against the archive before any of it is run                                     | Yes                                            | GitHub, with one that somebody else encrypted for the right key; rehearsal                                                                    | None known                                                                      |
+| An installation of PR 310 or 311 is taken over with a recoverable backup before and after           | Yes                                            | GitHub: from both schemas; `deploy.test.py`. By hand with the PR 310 release itself                                                           | A run on the production host                                                    |
+| Staff-assisted recovery                                                                             | No                                             | No                                                                                                                                            | Deferred by the founder, until it has a governance policy                       |
 
 ### What blocks a production release
 
 Each of these does so by itself. None is done, and none of the checks above stands in for it.
 
-1. **Recovery of the identity provider**: its own backup, restoration and drill.
-2. **Recovery of stored files**: the same, and that they match the recovered database.
+1. **Recovery of the identity provider**: [built and tested](IDENTITY_PROVIDER_RECOVERY.md), and not
+   done on a real host. Its certificate, the keeper of its key and a drill are missing.
+2. **Recovery of stored files**: [built and tested](STORED_FILE_RECOVERY.md), and not done on a real
+   host. Its bucket, approved periods and a drill are missing.
 3. **A deployment on the real host**, with its own provider's disks and snapshots.
 4. **A restoration drill like production**: its amount and kind of data, its people and credentials,
    and a second host.
 5. **The security archive itself**: provisioned, with the separation described below, and tried.
-6. **Backups** as in an approved [lifecycle](BACKUP_LIFECYCLE.md).
+6. **The backup store**: provisioned, with periods that were approved, and tried. The software for
+   it is [built and tested](BACKUP_LIFECYCLE.md), and not used on a real host.
 
 ## An API serves only the database it was made for
 
@@ -211,7 +216,45 @@ An installation that is already in use: set `WITNESS_FIRST_ENROLMENT=<environmen
 deployment that brings this in, and remove it again. `deploy.sh` enrols the database it has just
 seen the API answer from, and then takes the first backup that can be recovered.
 
-**Backups from before enrolment cannot be recovered with this**, and nothing here opens them.
+An installation of PR 310 already has its database enrolled, and lacks only the identity provider.
+The same setting enrols just that. One of PR 311 lacks nothing. `deploy.sh` says what is missing,
+and stops before it changes anything if the setting is not there.
+
+**Backups of a database from before its enrolment cannot be recovered with this**, and nothing here
+opens them.
+
+### Coming from PR 310 or 311
+
+`deploy.sh` leaves no moment without a backup that can be recovered:
+
+1. Before it changes anything it backs up both databases, encrypted, and sends them. The API that is
+   still running puts Witness's on record in the archive, also the older ones: they journal what
+   this release's scripts write, although they do not know it. The restoration is
+   [rehearsed](#at-every-deployment).
+2. It migrates, and enrols what was not enrolled. What was journalled about earlier backups is taken
+   into the new tables.
+3. It backs up both again, into `migrated` in the same evidence folder, and rehearses the
+   restoration of that one too. If something was enrolled, this happens before anybody is served,
+   and a failure leaves the API stopped. Otherwise it happens afterwards, and a failure is recorded
+   as `success_without_backup` while the release goes on serving.
+4. Those are uploaded, and not yet verified. **Keep them and everything from before** until
+
+   ```bash
+   WITNESS_COMPOSE=1 bash scripts/ops/confirm-backups.sh <evidence folder>
+   ```
+
+   succeeds, which needs [somebody outside production](BACKUP_LIFECYCLE.md#uploaded-is-not-verified)
+   to have read them.
+
+A backup of Witness from before the upgrade is recovered with **this** release: `restore.sh`,
+`prisma migrate deploy`, `recover-database.js`. The release of PR 310 or 311 refuses that archive,
+because it holds entries of a kind that it does not know. That is another reason not to go back to
+it.
+
+A Keycloak backup from before Keycloak was enrolled can be restored only until that enrolment, which
+is what a failed upgrade needs. Afterwards it is refused. If Keycloak alone is lost between the
+first backup and the enrolment, somebody disabled in those minutes would be enabled again, because
+PR 310 did not record that.
 
 ## Recovering: after any restoration
 
@@ -220,9 +263,12 @@ The same for a backup, a disk or volume snapshot, and a copy on another server.
 1. Stop the API, the graph worker and everything else that uses the database. Keep the damaged one.
 2. If it can still be read, send what the archive may not have:
    `node dist/operations/ship-journal.js`, against the damaged database.
-3. Restore. For a backup, `scripts/ops/restore.sh <backup>`. It refuses while anything is connected.
+3. Restore. For a backup, ask the keeper for a checkpoint that is newer than it, [bring it
+   back](BACKUP_LIFECYCLE.md#bringing-one-back) from the store, and then run `scripts/ops/restore.sh
+<backup> <private key>` with the recovery credentials. It decrypts nothing before the archive has
+   vouched for the file, and refuses while anything is connected.
 4. Run `prisma migrate deploy` with the release that will serve it.
-5. Ask the keeper of the archive for a last checkpoint:
+5. Ask the keeper of the archive for a last checkpoint, also if there was one for step 3:
 
    ```bash
    node dist/operations/checkpoint-archive.js --retention-days <days> --service-stopped
@@ -232,16 +278,20 @@ The same for a backup, a disk or volume snapshot, and a copy on another server.
    answering without, 15 minutes with the usual setting. **Nobody has to say when the service
    stopped, and nobody can.** The archive's own clock shows it.
 
-6. Recover, with the recovery credentials set for this one command, and never in `.env`:
+6. Recover, with the recovery credentials set for these commands only, and never in `.env`:
 
    ```bash
    node dist/operations/recover-database.js
    ```
 
-7. Start that release. Check `/ready`, then sign in and open one session.
-8. [Rebuild the graph](KNOWLEDGE_GRAPH_PRODUCTION_RUNBOOK.md#rebuild-first-disaster-recovery), if
-   there is one. Until then the API refuses to read it, because it may show what was erased.
-9. Tell administrators to send again the invitations they still mean, and tell everyone to sign in.
+7. [Reconcile the identity provider](IDENTITY_PROVIDER_RECOVERY.md#recovering). Nobody can sign in
+   before that, whether or not its own database was restored.
+8. [Compare the stored files](STORED_FILE_RECOVERY.md#bringing-files-back) to the database, and bring
+   back those that are gone.
+9. Start that release. Check `/ready`, then sign in and open one session.
+10. [Rebuild the graph](KNOWLEDGE_GRAPH_PRODUCTION_RUNBOOK.md#rebuild-first-disaster-recovery), if
+    there is one. Until then the API refuses to read it, because it may show what was erased.
+11. Tell administrators to send again the invitations they still mean, and tell everyone to sign in.
 
 It is one transaction, and is written to the audit history as `database.restored`, with an entry for
 each change. It:
@@ -274,13 +324,14 @@ neither, and an administrator has to assign one. The audit history has both, wit
 review`, and the result counts them as `rolesWithheld`. So an organisation's administrator who was
 made a contributor after the backup comes back without a role in it.
 
-**It refuses, and the database stays closed**, if a segment or entry is missing, altered, unsigned,
-written over or from another environment, or if the last checkpoint is missing, damaged, signed by
-anybody else, not of the very last segment, or too early to show that the service had closed, or if
-the archive is not protected now, or a segment was not locked when that checkpoint was made. There
-is no option to go on without. Someone has to find what is missing: another version in the archive,
-or the damaged database itself. If the archive is truly lost, so is the way to open an old backup,
-and what to do is a decision for the founder and a change to this software.
+**It refuses, and the database stays closed**, if the archive has no record of the backup that
+`restore.sh` restored, if a segment or entry is missing, altered, unsigned, written over or from
+another environment, or if the last checkpoint is missing, damaged, signed by anybody else, not of
+the very last segment, or too early to show that the service had closed, or if the archive is not
+protected now, or a segment was not locked when that checkpoint was made. There is no option to go
+on without. Someone has to find what is missing: another version in the archive, or the damaged
+database itself. If the archive is truly lost, so is the way to open an old backup, and what to do
+is a decision for the founder and a change to this software.
 
 The keeper's own check finds a last segment that went missing after an earlier checkpoint. One that
 never arrived was never confirmed to anybody.
@@ -297,7 +348,8 @@ never arrived was never confirmed to anybody.
    migrations.
 3. It drops the copy. If any of this fails, it stops, with production running as it was.
 
-Only then does it stop the API, migrate, check the database and start the new API. If the migration
+Only then does it stop the API, migrate, check the database and start the new API. Then it takes and
+rehearses [a backup of the migrated database](#coming-from-pr-310-or-311). If the migration
 or that check fails, the API stays stopped. Correct the release and deploy it. Do not start the old
 one.
 
@@ -313,16 +365,16 @@ versioning, Object Lock and encryption, where the service, the recovery, the kee
 administrator have separate rights.
 
 It installs Witness, deploys a release, copies the disk, then removes a sign-in, reduces a role,
-revokes a membership, restricts knowledge and erases a session. Then it stops the archive,
-withdraws a consent, and sees that nobody is told that it is final. It tries to change the archive,
-restores the backup, tries to recover too early, and with segments missing, cut off, altered and
-written over, recovers properly, puts the old disk back, and recovers that. Last, it revokes a
-membership, withdraws a consent and erases a session, kills the API and PostgreSQL as soon as it
-has the answers, deletes the volume, and finds all three in force after recovering an earlier
-backup.
+revokes a membership, restricts knowledge and erases a session. Then it stops the archive, withdraws
+a consent, and sees that nobody is told that it is final. It tries to change the archive, tries to
+restore a forged backup, restores the real one, tries to recover too early, and with segments
+missing, cut off, altered and written over, recovers properly, puts the old disk back, and recovers
+that. Last, it revokes a membership, withdraws a consent and erases a session, kills the API and
+PostgreSQL as soon as it has the answers, deletes the volume, and finds all three in force after
+recovering an earlier backup.
 
-What it does not have: AWS, the bucket policy from step 5, a real identity provider or local model
-(something answers in their place), stored files, real data or its size, a second host, and an older
+What it does not have: AWS, the bucket policy from step 5, a local model
+(something answers in its place), real data or its size, a second host, and an older
 release to come from. The images are pulled from the machine's own store, not from the registry.
 
 ## Limits
@@ -343,10 +395,10 @@ release to come from. The images are pulled from the machine's own store, not fr
   counts them.
 - **Ordinary deletions are not repeated**, such as an agenda item someone removed. Confirmed
   erasures are.
-- **Stored files are not checked.** An erasure that is repeated asks again for its files to be
-  removed.
-- **The identity provider is restored separately.** If its own backup brings an old account back,
-  Witness still refuses it, because the identity is retired here.
+- **Stored files are checked by [a command of their own](STORED_FILE_RECOVERY.md#bringing-files-back).**
+  An erasure that is repeated asks again for its files to be removed.
+- **The identity provider is restored separately**, and signing in stays closed until it was
+  [reconciled](IDENTITY_PROVIDER_RECOVERY.md) with what is recovered here.
 - **Time comes from the servers.** The gate trusts the database server's clock, and a recovery
   trusts the archive's.
 - **Two people asking for the very same change** while the archive is out of reach get the same

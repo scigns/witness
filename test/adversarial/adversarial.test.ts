@@ -134,6 +134,7 @@ describe('ATTACK — smuggle an external model provider past the sovereign profi
       .publicKey.export({ format: 'der', type: 'spki' })
       .toString('base64'),
     WITNESS_OPERATOR_ALERT_EMAIL: 'operator@witness.invalid',
+    WITNESS_IDENTITY_DATABASE_URL: 'postgresql://witness_identity:pw@localhost:5432/keycloak',
   };
 
   it('cannot use the base URL alone as a side channel', () => {

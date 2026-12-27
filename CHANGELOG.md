@@ -29,6 +29,43 @@ own subsection, regardless of size — those changes carry obligations for opera
   the `WITNESS_SECURITY_ARCHIVE_…` settings, `WITNESS_OPERATOR_ALERT_EMAIL` and an enrolled database,
   and is closed while the archive cannot be reached. Migration `20261226120000_database_seal` renames a column, so an older API signs
   nobody in ([runbook](docs/operations/DATABASE_RELEASE_GATES.md)).
+- Backup and recovery of the identity provider. Keycloak's backups are written only encrypted. Nobody
+  signs in unless its database is proven to be the current one. A restored copy stays closed until it
+  is reconciled with Witness's own database and the security archive: identities that were removed,
+  disabled or deleted stay closed, and old passwords, reset links, sessions and second factors open
+  nothing. Keycloak disables or deletes an identity only once the security archive has it, and its
+  Witness sessions end with it. It changes an address, a second factor or the sign-in rules only once
+  the archive knows that it is about to. If the host is lost before the outcome is known, a recovery
+  locks that identity, or the whole realm. A reset link never gets past a second factor or replaces it, so whoever
+  loses their authenticator needs an administrator. The two test accounts are only in the development
+  stack. **Operators:** every profile but `development` now needs `WITNESS_IDENTITY_DATABASE_URL` and an
+  enrolled identity provider, backups need `WITNESS_BACKUP_CERTIFICATE`, and only Keycloak 26.0 is
+  accepted. An older Keycloak has to have its test accounts deleted first, and
+  `WITNESS_REALM_SEED_PASSWORD` is no longer used. Migration `20261227120000_identity_provider` is additive
+  ([runbook](docs/operations/IDENTITY_PROVIDER_RECOVERY.md)).
+- Encrypted backups off the host. Witness's own backup, like Keycloak's, is now only written encrypted.
+  Both are sent to a separate S3-compatible store that production can add to, and not read or delete
+  from, and a release stops if they do not arrive. A backup is checked against the security archive
+  before any of it is decrypted or run. It counts as verified, and its local copy may be deleted, only
+  once somebody outside production has read it and signed for it. Each one is recorded with the
+  certificate it was encrypted for. A release backs up again after it has migrated. The operator is told
+  when none has left the host for 26 hours, or none was verified for 52.
+  **Operators:** `scripts/pilot/backup.sh` and `deploy.sh` now need `WITNESS_BACKUP_CERTIFICATE` and the
+  `WITNESS_BACKUP_STORE_…` settings, and `WITNESS_BACKUP_VERIFIER_KEYS` before local copies are ever
+  deleted. `restore.sh` needs the private key and the archive's recovery credentials, and unencrypted
+  older dumps are refused. An older release cannot recover a database once this one's scripts have
+  backed it up. No store is provisioned. Migration `20261227180000_database_backups` is additive
+  ([runbook](docs/operations/BACKUP_LIFECYCLE.md)).
+- Uploading a recording, document or image to evidence works again. The limit on the parts of a form
+  refused every one with "Too many parts", and refused a resource when all of its fields were filled in.
+- Backup and recovery of stored files. Files in an S3-compatible file store are copied every night,
+  encrypted, to a store that production can only add to. Each copy has a key of its own, which goes
+  with the file's record, so a file that was erased does not come back and its copy cannot be opened
+  once the database backups from before it have ended. A recovery compares every file to the recovered
+  database and brings back those that are gone. **Operators:** where files are not in the database, the
+  backup store needs a fourth bucket, `<bucket>-files`, and the nightly backup fails until every file
+  has a copy. Migration `20261227210000_file_copies` adds two tables and a column
+  ([runbook](docs/operations/STORED_FILE_RECOVERY.md)).
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).
   Help from Witness staff for someone who has lost every sign-in is required and not yet built.

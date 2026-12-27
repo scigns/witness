@@ -1,49 +1,89 @@
 #!/usr/bin/env bash
-#
-# Back up the Witness system of record.
-#
-# Only PostgreSQL is backed up, and that is the whole point of ADR-0011: the
-# graph and search projections are rebuildable from the event log, so copying
-# them would cost storage and buy nothing. If this file restores, Witness
-# restores.
-#
-# Writes a custom-format dump (compressed, and restorable table by table) plus
-# a SHA-256 checksum beside it. A backup nobody can verify is a hypothesis.
-#
-#   DATABASE_URL=... scripts/ops/backup.sh /var/backups/witness
-#
 set -euo pipefail
+#
+# Backs up Witness's own database, the system of record. It never touches the
+# disk unencrypted. Whoever has WITNESS_BACKUP_CERTIFICATE can encrypt; only the
+# private key that belongs to it, which is kept off this host, can decrypt.
+#
+# Only PostgreSQL is backed up, and that is the point of ADR-0011: the graph
+# and search projections are rebuildable from the event log. Files kept
+# in S3 (copy-files.sh) and the identity provider are separate.
+#
+# What was written is then recorded in the database, and so in the security
+# archive, with the certificate it is encrypted for: restore.sh accepts nothing
+# else. This leaves the backup on
+# this host. send-backups.sh sends it off.
+#
+#   DATABASE_URL=... scripts/ops/backup.sh <destination-directory>
+#   WITNESS_COMPOSE=1 scripts/ops/backup.sh <destination-directory>
+#
+# With WITNESS_BACKUP_ALSO_INTO the very same dump is restored into that empty
+# database as well, for the rehearsal in scripts/pilot/deploy.sh. Nobody here
+# could decrypt the file to do that.
 
-DESTINATION="${1:-}"
+DESTINATION="${1:?usage: $0 <destination-directory>}"
+# shellcheck disable=SC2034 # Used by identity-common.sh.
+ONLY_WITNESS=1
+# shellcheck source=scripts/ops/identity-common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/identity-common.sh"
 
-if [[ -z "${DESTINATION}" ]]; then
-  echo "usage: DATABASE_URL=... $0 <destination-directory>" >&2
-  exit 2
+CERTIFICATE="$(setting WITNESS_BACKUP_CERTIFICATE)"
+if [[ -z "$CERTIFICATE" ]] || ! openssl x509 -in "$CERTIFICATE" -noout -checkend 0 >/dev/null 2>&1; then
+  echo "WITNESS_BACKUP_CERTIFICATE must be the file of a certificate that is still valid. A" >&2
+  echo "backup holds everything anyone said in a session, so none is made without." >&2
+  exit 1
+fi
+if ! openssl x509 -in "$CERTIFICATE" -noout -checkend $((30 * 86400)) >/dev/null; then
+  echo "WARNING: the backup certificate runs out within 30 days, and backups stop then." >&2
 fi
 
-if [[ -z "${DATABASE_URL:-}" ]]; then
-  echo "DATABASE_URL is required. Take it from the deployment's secret store, never a file in the repository." >&2
-  exit 2
+mkdir -p "$DESTINATION"
+chmod 700 "$DESTINATION"
+umask 077
+ARCHIVE="${DESTINATION}/witness-$(date -u +%Y%m%dT%H%M%SZ).dump.cms"
+[[ ! -e "$ARCHIVE" ]] || { echo "$ARCHIVE exists already" >&2; exit 1; }
+WORK="$(mktemp -d)"
+clean_up() {
+  rm -f -- "${ARCHIVE:?}.tmp"
+  rm -f -- "${WORK:?}/dump"
+  rmdir -- "${WORK:?}"
+}
+trap clean_up EXIT
+
+# The dump goes two ways at once: to be encrypted, and to be read to its end.
+# This establishes that it is readable. Only a restoration proves recovery.
+mkfifo "$WORK/dump"
+if [[ -n "${WITNESS_BACKUP_ALSO_INTO:-}" ]]; then
+  # shellcheck disable=SC2016 # Expanded inside the container only.
+  "${PG[@]}" sh -c 'pg_restore --exit-on-error --no-owner -U "$POSTGRES_USER" -d "$1"' \
+    sh "$WITNESS_BACKUP_ALSO_INTO" <"$WORK/dump" &
+else
+  "${PG[@]}" pg_restore --file=/dev/null <"$WORK/dump" &
 fi
+READER=$!
 
-mkdir -p "${DESTINATION}"
-
-STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-ARCHIVE="${DESTINATION}/witness-${STAMP}.dump"
-
-# --format=custom so a restore can be selective and parallel.
+WRITTEN=1
+# --format=custom so a restore can be selective.
 # --no-owner so the dump restores under whatever role the target uses; the
 # pilot's application role is not a superuser and should not have to be.
-pg_dump "${DATABASE_URL}" \
-  --format=custom \
-  --no-owner \
-  --file="${ARCHIVE}"
+"${PG[@]}" pg_dump "${WITNESS[@]}" --format=custom --no-owner </dev/null |
+  tee "$WORK/dump" |
+  openssl cms -encrypt -binary -stream -aes-256-gcm -outform DER -recip "$CERTIFICATE" \
+    >"${ARCHIVE}.tmp" || WRITTEN=""
+READ=1
+wait "$READER" || READ=""
+[[ -n "$WRITTEN" && -n "$READ" && -s "${ARCHIVE}.tmp" ]] || {
+  echo "The backup could not be taken whole, so there is none" >&2
+  exit 1
+}
 
-sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
+SHA256="$(sha256sum "${ARCHIVE}.tmp" | cut -d' ' -f1)"
+CERTIFICATE_ID="$(certificate_id "$CERTIFICATE")"
+RECORDED="$(record_backup witness_backup "$(ask WITNESS <<<'SELECT gen_random_uuid()')" "$SHA256" "$CERTIFICATE_ID")"
+mv -- "${ARCHIVE}.tmp" "$ARCHIVE"
+(cd "$DESTINATION" && printf '%s  %s\n' "$SHA256" "$(basename "$ARCHIVE")" >"$(basename "$ARCHIVE").sha256")
 
-SIZE="$(du -h "${ARCHIVE}" | cut -f1)"
-echo "Wrote ${ARCHIVE} (${SIZE})"
+echo "Wrote ${ARCHIVE} ($(du -h "$ARCHIVE" | cut -f1)), encrypted"
 echo "Checksum ${ARCHIVE}.sha256"
-echo
-echo "A backup is not a backup until it has been restored. See scripts/ops/restore.sh"
-echo "and the quarterly recovery drill in docs/operations/PILOT_OPERATIONS.md."
+echo "Encrypted for certificate ${CERTIFICATE_ID}"
+warn_unless_recorded "$RECORDED"

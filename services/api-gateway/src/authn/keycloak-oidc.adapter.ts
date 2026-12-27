@@ -247,6 +247,7 @@ export class KeycloakOidcAdapter extends IdentityProviderPort {
       name: typeof payload['name'] === 'string' ? payload['name'] : null,
       authenticatedAt:
         typeof payload['auth_time'] === 'number' ? new Date(payload['auth_time'] * 1000) : null,
+      sessionId: typeof payload['sid'] === 'string' ? payload['sid'] : null,
     };
   }
 }

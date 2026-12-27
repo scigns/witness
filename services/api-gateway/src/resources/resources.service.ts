@@ -17,6 +17,7 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   PayloadTooLargeException,
   ServiceUnavailableException,
@@ -44,6 +45,7 @@ import type {
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
+import { describeFailure } from '../observability/safe-error.js';
 import { validateUploadMetadata } from '../storage/upload-metadata.js';
 import { StoragePort } from '../storage/storage.port.js';
 import { assertStorageOwnership, resolveStoredContent } from '../storage/storage.service.js';
@@ -73,6 +75,8 @@ type ResourceRow = Awaited<ReturnType<PrismaService['resource']['findFirstOrThro
 
 @Injectable()
 export class ResourcesService {
+  private readonly logger = new Logger(ResourcesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(StoragePort) private readonly storage: StoragePort | null,
@@ -180,6 +184,7 @@ export class ResourcesService {
       createdAt: now,
     });
 
+    const checksumSha256 = createHash('sha256').update(file.buffer).digest('hex');
     let reservation;
     try {
       reservation = await this.storageQuota.reserve({
@@ -196,7 +201,7 @@ export class ResourcesService {
               metadata.agendaItemId ?? null,
               file.originalname,
               file.mimetype,
-              createHash('sha256').update(file.buffer).digest('hex'),
+              checksumSha256,
             ]),
           )
           .digest('hex'),
@@ -226,7 +231,7 @@ export class ResourcesService {
         resource,
         outcome.event,
         now,
-        { content: storageKey === null ? file.buffer : null, storageKey },
+        { content: storageKey === null ? file.buffer : null, storageKey, checksumSha256 },
         reservation,
       );
     } catch (error) {
@@ -317,13 +322,19 @@ export class ResourcesService {
       await tx.resource.delete({ where: { id: resourceId } });
       await appendAuditEvent(tx, 'resource', resourceId, event, now);
     });
+    // Again: a recovery of lost files may have put it back until the record was gone.
+    if (row.storageKey !== null) {
+      await this.storage?.delete(row.storageKey).catch((error: unknown) => {
+        this.logger.warn(`Resource ${resourceId}: its file may remain: ${describeFailure(error)}`);
+      });
+    }
   }
 
   private async persist(
     resource: Resource,
     event: PendingAuditEvent,
     at: Date,
-    storage?: { content: Buffer | null; storageKey: string | null },
+    storage?: { content: Buffer | null; storageKey: string | null; checksumSha256: string },
     reservation?: StorageReservation,
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
@@ -344,6 +355,7 @@ export class ResourcesService {
           sizeBytes: resource.sizeBytes,
           content: storage?.content ?? null,
           storageKey: storage?.storageKey ?? null,
+          checksumSha256: storage?.checksumSha256 ?? null,
           externalUrl: resource.externalUrl,
           uploadedById: resource.uploadedById,
           createdAt: resource.createdAt,

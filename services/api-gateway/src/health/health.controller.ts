@@ -21,6 +21,7 @@ import { Controller, Get, Header, HttpCode, Inject } from '@nestjs/common';
 import type { HealthComponent, HealthResponse } from '@witness/contracts';
 import type { WitnessConfig } from '@witness/config';
 
+import { IdentityProviderGate } from '../identity-provider/identity-provider-gate.js';
 import { AccessGate } from '../infrastructure/access-gate.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { BUILD_INFO } from '../build-info.js';
@@ -55,6 +56,7 @@ export class HealthController {
     private readonly knowledgeGraph: KnowledgeGraphQueryService,
     @Inject(WITNESS_CONFIG) private readonly config: WitnessConfig,
     private readonly gate: AccessGate,
+    private readonly identityProvider: IdentityProviderGate,
   ) {}
 
   /** Liveness. Deliberately does no I/O. */
@@ -152,6 +154,10 @@ export class HealthController {
       // honest fallback rather than assumed away.
       return { status: 'down', detail: 'OIDC_ISSUER is not configured' };
     }
+
+    // It may answer, and still be an old copy that nobody may sign in through.
+    const { problem } = this.identityProvider;
+    if (problem !== null) return { status: 'down', detail: `Sign-in is closed. ${problem}` };
 
     const started = Date.now();
     try {

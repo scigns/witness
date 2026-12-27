@@ -43,7 +43,7 @@ ones it cannot start without:
 `WITNESS_WEB_HOST`, `WITNESS_API_HOST`, `WITNESS_OIDC_HOST`,
 `OIDC_PUBLIC_URL`, `WITNESS_ACME_EMAIL`, `POSTGRES_PASSWORD`,
 `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD`, `KEYCLOAK_DB_USER`,
-`KEYCLOAK_DB_PASSWORD`, `WITNESS_REALM_SEED_PASSWORD`, `WITNESS_ENVIRONMENT_ID`,
+`KEYCLOAK_DB_PASSWORD`, `WITNESS_ENVIRONMENT_ID`,
 `WITNESS_OPERATOR_ALERT_EMAIL` and the `WITNESS_SECURITY_ARCHIVE_…` settings
 ([release gates](DATABASE_RELEASE_GATES.md#setting-up-the-archive)).
 
@@ -169,10 +169,9 @@ subcommand at a time and confirm health before the next; each is independent
 and the script exits non-zero without overwriting `.env` if a step's health
 check fails.
 
-`WITNESS_REALM_SEED_PASSWORD` only backs the two disposable dev-test accounts
-in the realm import (`witness-dev-tester`, `witness-dev-unknown`) — updating
-it in `.env` is enough; it takes effect on the next fresh init and needs no
-live action for a running instance.
+The two test accounts (`witness-dev-tester`, `witness-dev-unknown`) are only in
+the development stack. An older installation may still have them: delete them at
+Keycloak, or it cannot be [enrolled](IDENTITY_PROVIDER_RECOVERY.md#setting-it-up).
 
 **Not covered by the script** — needs a human with Cloudflare account access:
 the tunnel credentials (`deployments/cloud-managed/cloudflared/credentials.json`).
@@ -194,14 +193,18 @@ make pilot-backup                    # writes to ~/witness-backups by default
 BACKUP_DIR=/path scripts/pilot/backup.sh /path
 ```
 
-`scripts/pilot/backup.sh` is `scripts/ops/backup.sh` adapted for this compose
-topology: Postgres has no published port (reachable only from the compose
-network, by design), so it runs `pg_dump` through `docker compose exec`
-instead of a direct `DATABASE_URL` connection. It writes separate custom-format
-Witness and Keycloak dumps, each with a SHA-256 checksum beside it. The Witness
-pair remains compatible with the existing application backup/restore flow;
-Keycloak restoration is a separate procedure and is not handled by
-`scripts/ops/restore.sh`.
+`scripts/pilot/backup.sh` first sends copies of [stored files](STORED_FILE_RECOVERY.md) that are not
+in the database. Then it backs up both databases through their container,
+because Postgres has no published port. Each backup is only ever written
+encrypted, with a SHA-256 checksum beside it, and is then sent to a store off this
+host ([how, and what to do when it fails](BACKUP_LIFECYCLE.md)). It fails without
+`WITNESS_BACKUP_CERTIFICATE` and `WITNESS_BACKUP_STORE_…`. Old copies are deleted
+only once somebody outside production has verified the one in the store.
+
+Keep any older `witness-*.dump` or `keycloak-*.dump` until
+`scripts/ops/confirm-backups.sh` succeeds for the new ones, and delete it then: it
+holds everybody's words or credentials, unencrypted, and can no longer be restored
+with these scripts. `backup-status.sh` reports it.
 
 Under ADR-0011 the graph and search projections
 are rebuildable from the event log; copying them costs storage and buys nothing.
@@ -235,9 +238,8 @@ find one on `$PATH` even where it is installed:
 ~/witness-backups/backup.log 2>&1
 ```
 
-Keep a copy off the node it came from, and encrypt it at rest — it contains
-everything anyone said in a session. Neither is automatic yet. How long each is
-kept, and how it is encrypted, is [proposed](BACKUP_LIFECYCLE.md).
+Encrypting it and sending it off the node are part of that script. How long each
+copy is kept is [proposed](BACKUP_LIFECYCLE.md), and no store is provisioned yet.
 
 ## Backup status
 
@@ -268,7 +270,7 @@ in this document is what to do once it says something isn't.
 ## Restore
 
 ```bash
-DATABASE_URL=… scripts/ops/restore.sh /var/backups/witness/witness-….dump
+WITNESS_COMPOSE=1 scripts/ops/restore.sh <witness-….dump.cms> <private-key.pem>
 ```
 
 The script verifies the checksum and then **refuses** to restore over a database

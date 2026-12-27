@@ -18,7 +18,8 @@ export class AttachmentUploadInterceptor implements NestInterceptor {
         fileSize: config.maxEvidenceAttachmentMb * 1024 * 1024,
         files: 1,
         fields: 0,
-        parts: 1,
+        // The end of the last part counts as well. The two above allow one file only.
+        parts: 2,
       },
     });
     this.delegate = new Interceptor();

@@ -3,7 +3,7 @@ import nodemailer from 'nodemailer';
 
 import type { WitnessConfig } from '@witness/config';
 
-import type { ServiceState } from '../observability/operator-alerts.service.js';
+import type { OperatorAlert } from '../observability/operator-alerts.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 
 export interface InvitationMail {
@@ -26,7 +26,7 @@ export interface WorkspaceInvitationMail {
 }
 
 /** The subject, and then what it says. */
-const OPERATOR_ALERTS: Readonly<Record<ServiceState, readonly [string, ...string[]]>> = {
+const OPERATOR_ALERTS: Readonly<Record<OperatorAlert, readonly [string, ...string[]]>> = {
   closed: [
     'Witness has closed itself',
     'Witness answers nobody at the moment, because it cannot vouch for its database: the security',
@@ -37,6 +37,36 @@ const OPERATOR_ALERTS: Readonly<Record<ServiceState, readonly [string, ...string
     'Witness cannot reach its security archive',
     'Witness still answers. If this lasts it closes itself, after the time that is configured.',
     'Until then nobody is told that a revocation, a withdrawal or a deletion is final.',
+  ],
+  sign_in_closed: [
+    'Nobody can sign in to Witness',
+    'The identity provider cannot be relied on: its database is not the current one, was restored',
+    'and not reconciled, or cannot be reached. The log of the API says which. Whoever is signed in',
+    'already goes on. There is no way to open it by force.',
+  ],
+  backups_overdue: [
+    'No backup of Witness has left its host for more than a day',
+    'Witness still answers. If its host were lost now, everything since the last backup would be',
+    'lost too. Look at what scripts/pilot/backup.sh said when it last ran, or whether it ran.',
+  ],
+  backups_unverified: [
+    'Nobody has verified a recent backup of Witness',
+    'Witness still answers, and its backups leave the host. Nobody outside production has read one',
+    'from the last two days to its end and signed for it, so nobody knows that they can be used.',
+    'Look at what inspect-backups.js said where the backups are looked after, or whether it ran.',
+  ],
+  backups_current: [
+    'Backups of Witness leave its host and are verified again',
+    'Both databases have one from the last day off the host, and a recent one that was verified.',
+  ],
+  files_not_copied: [
+    'Not every stored file of Witness has a copy off its host',
+    'Witness still answers. A recording or document may be gone from the file store already, or',
+    'would be lost with it. Look at what scripts/pilot/backup.sh said when it last ran.',
+  ],
+  files_copied: [
+    'Every stored file of Witness has a copy off its host again',
+    'Each was seen in the file store in the last day, and has an encrypted copy elsewhere.',
   ],
   open: ['Witness is open again', 'Its database is vouched for, and the archive has everything.'],
 };
@@ -127,15 +157,19 @@ export class MailerService {
   /** To whoever runs this installation. It names the installation and nothing in it. */
   async sendOperatorAlert(
     to: string,
-    { environment, state }: { readonly environment: string; readonly state: ServiceState },
+    { environment, state }: { readonly environment: string; readonly state: OperatorAlert },
   ): Promise<{ readonly messageId: string | null }> {
     const [subject, ...text] = OPERATOR_ALERTS[state];
     return this.send({
       to,
       subject: `[${environment}] ${subject}`,
-      text: [...text, '', 'See docs/operations/DATABASE_RELEASE_GATES.md, "When it closes".'].join(
-        '\n',
-      ),
+      text: [
+        ...text,
+        '',
+        state.startsWith('backups_')
+          ? 'See docs/operations/BACKUP_LIFECYCLE.md, "When it fails".'
+          : 'See docs/operations/DATABASE_RELEASE_GATES.md, "When it closes".',
+      ].join('\n'),
     });
   }
 

@@ -64,6 +64,7 @@ import { ConcurrencyLimiter } from './infrastructure/concurrency-limiter.js';
 import { AccessGate, AccessGateMiddleware } from './infrastructure/access-gate.js';
 import { JobRecoveryService } from './infrastructure/job-recovery.service.js';
 import { ConfirmedChangesInterceptor } from './security-journal/confirmed-changes.interceptor.js';
+import { IdentityProviderGate } from './identity-provider/identity-provider-gate.js';
 import { SecurityJournalService } from './security-journal/security-journal.service.js';
 import { OperatorAlertsService } from './observability/operator-alerts.service.js';
 import { PrismaService } from './infrastructure/prisma.service.js';
@@ -216,6 +217,7 @@ import { MailerService } from './infrastructure/mailer.js';
     PrismaService,
     AccessGate,
     SecurityJournalService,
+    IdentityProviderGate,
     { provide: APP_INTERCEPTOR, useClass: ConfirmedChangesInterceptor },
     OperatorAlertsService,
     JobRecoveryService,
@@ -354,13 +356,21 @@ import { MailerService } from './infrastructure/mailer.js';
     },
     {
       provide: AuthenticationService,
-      inject: [PrismaService, IdentityProviderPort, SessionService, WITNESS_CONFIG, SignInsService],
+      inject: [
+        PrismaService,
+        IdentityProviderPort,
+        SessionService,
+        WITNESS_CONFIG,
+        SignInsService,
+        IdentityProviderGate,
+      ],
       useFactory: (
         prisma: PrismaService,
         identityProvider: IdentityProviderPort,
         sessions: SessionService,
         config: WitnessConfig,
         signIns: SignInsService,
+        gate: IdentityProviderGate,
       ): AuthenticationService =>
         new AuthenticationService(
           prisma,
@@ -369,6 +379,7 @@ import { MailerService } from './infrastructure/mailer.js';
           config.oidcRedirectUri,
           config.sessionTtlMinutes,
           signIns,
+          gate,
         ),
     },
   ],

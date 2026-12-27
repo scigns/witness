@@ -56,6 +56,8 @@ export async function rehearseRecovery(
       maxLagMinutes: 15,
     };
     const archive = new DirectoryArchive(folder);
+    // The new archive knows of no backup, and this one was taken just now.
+    await db.restoredBackup.deleteMany();
     await db.securityJournalState.update({
       where: { id: 1 },
       data: {

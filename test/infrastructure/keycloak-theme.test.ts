@@ -14,6 +14,40 @@ const realm = readFileSync(
   'utf8',
 );
 
+describe('the realm that every deployment starts with', () => {
+  const pilot = readFileSync(
+    fileURLToPath(
+      new URL('../../deployments/cloud-managed/docker-compose.pilot.yml', import.meta.url),
+    ),
+    'utf8',
+  );
+
+  it('has nobody in it, and no deployment mounts the test accounts', () => {
+    expect(JSON.parse(realm)).not.toHaveProperty('users');
+    expect(realm).not.toMatch(/password"\s*:|SEED/u);
+    expect(pilot).not.toMatch(/keycloak-dev|SEED/u);
+  });
+
+  it('asks for the second factor before a password is reset, and never replaces it', () => {
+    interface Flow {
+      alias: string;
+      authenticationExecutions: { authenticator?: string; requirement: string }[];
+    }
+    const { authenticationFlows } = JSON.parse(realm) as { authenticationFlows: Flow[] };
+    const steps = authenticationFlows
+      .find(({ alias }) => alias === 'Reset - Conditional OTP')!
+      .authenticationExecutions.map(({ authenticator, requirement }) => [
+        authenticator,
+        requirement,
+      ]);
+    expect(steps).toEqual([
+      ['conditional-user-configured', 'REQUIRED'],
+      ['auth-otp-form', 'REQUIRED'],
+    ]);
+    expect(realm).not.toContain('reset-otp');
+  });
+});
+
 describe('Witness Keycloak login theme', () => {
   it('extends the base Keycloak theme rather than replacing templates', () => {
     expect(properties).toContain('parent=keycloak.v2');

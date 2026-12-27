@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Deploys the current checkout to the pilot host: pull approved artifacts -> back up -> rehearse
-# restoring that backup -> stop the API -> migrate -> check -> recreate -> health check -> smoke test, with an automatic rollback of the running
+# restoring that backup -> stop the API -> migrate -> check -> recreate -> health check -> smoke test ->
+# back up again and rehearse that one, with an automatic rollback of the running
 # containers if the health check fails after recreation. Database migrations
 # are never reversed automatically. Release approval requires a rehearsal of
 # previous-image compatibility with both the upgraded schema and candidate writes.
@@ -49,6 +50,11 @@ export WITNESS_WEB_IMAGE="$CANDIDATE_WEB_IMAGE"
 export WITNESS_VERSION="$VERSION"
 export WITNESS_BUILD_ID="$COMMIT"
 
+identity_database() {
+  local name
+  name="$(awk -F= '$1 == "KEYCLOAK_DB" { value = $2 } END { print value }' "$ENV_FILE")"
+  printf '%s' "${name:-keycloak}"
+}
 log() { echo "[deploy] $*"; }
 record() { echo "$(date -u +%FT%TZ) commit=${COMMIT} result=$1" >>"$HISTORY_FILE"; }
 
@@ -89,35 +95,75 @@ drop_rehearsal() {
     'dropdb --if-exists --force -U "$POSTGRES_USER" "$1"' sh "$REHEARSAL_DB" </dev/null
 }
 
-# Proves, on a copy, that the backup just taken can be restored, migrated and
-# recovered by this release, and that the image to fall back to can serve what the
+# What the security archive does not know of yet: `database`, `identity`, both, or
+# nothing. An installation that has the archive already, and is from before its
+# identity provider was enrolled as well, lacks only the second.
+not_enrolled() {
+  # shellcheck disable=SC2016
+  "${COMPOSE[@]}" exec -T postgres sh -c \
+    'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT to_regclass('public.security_journal_state') IS NOT NULL AS journal,
+  to_regclass('public.identity_provider_state') IS NOT NULL AS provider \gset
+\if :journal
+  SELECT 'database' FROM security_journal_state WHERE environment IS NULL OR segment = 0;
+\else
+  \echo database
+\endif
+\if :provider
+  SELECT 'identity' FROM identity_provider_state WHERE binding IS NULL OR NOT settled;
+\else
+  \echo identity
+\endif
+SQL
+}
+
+# shellcheck disable=SC2016
+make_rehearsal() {
+  drop_rehearsal && "${COMPOSE[@]}" exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" "$1"' sh \
+    "$REHEARSAL_DB" </dev/null
+}
+
+# Proves, on a copy, that the backup just taken can be migrated and recovered by
+# this release, and that the image to fall back to can serve what the
 # migrations leave (docs/operations/DATABASE_RELEASE_GATES.md). The database in
 # use is not touched, and the copy is dropped whatever happens.
+# shellcheck disable=SC2016 # Expanded inside the container only.
+ON_COPY='
+  DATABASE_URL="$(node -e "const u = new URL(process.env.DATABASE_URL); u.pathname = process.argv[1]; console.log(u.href)" "$1")"
+  export DATABASE_URL
+'
 # shellcheck disable=SC2016
-rehearse_restoration() {
-  local archive="$1"
-  local on_copy='
-    DATABASE_URL="$(node -e "const u = new URL(process.env.DATABASE_URL); u.pathname = process.argv[1]; console.log(u.href)" "$1")"
-    export DATABASE_URL
-  '
-  drop_rehearsal || return 1
-  "${COMPOSE[@]}" exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" "$1"' sh "$REHEARSAL_DB" \
-    </dev/null || return 1
-  "${COMPOSE[@]}" exec -T postgres sh -c \
-    'pg_restore --exit-on-error --no-owner -U "$POSTGRES_USER" -d "$1"' sh "$REHEARSAL_DB" \
-    <"$archive" || return 1
-  in_api api sh -euc "$on_copy"'
+recover_copy() {
+  in_api api sh -euc "$ON_COPY"'
     node node_modules/prisma/build/index.js migrate deploy
     node dist/operations/rehearse-recovery.js
-  ' sh "$REHEARSAL_DB" </dev/null || return 1
+  ' sh "$REHEARSAL_DB" </dev/null
+}
+
+rehearse_restoration() {
+  recover_copy || return 1
   write_image_override "$RECOVERY_API_IMAGE" "$RECOVERY_WEB_IMAGE"
-  if ! in_api api sh -euc "$on_copy"'node dist/operations/check-database.js --migrations' \
+  if ! in_api api sh -euc "$ON_COPY"'node dist/operations/check-database.js --migrations' \
     sh "$REHEARSAL_DB" </dev/null; then
     log "the recovery image cannot serve the migrated database; approve a recovery manifest with the same migrations" >&2
     return 1
   fi
   write_image_override "$CANDIDATE_API_ID" "$CANDIDATE_WEB_ID"
   drop_rehearsal
+}
+
+# The database as this release left it, backed up, and that very backup restored
+# and recovered on a copy. The one from before the migration stays as well.
+backup_after_migration() {
+  local to="$EVIDENCE_DIR/migrated"
+  REHEARSING=1
+  make_rehearsal || return 1
+  WITNESS_BACKUP_ALSO_INTO="$REHEARSAL_DB" WITNESS_BACKUP_WITHOUT_FILES=1 bash scripts/pilot/backup.sh "$to" || return 1
+  bash scripts/ops/backup-status.sh "$to" 1 || return 1
+  recover_copy || return 1
+  drop_rehearsal || return 1
+  REHEARSING=""
+  echo "migrated_restoration=rehearsed" >>"$EVIDENCE_DIR/manifest.txt"
 }
 
 rollback() {
@@ -217,15 +263,29 @@ printf 'candidate_sha=%s\nprevious_sha=%s\nprevious_version=%s\nprevious_api_ima
 cp services/api-gateway/prisma/schema.prisma "$EVIDENCE_DIR/candidate-schema.prisma"
 find services/api-gateway/prisma/migrations -name migration.sql -exec sha256sum {} + > "$EVIDENCE_DIR/candidate-migrations.sha256"
 
-log "taking immediate Witness and identity database backups"
-bash scripts/pilot/backup.sh "$EVIDENCE_DIR"
-bash scripts/ops/backup-status.sh "$EVIDENCE_DIR" 1
+NOT_ENROLLED="$(not_enrolled)"
+if [[ -n "$NOT_ENROLLED" && -z "${WITNESS_FIRST_ENROLMENT:-}" ]]; then
+  log "the security archive does not know of this installation's ${NOT_ENROLLED//$'\n'/ and }. Set WITNESS_FIRST_ENROLMENT to the name of this environment (docs/operations/DATABASE_RELEASE_GATES.md). Nothing in production has changed." >&2
+  record "not_enrolled"
+  exit 1
+fi
+
+log "taking immediate Witness and identity database backups, encrypted, and sending them off this host"
+# Nobody here can decrypt a backup. So the same dump goes into the copy that the
+# rehearsal uses, while it is being encrypted.
+REHEARSING=1
+export WITNESS_BACKUP_IMAGE="$CANDIDATE_API_ID"
+if ! { make_rehearsal && WITNESS_BACKUP_ALSO_INTO="$REHEARSAL_DB" WITNESS_BACKUP_WITHOUT_FILES=1 bash scripts/pilot/backup.sh "$EVIDENCE_DIR" &&
+  bash scripts/ops/backup-status.sh "$EVIDENCE_DIR" 1; }; then
+  log "the backup failed; refusing to migrate. Nothing in production has changed." >&2
+  record "backup_failed"
+  exit 1
+fi
 # Object recovery is a release gate required before WITNESS_APPROVED_RELEASE_SHA
 # is recorded. These dumps do not protect R2.
 
 log "rehearsing the restoration of this backup"
-REHEARSING=1
-if ! rehearse_restoration "$(find "$EVIDENCE_DIR" -maxdepth 1 -name 'witness-*.dump' | sort | tail -n 1)"; then
+if ! rehearse_restoration; then
   log "the rehearsal failed; refusing to migrate. Nothing in production has changed." >&2
   record "rehearsal_failed"
   exit 1
@@ -243,25 +303,42 @@ if ! in_api api node node_modules/prisma/build/index.js migrate deploy; then
   record "migration_failed"
   exit 1
 fi
-# Only the first release with a security archive, and only when this environment
-# is named for it. This script saw the API answer on this very database moments
-# ago, which is what says that it is the one in use and not a copy.
-if [[ -n "${WITNESS_FIRST_ENROLMENT:-}" ]]; then
-  log "enrolling the database with the security archive as ${WITNESS_FIRST_ENROLMENT}"
+# Only the first release with a security archive, or the first that enrols the
+# identity provider as well, and only when this environment is named for it. This
+# script saw the API answer on this very database moments ago, which is what says
+# that it is the one in use and not a copy.
+if [[ -n "$NOT_ENROLLED" ]]; then
+  log "enrolling the ${NOT_ENROLLED//$'\n'/ and } with the security archive as ${WITNESS_FIRST_ENROLMENT}"
   # shellcheck disable=SC2016 # Expanded inside the container only.
   if ! in_api api sh -euc '
       [ "$WITNESS_ENVIRONMENT_ID" = "$1" ] || { echo "This is not the environment $1" >&2; exit 1; }
-      node dist/operations/enrol-database.js --describe >/tmp/enrolment.json
-      node dist/operations/enrol-database.js --in-use "$(node -p "JSON.parse(require(\"fs\").readFileSync(\"/tmp/enrolment.json\")).lastActivity")"
-    ' sh "$WITNESS_FIRST_ENROLMENT" </dev/null; then
+      last() { node -p "JSON.parse(require(\"fs\").readFileSync(\"$1\")).lastActivity"; }
+      case "$3" in *database*)
+        node dist/operations/enrol-database.js --describe >/tmp/enrolment.json
+        node dist/operations/enrol-database.js --in-use "$(last /tmp/enrolment.json)" ;;
+      esac
+      case "$3" in *identity*)
+        # In the same server, with the rights to make a role there.
+        WITNESS_IDENTITY_ADMIN_DATABASE_URL="$(node -e "const u = new URL(process.env.DATABASE_URL); u.pathname = process.argv[1]; u.search = \"\"; console.log(u.href)" "$2")"
+        export WITNESS_IDENTITY_ADMIN_DATABASE_URL
+        node dist/operations/enrol-identity.js --describe >/tmp/identity.json
+        node dist/operations/enrol-identity.js --in-use "$(last /tmp/identity.json)" ;;
+      esac
+    ' sh "$WITNESS_FIRST_ENROLMENT" "$(identity_database)" "$NOT_ENROLLED" </dev/null; then
     log "enrolment failed. The API stays stopped. See docs/operations/DATABASE_RELEASE_GATES.md" >&2
     record "enrolment_failed"
     exit 1
   fi
-  # The one taken before cannot be recovered: nothing knows what followed it.
-  log "taking the first backup that can be recovered"
-  mkdir -p "$EVIDENCE_DIR/enrolled"
-  bash scripts/pilot/backup.sh "$EVIDENCE_DIR/enrolled"
+  # Before anybody is served: what was taken before is no longer enough for what
+  # was enrolled only now.
+  log "taking the first backup that can be recovered after this"
+  # The API is stopped, so nothing else tells the archive about it.
+  if ! { WITNESS_BACKUP_CONFIRM_LATER=1 backup_after_migration &&
+    in_api api node dist/operations/ship-journal.js </dev/null; }; then
+    log "that backup failed. The API stays stopped. See docs/operations/BACKUP_LIFECYCLE.md" >&2
+    record "backup_failed"
+    exit 1
+  fi
 fi
 if ! in_api api node dist/operations/check-database.js; then
   log "the database may not be served as it is. The API stays stopped. See docs/operations/DATABASE_RELEASE_GATES.md" >&2
@@ -284,5 +361,16 @@ if ! curl -fsS --max-time 10 "${WEB_URL}/api/build-identity" | python3 -c 'impor
 fi
 curl -fsS --max-time 10 -o /dev/null -w '' "${WEB_URL}/" || rollback
 
+if [[ -z "$NOT_ENROLLED" ]]; then
+  log "backing up the migrated database, and rehearsing the restoration of that"
+  if ! backup_after_migration; then
+    log "THE RELEASE IS SERVED, AND ITS BACKUP FAILED. The one from before it, in $EVIDENCE_DIR, can still be recovered with this release. Find out why, and run scripts/pilot/backup.sh." >&2
+    record "success_without_backup"
+    exit 1
+  fi
+fi
+
 log "deploy succeeded"
 record "success"
+log "both backups are uploaded, and verified by nobody yet. Keep $EVIDENCE_DIR and what there was before until this succeeds:"
+log "  WITNESS_COMPOSE=1 bash scripts/ops/confirm-backups.sh $EVIDENCE_DIR"

@@ -43,6 +43,9 @@ const maybe = z.string().nullable();
 const at = z.string().datetime({ offset: true });
 const maybeAt = at.nullable();
 
+/** `certificate_sha256` is null, or missing, for one from before it was written down. */
+const backup = z.object({ sha256: text, taken_at: at, certificate_sha256: maybe.optional() });
+
 /** What each kind says of a thing that is still there. Unknown kinds are refused. */
 export const DETAIL = {
   credential: z.object({ provider: text, provider_subject: text, retired_at: at }),
@@ -63,6 +66,19 @@ export const DETAIL = {
   }),
   account: z.object({ account_state: text }),
   notification: z.object({ destination_hash: maybe }),
+  /** Which copy of the provider's database was relied on. */
+  identity_provider: z.object({ binding: maybe, rules: maybe }),
+  provider_identity: z.object({
+    enabled: z.boolean(),
+    removed: z.boolean(),
+    address_hash: maybe,
+    second_factors: z.array(text),
+    second_factor_required: z.boolean(),
+    unsettled: z.boolean(),
+    changed_at: at,
+  }),
+  identity_backup: backup,
+  witness_backup: backup,
   organisation_membership: z.object({ state: text, identity_link_id: maybe }),
   workspace_membership: z.object({
     workspace_id: text,
@@ -207,6 +223,66 @@ export async function importRemovals(tx: Tx, changes: Changes): Promise<Set<stri
     skipDuplicates,
   });
   return learned;
+}
+
+/** Where one was written down twice, the second time says more. */
+function taken(changes: Changes, kind: 'witness_backup' | 'identity_backup') {
+  return changes.last(kind).flatMap(({ subject: id, detail }) => {
+    if (detail === null) return [];
+    const { sha256, taken_at, certificate_sha256: certificateSha256 = null } = detail;
+    return [{ id, sha256, takenAt: new Date(taken_at), certificateSha256 }];
+  });
+}
+
+/**
+ * The backups taken since, and whether this database is one of them. A file that
+ * nobody wrote down could have been made by anybody who has the certificate.
+ */
+export async function importBackups(tx: Tx, changes: Changes): Promise<void> {
+  for (const { id, ...backup } of taken(changes, 'witness_backup')) {
+    await tx.witnessBackup.upsert({ where: { id }, create: { id, ...backup }, update: backup });
+  }
+  const from = await tx.restoredBackup.findUnique({ where: { id: 1 } });
+  if (from === null) return;
+  if ((await tx.witnessBackup.count({ where: { sha256: from.sha256 } })) === 0) {
+    throw new EvidenceRefusedError(
+      'The security archive knows of no such backup as this database was restored from. It was ' +
+        'made by somebody else, or its record never arrived. Restore another one.',
+    );
+  }
+  await tx.restoredBackup.deleteMany();
+}
+
+/**
+ * What happened at the identity provider. Nobody signs in through it until it
+ * was reconciled with this database: `lastSegment` is the last that the archive
+ * had, and tells whether the provider's own database was in use until then.
+ */
+export async function importProvider(tx: Tx, changes: Changes, lastSegment: number): Promise<void> {
+  for (const { subject: id, detail } of changes.last('provider_identity')) {
+    if (detail === null) continue;
+    const data = {
+      enabled: detail.enabled,
+      removed: detail.removed,
+      addressHash: detail.address_hash,
+      secondFactors: detail.second_factors,
+      secondFactorRequired: detail.second_factor_required,
+      unsettled: detail.unsettled,
+      changedAt: new Date(detail.changed_at),
+    };
+    await tx.providerIdentity.upsert({ where: { id }, create: { id, ...data }, update: data });
+  }
+  for (const { id, ...backup } of taken(changes, 'identity_backup')) {
+    await tx.identityBackup.upsert({ where: { id }, create: { id, ...backup }, update: backup });
+  }
+  const last = changes.all('identity_provider').at(-1);
+  await tx.identityProviderState.update({
+    where: { id: 1 },
+    data: {
+      ...(last === undefined ? {} : { binding: last.binding, rules: last.rules }),
+      ...{ settled: false, recoveredFromSegment: lastSegment },
+    },
+  });
 }
 
 /**

@@ -20,6 +20,8 @@
 #   docker compose … run --rm api pnpm --filter @witness/api exec prisma migrate deploy
 #   docker compose … run --rm api node dist/operations/enrol-database.js --describe
 #   docker compose … run --rm api node dist/operations/enrol-database.js --in-use <lastActivity>
+#   … and the same with enrol-identity.js, once Keycloak has started and with
+#   -e WITNESS_IDENTITY_ADMIN_DATABASE_URL (docs/operations/IDENTITY_PROVIDER_RECOVERY.md)
 #   docker compose … run --rm -e WITNESS_BOOTSTRAP_… api pnpm bootstrap
 
 name: witness-pilot
@@ -82,7 +84,6 @@ services:
       WITNESS_OIDC_REDIRECT_URI: ${WITNESS_OIDC_REDIRECT_URI:?WITNESS_OIDC_REDIRECT_URI must be set}
       WITNESS_WEB_ORIGIN: ${WITNESS_WEB_ORIGIN:?WITNESS_WEB_ORIGIN must be set}
       WITNESS_OIDC_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-witness-api}
-      WITNESS_REALM_SEED_PASSWORD: ${WITNESS_REALM_SEED_PASSWORD:?WITNESS_REALM_SEED_PASSWORD must be set}
     volumes:
       - ../../infrastructure/docker/init/keycloak:/opt/keycloak/data/import:ro
       # Brand Book email theme (docs/brand/EMAIL_SYSTEM.md); selected by the
@@ -246,6 +247,9 @@ services:
       # Where the security journal goes, off this host. Nothing is served without
       # it (docs/operations/DATABASE_RELEASE_GATES.md). The credentials here may
       # only add and read. Those for a recovery never belong in this file.
+      # Keycloak's database, with a role that may only ask whether it is the current
+      # one (docs/operations/IDENTITY_PROVIDER_RECOVERY.md). enrol-identity.js makes it.
+      WITNESS_IDENTITY_DATABASE_URL: ${WITNESS_IDENTITY_DATABASE_URL:-}
       WITNESS_ENVIRONMENT_ID: ${WITNESS_ENVIRONMENT_ID:-}
       WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: ${WITNESS_SECURITY_ARCHIVE_SIGNING_KEY:-}
       WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: ${WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS:-}
@@ -329,6 +333,80 @@ services:
       web: { condition: service_started }
       api: { condition: service_started }
       keycloak: { condition: service_healthy }
+
+  # ── Encrypted backups, off this host ───────────────────────────────────────
+  # Never up: scripts/ops/send-backups.sh runs one command in it for each file.
+  # A service of its own so that the API never has these credentials. They may
+  # add a backup and read receipts, and neither read nor list nor delete a backup.
+  # The reader's and the verifier's belong in no file on this host
+  # (docs/operations/BACKUP_LIFECYCLE.md).
+  backup-store:
+    profiles: ["backup"]
+    # The image that is deployed, set by the scripts. The default cannot run.
+    image: ${WITNESS_BACKUP_IMAGE:-ghcr.io/scigns/witness-api@sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    pull_policy: never
+    command: ["node", "dist/operations/store-backup.js"]
+    healthcheck: { disable: true }
+    environment: &backup-store-settings
+      NODE_ENV: production
+      WITNESS_DEPLOYMENT_PROFILE: ${WITNESS_DEPLOYMENT_PROFILE:-sovereign}
+      WITNESS_ENVIRONMENT_ID: ${WITNESS_ENVIRONMENT_ID:-}
+      WITNESS_BACKUP_STORE_ENDPOINT: ${WITNESS_BACKUP_STORE_ENDPOINT:-}
+      WITNESS_BACKUP_STORE_REGION: ${WITNESS_BACKUP_STORE_REGION:-}
+      WITNESS_BACKUP_STORE_BUCKET: ${WITNESS_BACKUP_STORE_BUCKET:-}
+      WITNESS_BACKUP_STORE_FORCE_PATH_STYLE: ${WITNESS_BACKUP_STORE_FORCE_PATH_STYLE:-false}
+      WITNESS_BACKUP_STORE_ACCESS_KEY_ID: ${WITNESS_BACKUP_STORE_ACCESS_KEY_ID:-}
+      WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY: ${WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY:-}
+      WITNESS_BACKUP_VERIFIER_KEYS: ${WITNESS_BACKUP_VERIFIER_KEYS:-}
+      # Only names, to see that nothing is shared with what these are for.
+      WITNESS_SECURITY_ARCHIVE_BUCKET: ${WITNESS_SECURITY_ARCHIVE_BUCKET:-}
+      WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID: ${WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID:-}
+      S3_BUCKET_MEDIA: ${S3_BUCKET_MEDIA:-}
+      S3_BUCKET_DOCUMENTS: ${S3_BUCKET_DOCUMENTS:-}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+
+  # The same, and what it takes to read the database and the file store: for the
+  # commands that copy stored files off this host, compare them and bring them
+  # back (docs/operations/STORED_FILE_RECOVERY.md). The API has neither the
+  # credentials for the copies nor a way to start this.
+  file-copies:
+    profiles: ["backup"]
+    image: ${WITNESS_BACKUP_IMAGE:-ghcr.io/scigns/witness-api@sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    pull_policy: never
+    command: ["node", "dist/operations/copy-files.js"]
+    healthcheck: { disable: true }
+    environment:
+      <<: *backup-store-settings
+      DATABASE_URL: ${DATABASE_URL:-}
+      WITNESS_FILE_RECOPY_DAYS: ${WITNESS_FILE_RECOPY_DAYS:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-auto}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+      S3_SERVER_SIDE_ENCRYPTION: ${S3_SERVER_SIDE_ENCRYPTION:-}
+      ALLOW_OBJECT_STORAGE_EGRESS: ${ALLOW_OBJECT_STORAGE_EGRESS:-false}
+
+  # Never up either: scripts/ops/restore.sh asks the security archive in it
+  # whether a backup is on record, before anything of it is run. The credentials
+  # for a recovery are passed for that one command, and are in no file here.
+  backup-check:
+    profiles: ["backup"]
+    image: ${WITNESS_BACKUP_IMAGE:-ghcr.io/scigns/witness-api@sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    pull_policy: never
+    command: ["node", "dist/operations/authenticate-backup.js", "--list"]
+    healthcheck: { disable: true }
+    environment:
+      NODE_ENV: production
+      WITNESS_DEPLOYMENT_PROFILE: ${WITNESS_DEPLOYMENT_PROFILE:-sovereign}
+      WITNESS_ENVIRONMENT_ID: ${WITNESS_ENVIRONMENT_ID:-}
+      # Its public half is trusted. Nothing is signed here.
+      WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: ${WITNESS_SECURITY_ARCHIVE_SIGNING_KEY:-}
+      WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: ${WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS:-}
+      WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: ${WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS:-}
+      WITNESS_SECURITY_ARCHIVE_ENDPOINT: ${WITNESS_SECURITY_ARCHIVE_ENDPOINT:-}
+      WITNESS_SECURITY_ARCHIVE_REGION: ${WITNESS_SECURITY_ARCHIVE_REGION:-}
+      WITNESS_SECURITY_ARCHIVE_BUCKET: ${WITNESS_SECURITY_ARCHIVE_BUCKET:-}
+      WITNESS_SECURITY_ARCHIVE_FORCE_PATH_STYLE: ${WITNESS_SECURITY_ARCHIVE_FORCE_PATH_STYLE:-false}
 
   # ── Public ingress, Cloudflare topology ────────────────────────────────────
   # The connector dials out to Cloudflare; nothing dials in. The host needs no
