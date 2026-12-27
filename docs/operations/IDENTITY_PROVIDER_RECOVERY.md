@@ -62,12 +62,12 @@ Triggers in Keycloak's database work the same whoever makes the change: an admin
 Keycloak's console, its API, the person themselves, or SQL.
 
 - **Disabling or deleting an identity waits for the archive.** Witness sees that it is about to
-  happen, ends that identity's sessions, sends it to the
-  [security archive](DATABASE_RELEASE_GATES.md#an-api-serves-only-the-current-database), and only
-  then does Keycloak go on. This takes a second or two. If it cannot be confirmed in 14 seconds,
-  **Keycloak refuses it** with an error such as "Could not update user!", and the identity is still
-  enabled there. If Witness was running it has closed it on its own side already, and keeps it so. Do
-  it again once the archive can be reached.
+  happen, ends that identity's sessions, sends it to the [security
+  archive](DATABASE_RELEASE_GATES.md#an-api-serves-only-the-current-database), and only then does
+  Keycloak go on. This takes a second or two. If it cannot be confirmed in 14 seconds, **Keycloak
+  refuses it** with an error such as "Could not update user!", and the identity is still enabled
+  there. If Witness was running it has closed it on its own side already, and keeps it so. Do it
+  again once the archive can be reached.
 - **In an emergency, suspend the account in Witness.** That is in force at once, whatever the
   archive does. Or stop Keycloak: then nobody signs in.
 - **Changing an address, a second factor or the rules waits too.** The rules are the steps of
@@ -85,16 +85,9 @@ Keycloak's console, its API, the person themselves, or SQL.
 
 ## Setting it up
 
-1. **A certificate**, made by whoever will keep the key, on a machine of theirs:
-
-   ```bash
-   openssl req -x509 -newkey rsa:4096 -days 730 -subj "/CN=witness-identity-backup" \
-     -keyout identity-backup.key -out identity-backup.crt
-   ```
-
-   Only `identity-backup.crt` goes to the production host, as `WITNESS_BACKUP_CERTIFICATE`. Keep the
-   key, and its passphrase, for as long as any backup that was encrypted for it. **If it is lost, so
-   are those backups.** Backups stop when the certificate runs out, so replace it before.
+1. **A certificate**, the same one as for Witness's own backups. Two people keep its key and its
+   passphrase apart ([how it is made, kept and changed](BACKUP_LIFECYCLE.md#keys)). Only the
+   certificate goes to the production host, as `WITNESS_BACKUP_CERTIFICATE`.
 
 2. **`WITNESS_IDENTITY_DATABASE_URL`**, with a role and password that are used for nothing else,
    as in [`.env.example`](../../deployments/cloud-managed/.env.example). The role is made in the
@@ -118,8 +111,10 @@ Keycloak's console, its API, the person themselves, or SQL.
    This says "this is the Keycloak in use". It cannot be done twice, and is no way around a
    recovery.
 
-4. **Take a backup.** One from before enrolment can never be recovered. `scripts/pilot/backup.sh`
-   writes both databases, encrypted, and sends them [off the host](BACKUP_LIFECYCLE.md).
+4. **Take a backup.** `deploy.sh` does it itself. One from before enrolment can be restored only as
+   long as Keycloak was not enrolled, for an upgrade that failed, and never after.
+   `scripts/pilot/backup.sh` writes both databases, encrypted, and sends them [off the
+   host](BACKUP_LIFECYCLE.md).
 
 ## Recovering
 
@@ -134,8 +129,11 @@ nobody has measured how long it takes on a real host.
    this and taken away again afterwards:
 
    ```bash
-   WITNESS_COMPOSE=1 scripts/ops/identity-restore.sh <keycloak-….dump.cms> <identity-backup.key>
+   WITNESS_COMPOSE=1 scripts/ops/identity-restore.sh <keycloak-….dump.cms> <backup.key>
    ```
+
+   It asks for the key's passphrase. If the key is the wrong one, it says which certificate is
+   needed.
 
    The database that was there is kept, closed, under another name. If anything fails, it is put
    back. Skip this step if only Witness's own was recovered.
@@ -172,11 +170,11 @@ nobody has measured how long it takes on a real host.
 
 - **Everybody's password is removed**, because Keycloak does not say which were replaced since.
 - **Second factors are compared with those that Witness knew last.** One that was taken away or
-  replaced since is removed (`secondFactorsRevoked`). The others stay, and are asked for before a new
-  password can be chosen.
+  replaced since is removed (`secondFactorsRevoked`). The others stay, and are asked for before a
+  new password can be chosen.
 - **Whoever has a second factor that the backup lacks is disabled** (`secondFactorsMissing`), or
-  their mailbox alone would open the account. They keep their address. Whoever was told to set one up
-  is told again.
+  their mailbox alone would open the account. They keep their address. Whoever was told to set one
+  up is told again.
 - **Whoever was changing when the host was lost is locked** (`unsettled`): the address or a second
   factor in the backup may be one that was just taken away. They are disabled, lose every
   credential, and keep their address, so that nobody else gets it.
@@ -202,10 +200,10 @@ Both databases record it, the audit history as `identity_provider.recovered` wit
 ### It refuses
 
 and signing in stays closed, when Witness's own database is not the current one or not recovered;
-when the archive holds a later history; when Keycloak still answers, or is connected; when the
-copy is from before enrolment, from another installation, or not on record; when it is not of
-Keycloak 26.0; and when Keycloak signs people in through another provider or directory. There is
-no option to go on without. If it fails half way, run it again.
+when the archive holds a later history; when Keycloak still answers, or is connected; when the copy
+is from before an enrolment that has happened, from another installation, or not on record; when it
+is not of Keycloak 26.0; and when Keycloak signs people in through another provider or directory.
+There is no option to go on without. If it fails half way, run it again.
 
 ## Limits
 
@@ -223,23 +221,23 @@ no option to go on without. If it fails half way, run it again.
   last seconds before the host was lost, also when the change was harmless.
 - **What was changed in the last seconds has to be done again.** The archive says that there was a
   change, so nothing that was revoked comes back, but the change itself is gone.
-- **While the archive or Witness is away, nobody can disable an identity at Keycloak**, nor change an
-  address, a second factor or the rules, not even their own. That is meant.
-  [What to do instead](#how-changes-at-keycloak-are-kept).
+- **While the archive or Witness is away, nobody can disable an identity at Keycloak**, nor change
+  an address, a second factor or the rules, not even their own. That is meant. [What to do
+  instead](#how-changes-at-keycloak-are-kept).
 - **A recycled mailbox that nobody was told of is not noticed.** If somebody left, was never
   removed anywhere, and their mailbox is now another person's, that person can choose a new
   password, as they can without any recovery (R-23).
 - **Realm settings are as in the backup**, apart from those listed above. For themes, languages,
   events and the mail server nothing says that they differ. If they were changed since, compare them
   with what `scripts/pilot/export-keycloak-config.sh` wrote then.
-- **A second factor means codes from an authenticator app.** A security key is kept, but
-  Keycloak's own pages do not ask for one as they are set up here. **Whoever lost their authenticator
-  needs an administrator of Keycloak**, also when they know their password.
+- **A second factor means codes from an authenticator app.** A security key is kept, but Keycloak's
+  own pages do not ask for one as they are set up here. **Whoever lost their authenticator needs an
+  administrator of Keycloak**, also when they know their password.
 - **It writes to Keycloak's tables**, so it works with 26.0 only, and with sessions kept in the
   database, as that release does by default. An upgrade of Keycloak needs these tests to pass first.
 - **PostgreSQL's administrator is trusted**, and so is whoever has the host or Keycloak's own
   database role: they could write a seal, or take the triggers off.
 - **A copy on record is trusted for what it holds.** Someone who could change accounts at Keycloak
   before the backup is in it, unless Witness knew better.
-- **How long backups are kept** is [provisional](BACKUP_LIFECYCLE.md), until legal and data governance
-  review, and the store they go to is not provisioned.
+- **How long backups are kept** is [provisional](BACKUP_LIFECYCLE.md), until legal and data
+  governance review, and the store they go to is not provisioned.

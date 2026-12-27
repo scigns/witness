@@ -143,7 +143,8 @@ sessions:
 - [ ] Steps 5–7 above passed.
 - [ ] Backup is scheduled (`crontab -l` shows the daily `scripts/pilot/backup.sh`
       entry — see `PILOT_OPERATIONS.md`'s "Backup" section) and
-      `scripts/ops/backup-status.sh` reports `STATUS: OK`.
+      `scripts/ops/backup-status.sh` reports `STATUS: OK`, and
+      `scripts/ops/confirm-backups.sh` says that somebody outside production verified them.
 - [ ] The institutional profile matches what was agreed with the client (SPC/FTA/MOJ/Church).
 - [ ] For MOJ specifically: legal/compliance sign-off on the consent basis is on file — see `CLIENT_ROLLOUT_PROFILES.md`.
 - [ ] The client knows this is now real institutional memory, not a sandbox.
@@ -165,8 +166,9 @@ deployment needs to be reset before real use:
   test, do not drop the database. Instead restore the pre-onboarding backup
   taken in step 1 (`scripts/ops/restore.sh`, which refuses to overwrite a
   live database unless `WITNESS_RESTORE_CONFIRM` names it explicitly, and
-  needs the private key; [how](BACKUP_LIFECYCLE.md#bringing-one-back)), then
-  redo onboarding from the step that failed.
+  needs the private key and the security archive's record of it;
+  [how](BACKUP_LIFECYCLE.md#bringing-one-back)), then redo onboarding from the
+  step that failed.
 - Either way, this is the one point in onboarding where a database-level
   action is legitimate — it is a deployment reset, not a workaround for a
   missing application feature, and it happens before the client is live.

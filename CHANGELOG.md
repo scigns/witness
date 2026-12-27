@@ -45,11 +45,16 @@ own subsection, regardless of size — those changes carry obligations for opera
   ([runbook](docs/operations/IDENTITY_PROVIDER_RECOVERY.md)).
 - Encrypted backups off the host. Witness's own backup, like Keycloak's, is now only written encrypted.
   Both are sent to a separate S3-compatible store that production can add to, and not read or delete
-  from, and a release stops if they do not arrive. Only a backup that is on record in the security
-  archive can be recovered. The operator is told when none has left the host for 26 hours.
+  from, and a release stops if they do not arrive. A backup is checked against the security archive
+  before any of it is decrypted or run. It counts as verified, and its local copy may be deleted, only
+  once somebody outside production has read it and signed for it. Each one is recorded with the
+  certificate it was encrypted for. A release backs up again after it has migrated. The operator is told
+  when none has left the host for 26 hours, or none was verified for 52.
   **Operators:** `scripts/pilot/backup.sh` and `deploy.sh` now need `WITNESS_BACKUP_CERTIFICATE` and the
-  `WITNESS_BACKUP_STORE_…` settings, `restore.sh` needs the private key, and unencrypted older dumps are
-  refused. No store is provisioned. Migration `20261227180000_database_backups` is additive
+  `WITNESS_BACKUP_STORE_…` settings, and `WITNESS_BACKUP_VERIFIER_KEYS` before local copies are ever
+  deleted. `restore.sh` needs the private key and the archive's recovery credentials, and unencrypted
+  older dumps are refused. An older release cannot recover a database once this one's scripts have
+  backed it up. No store is provisioned. Migration `20261227180000_database_backups` is additive
   ([runbook](docs/operations/BACKUP_LIFECYCLE.md)).
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).

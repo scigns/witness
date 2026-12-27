@@ -19,6 +19,7 @@ import os
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -104,7 +105,7 @@ class Place:
         self.env_file = folder / 'env'
         self.certificates = folder / 'certificates'
         self.secrets = {name: secrets.token_hex(16) for name in (
-            'writer', 'recovery', 'keeper', 'sender', 'reader', 'root', 'database', 'graph', 'identity')}
+            'writer', 'recovery', 'keeper', 'sender', 'reader', 'verifier', 'root', 'database', 'graph', 'identity')}
         self.docker = shutil.which('docker')
         self.environment = {
             **os.environ,
@@ -126,6 +127,8 @@ class Place:
         signing, self.trusted = self.key_pair()
         # Stays with whoever looks after the archive.
         self.keepers_key, checkpoints = self.key_pair()
+        # And this one with whoever verifies the backups.
+        self.verifiers_key, receipts = self.key_pair()
         password = self.secrets['database']
         return {
             'POSTGRES_USER': 'witness', 'POSTGRES_DB': 'witness', 'POSTGRES_PASSWORD': password,
@@ -162,6 +165,7 @@ class Place:
             'WITNESS_BACKUP_STORE_BUCKET': 'backups', 'WITNESS_BACKUP_STORE_FORCE_PATH_STYLE': 'true',
             'WITNESS_BACKUP_STORE_ACCESS_KEY_ID': 'sender',
             'WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY': self.secrets['sender'],
+            'WITNESS_BACKUP_VERIFIER_KEYS': receipts,
             'REHEARSAL_FOLDER': HERE, 'REHEARSAL_CERTIFICATES': self.certificates,
             'REHEARSAL_STORE_IMAGE': STORE_IMAGE, 'REHEARSAL_GRAPH_IMAGE': GRAPH_IMAGE,
             'REHEARSAL_STORE_ROOT_USER': 'administrator', 'REHEARSAL_STORE_ROOT_PASSWORD': self.secrets['root'],
@@ -388,9 +392,17 @@ def make_archive():
             (['s3:ListBucket', 's3:ListBucketVersions', 's3:GetBucketVersioning',
               's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'security*'),
         ],
-        'sender': [(['s3:PutObject', 's3:AbortMultipartUpload'], f'backups-*/{ENVIRONMENT}/*')],
+        'sender': [
+            (['s3:PutObject', 's3:AbortMultipartUpload'], f'backups-*/{ENVIRONMENT}/*'),
+            (['s3:GetObject'], f'backups-*/_receipts/{ENVIRONMENT}/*'),
+        ],
         'reader': [
+            (['s3:GetObject', 's3:GetObjectVersion'], 'backups-*/*'),
+            (['s3:ListBucketVersions'], 'backups-*'),
+        ],
+        'verifier': [
             (['s3:GetObject', 's3:GetObjectVersion', 's3:GetObjectRetention'], 'backups-*/*'),
+            (['s3:PutObject'], f'backups-*/_receipts/{ENVIRONMENT}/*'),
             (['s3:ListBucket', 's3:ListBucketVersions', 's3:GetBucketVersioning', 's3:GetLifecycleConfiguration',
               's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'backups-*'),
         ],
@@ -443,13 +455,17 @@ def keeper(*args, ok=True, days=RETENTION_DAYS, bucket='security'):
     })
 
 
+def service_has_closed():
+    until('the archive shows that the service has closed',
+          lambda: keeper('--service-stopped', ok=False).returncode == 0, 60 * MAX_LAG_MINUTES + 90)
+
+
 def last_checkpoint(how):
     """Nobody says when the service stopped. The archive's clock has to show it."""
     early = operation('recover-database', env=for_recovery(), ok=False)
     check(f'{how}: it cannot be recovered before the archive shows that the service has closed',
           early.returncode != 0 and 'last checkpoint' in early.said, early.said)
-    until('the archive shows that the service has closed',
-          lambda: keeper('--service-stopped', ok=False).returncode == 0, 60 * MAX_LAG_MINUTES + 90)
+    service_has_closed()
 
 
 # ── The rehearsal ────────────────────────────────────────────────────────────
@@ -504,6 +520,7 @@ def ordinary_release():
     refs = {kind: f'{image["repository"]}@{image["digest"]}' for kind, image in published['images'].items()}
     start('web')
     evidence = place.folder / 'evidence'
+    backup = None
     # The release that is running is this same one, so it is also what to go back to.
     running = {kind: run([place.docker, 'inspect', '--format', '{{.Image}}',
                           services('ps', '-q', kind).stdout.strip()]).stdout.strip() for kind in ('api', 'web')}
@@ -520,15 +537,44 @@ def ordinary_release():
           result.returncode == 0 and 'deploy succeeded' in said, said)
     check('and leaves no copy of the database behind',
           sql("SELECT count(*) FROM pg_database WHERE datname = 'witness_rehearsal'") == '0')
-    for system, table in (('keycloak', 'identity_backup'), ('witness', 'witness_backup')):
-        [backup] = evidence.glob(f'{system}-*.dump.cms')
-        digest = hashlib.sha256(backup.read_bytes()).hexdigest()
-        check(f'its backup of {system} is encrypted, and is on record', b'PGDMP' not in backup.read_bytes()
-              and sql(f"SELECT count(*) FROM {table} WHERE sha256 = '{digest}'") == '1')
-        check('and is off the host, for each period', all(
-            any(digest in name for name in off_the_host(period)) for period in BACKUP_DAYS))
+    certificate = hashlib.sha256(ssl.PEM_cert_to_DER_cert((place.folder / 'backup.crt').read_text())).hexdigest()
+    # The first of its week and month goes to all three, and the one after it only to the daily ones.
+    for when, folder, periods in (('from before', evidence, BACKUP_DAYS), ('from after', evidence / 'migrated', ('daily',))):
+        for system, table in (('keycloak', 'identity_backup'), ('witness', 'witness_backup')):
+            [found] = folder.glob(f'{system}-*.dump.cms')
+            backup = found if when == 'from before' and system == 'witness' else backup
+            digest = hashlib.sha256(found.read_bytes()).hexdigest()
+            check(f'its backup of {system} {when} is encrypted, and is on record with its certificate',
+                  b'PGDMP' not in found.read_bytes() and sql(
+                      f"SELECT certificate_sha256 FROM {table} WHERE sha256 = '{digest}'") == certificate)
+            check('and is off the host', all(any(digest in name for name in off_the_host(period)) for period in periods))
     check('nothing else is left of either', not list(evidence.rglob('*.dump')) and not list(evidence.rglob('*.tmp')))
     return backup
+
+
+def uploaded_is_not_verified():
+    log('Whether anybody but the production host has seen the backups')
+    evidence = place.folder / 'evidence'
+    options = {'cwd': place.checkout, 'env': {**place.environment, 'WITNESS_COMPOSE': '1'}, 'ok': False}
+    confirm = ['bash', 'scripts/ops/confirm-backups.sh', str(evidence)]
+    refused = run(confirm, **options)
+    check('what was uploaded is not confirmed by that', refused.returncode != 0 and 'Not verified' in refused.stderr, refused.stderr)
+    copies = list((evidence / 'migrated').glob('*.dump.cms'))
+    for copy in copies:
+        os.utime(copy, (time.time() - 20 * 86400,) * 2)
+    send = ['bash', 'scripts/ops/send-backups.sh', str(evidence / 'migrated')]
+    kept = run(send, **options)
+    check('and no local copy is deleted by it, however old', kept.returncode == 0 and all(
+        copy.exists() for copy in copies), kept.stdout + kept.stderr)
+    found = look_at_backups()
+    check('whoever verifies them reads each to its end, and signs for it', all(
+        one['receipts'] == one['count'] == len(one['verified']) > 0
+        for one in json.loads(found.stdout)['periods'].values()), found.said)
+    confirmed = run(confirm, **options)
+    check('then they are confirmed', confirmed.returncode == 0, confirmed.stdout + confirmed.stderr)
+    ended = run(send, **options)
+    check('and an old local copy may go', ended.returncode == 0 and not any(
+        copy.exists() for copy in copies), ended.stdout + ended.stderr)
 
 
 def off_the_host(period):
@@ -541,8 +587,11 @@ def look_at_backups(ok=True, days=None):
     days = days or BACKUP_DAYS
     result = in_image('backup-store', 'node', 'dist/operations/inspect-backups.js',
                       *(part for period, n in days.items() for part in (f'--{period}-days', str(n))), ok=ok,
-                      env={**for_reading(), 'WITNESS_BACKUP_STORE_ACCESS_KEY_ID': '',
-                           'WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY': ''})
+                      env={'WITNESS_BACKUP_IMAGE': IMAGES['api'], 'WITNESS_BACKUP_STORE_ACCESS_KEY_ID': '',
+                           'WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY': '',
+                           'WITNESS_BACKUP_STORE_VERIFIER_ACCESS_KEY_ID': 'verifier',
+                           'WITNESS_BACKUP_STORE_VERIFIER_SECRET_ACCESS_KEY': place.secrets['verifier'],
+                           'WITNESS_BACKUP_VERIFIER_SIGNING_KEY': place.verifiers_key})
     result.said = result.stdout + result.stderr
     return result
 
@@ -570,10 +619,20 @@ def rights_over_the_backups():
     check('not even the store’s administrator can delete one before its time', forced.returncode != 0, forced.stdout)
     refused = store('pipe', f'reader/backups-daily/{ENVIRONMENT}/x', input='x', ok=False)
     check('whoever reads them can add nothing', refused.returncode != 0, refused.stdout)
+    receipt = f'backups-daily/_receipts/{ENVIRONMENT}/{off_the_host("daily")[0]}.json'
+    check('it can read what was signed about one', store('cat', f'sender/{receipt}').returncode == 0)
+    for what, command in (('sign for one itself', ('pipe', f'sender/{receipt.replace("keycloak", "x")}')),
+                          ('replace a receipt', ('pipe', f'sender/{receipt}'))):
+        refused = store(*command, ok=False, input='{}')
+        check(f'it cannot {what}', refused.returncode != 0, refused.stdout)
+    refused = store('pipe', f'verifier/backups-daily/{ENVIRONMENT}/x', input='x', ok=False)
+    check('whoever verifies them can add no backup', refused.returncode != 0, refused.stdout)
+    refused = store('rm', '--version-id', version, f'verifier/{sent}', ok=False)
+    check('and can delete none', refused.returncode != 0, refused.stdout)
     whole = look_at_backups()
     found = json.loads(whole.stdout)
     check('seen from outside, they are whole, locked, and will end', found['problems'] == [] and all(
-        len(one['verified']) == 2 for one in found['periods'].values()), whole.said)
+        one['receipts'] == one['count'] for one in found['periods'].values()), whole.said)
     longer = look_at_backups(ok=False, days={**BACKUP_DAYS, 'daily': 60})
     check('and it is said when they are kept for less than was agreed',
           longer.returncode != 0 and 'has to be at least 60' in longer.said, longer.said)
@@ -677,13 +736,38 @@ def rights_in_the_archive():
     check('and says so when backups are kept longer than it', 'has to be at least' in longer.said, longer.said)
 
 
+def restore(backup, env=None, ok=True):
+    result = run(['bash', 'scripts/ops/restore.sh', str(backup), str(place.folder / 'backup.key')], cwd=place.checkout, ok=ok,
+                 env={**place.environment, 'WITNESS_COMPOSE': '1', 'WITNESS_BACKUP_IMAGE': IMAGES['api'],
+                      **(for_recovery() if env is None else env)})
+    result.said = result.stdout + result.stderr
+    return result
+
+
 def restore_dump(backup):
     services('stop', 'api')
     services('exec', '-T', 'postgres', 'sh', '-c',
              'dropdb --force -U witness witness && createdb -U witness witness', stdin=subprocess.DEVNULL)
-    run(['bash', 'scripts/ops/restore.sh', str(backup), str(place.folder / 'backup.key')], cwd=place.checkout,
-        env={**place.environment, 'WITNESS_COMPOSE': '1'})
+    restore(backup)
     in_image('api', 'node', 'node_modules/prisma/build/index.js', 'migrate', 'deploy')
+
+
+def restore_only_what_is_on_record(backup):
+    """The host has the certificate, so whoever has the host can make a file that the key opens."""
+    keeper()
+    services('stop', 'api')
+    before = sql('SELECT count(*) FROM audit_event')
+    forged = place.folder / 'witness-20260101T000000Z.dump.cms'
+    run(['openssl', 'cms', '-encrypt', '-binary', '-stream', '-aes-256-gcm', '-outform', 'DER',
+         '-recip', str(place.folder / 'backup.crt'), '-out', str(forged)], input='DROP SCHEMA public CASCADE;')
+    # Even where somebody has said that the database may be overwritten.
+    sure = {**for_recovery(), 'WITNESS_RESTORE_CONFIRM': 'witness'}
+    refused = restore(forged, sure, ok=False)
+    check('a backup that the archive does not know is refused before any of it is run', refused.returncode != 0
+          and 'no such backup' in refused.said and 'Nothing was decrypted' in refused.said, refused.said)
+    refused = restore(backup, {'WITNESS_RESTORE_CONFIRM': 'witness'}, ok=False)
+    check('and so is every one, without the credentials to ask', refused.returncode != 0 and 'RECOVERY' in refused.said, refused.said)
+    check('the database is as it was', sql('SELECT count(*) FROM audit_event') == before)
 
 
 def refused_without_protection():
@@ -859,6 +943,12 @@ def host_lost_at_once():
     check('lost host: both backups come back from the store, whole', backup.exists() and identities.exists())
 
     start_database()
+    refused = restore(backup, ok=False)
+    check('lost host: it is not restored before somebody vouches for the archive’s record of it',
+          refused.returncode != 0 and 'have another checkpoint made' in refused.said, refused.said)
+    vouched = keeper(ok=False)
+    check('lost host: its keeper does, whether or not the service is known to have stopped',
+          json.loads(vouched.stdout)['checkpoint'] is not None, vouched.said)
     restore_dump(backup)
     inside = (
         ('the revocation', f"(SELECT state FROM organisation_membership WHERE id = '{uuid('1a2')}') = 'revoked'"),
@@ -867,15 +957,16 @@ def host_lost_at_once():
     )
     for what, statement in inside:
         check(f'lost host: the backup knows nothing of {what}', sql(f'SELECT {statement}') == 'f')
-    last_checkpoint('lost host')
+    # By now that may have been long enough ago for the first one.
+    service_has_closed()
     operation('recover-database', env=for_recovery())
     for what, statement in inside:
         check(f'lost host: {what} is in force', sql(f'SELECT {statement}') == 't')
-    restore = ['bash', 'scripts/ops/identity-restore.sh', str(identities)]
+    command = ['bash', 'scripts/ops/identity-restore.sh', str(identities)]
     options = {'cwd': place.checkout, 'env': {**place.environment, 'WITNESS_COMPOSE': '1'}}
-    wrong = run([*restore, str(place.certificates / 'private.key')], ok=False, **options)
+    wrong = run([*command, str(place.certificates / 'private.key')], ok=False, **options)
     check('lost host: the backup opens with no other key', wrong.returncode != 0 and 'as it was' in wrong.stderr, wrong.stderr)
-    run([*restore, str(place.folder / 'backup.key')], **options)
+    run([*command, str(place.folder / 'backup.key')], **options)
     start('keycloak')
     until('Keycloak is refused', lambda: 'permission denied for database' in services('logs', 'keycloak').stdout, 120)
     check('lost host: Keycloak cannot use what was restored before it is reconciled', ask_keycloak('realms/witness') == 0)
@@ -896,6 +987,7 @@ def main():
     place.make()
     first_installation()
     backup = ordinary_release()
+    uploaded_is_not_verified()
 
     log('The host itself stops, and its disk is copied')
     snapshot(f'{PROJECT}_postgres-data', f'{PROJECT}_snapshot')
@@ -910,7 +1002,7 @@ def main():
     rights_over_the_backups()
 
     log('The backup from before all that is restored')
-    services('stop', 'api')
+    restore_only_what_is_on_record(backup)
     restore_dump(backup)
     refused, said = refuses_to_start('not settled')
     check('the API does not start on a restored backup', refused, said)

@@ -197,10 +197,13 @@ BACKUP_DIR=/path scripts/pilot/backup.sh /path
 because Postgres has no published port. Each backup is only ever written
 encrypted, with a SHA-256 checksum beside it, and is then sent to a store off this
 host ([how, and what to do when it fails](BACKUP_LIFECYCLE.md)). It fails without
-`WITNESS_BACKUP_CERTIFICATE` and `WITNESS_BACKUP_STORE_…`. Delete any older
-`witness-*.dump` or `keycloak-*.dump`, once you are sure that you do not need it:
-it holds everybody's words or credentials, unencrypted, and can no longer be
-restored with these scripts. `backup-status.sh` reports it.
+`WITNESS_BACKUP_CERTIFICATE` and `WITNESS_BACKUP_STORE_…`. Old copies are deleted
+only once somebody outside production has verified the one in the store.
+
+Keep any older `witness-*.dump` or `keycloak-*.dump` until
+`scripts/ops/confirm-backups.sh` succeeds for the new ones, and delete it then: it
+holds everybody's words or credentials, unencrypted, and can no longer be restored
+with these scripts. `backup-status.sh` reports it.
 
 Under ADR-0011 the graph and search projections
 are rebuildable from the event log; copying them costs storage and buys nothing.
