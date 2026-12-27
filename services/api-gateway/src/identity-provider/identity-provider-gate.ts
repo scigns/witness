@@ -99,6 +99,9 @@ export class IdentityProviderGate implements OnApplicationBootstrap, OnModuleDes
   async onModuleDestroy(): Promise<void> {
     this.stopped = true;
     for (const timer of this.timers.values()) clearTimeout(timer);
+    // What the archive got in the last seconds, so that this copy is known by it
+    // if only Witness's own database is recovered next.
+    if (this.provider !== null && isTheCurrentOne(this.found)) await this.look();
     await this.provider?.$disconnect();
   }
 
