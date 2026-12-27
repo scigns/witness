@@ -71,6 +71,9 @@ function oneTimeCode(secret: string): string {
   return String((digest.readUInt32BE(at) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
 
+/** Made for each run, and good for nothing else. */
+const newPassword = () => `Aa1-${randomUUID()}`;
+
 interface Said {
   readonly ok: boolean;
   readonly said: string;
@@ -92,7 +95,8 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
   const mailbox = new Mailbox();
   const clients: PrismaClient[] = [];
   const running: ChildProcess[] = [];
-  const ADMIN = { username: 'first-administrator', password: 'First-admin-1' };
+  const ADMIN = { username: 'first-administrator', password: newPassword() };
+  const SECOND = { username: 'second-administrator', password: newPassword() };
 
   let keycloak: Keycloak;
   let admin: AdminApi;
@@ -321,7 +325,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
       KC_BOOTSTRAP_ADMIN_PASSWORD: ADMIN.password,
       WITNESS_OIDC_REDIRECT_URI: CALLBACK,
       WITNESS_WEB_ORIGIN: WEB,
-      WITNESS_REALM_SEED_PASSWORD: 'Seed-only-1',
+      WITNESS_REALM_SEED_PASSWORD: newPassword(),
     });
     const migrated = spawnSync('npx', ['prisma', 'migrate', 'deploy'], {
       ...{ cwd: PACKAGE, encoding: 'utf8' as const },
@@ -414,7 +418,10 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     const restored = spawnSync('bash', [
       ...[
         '-c',
-        'openssl cms -decrypt -binary -inform DER -inkey "$1" -in "$2" | pg_restore -d "$3"',
+        // As identity-restore.sh does it: a newer pg_restore begins with a setting that 16 does not know.
+        `openssl cms -decrypt -binary -inform DER -inkey "$1" -in "$2" | pg_restore --file=- |
+           sed '1,40{/^SET transaction_timeout = 0;$/d}' |
+           psql -Xq -o /dev/null -v ON_ERROR_STOP=1 "$3"`,
       ],
       ...['-', privateKey, latestBackup(), target],
     ]);
@@ -680,12 +687,12 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
       canSendEmail: true,
     });
     // Making a new administrator needs the host, as the first one did.
-    keycloak.makeAdministrator(jdbc(provider), 'second-administrator', 'Second-admin-2');
+    keycloak.makeAdministrator(jdbc(provider), SECOND.username, SECOND.password);
     await keycloak.start(jdbc(provider));
     await startApi();
     expect(await isClosed()).toBe(false);
     await expect(keycloak.admin(ADMIN.username, ADMIN.password)).rejects.toThrow();
-    admin = await keycloak.admin('second-administrator', 'Second-admin-2');
+    admin = await keycloak.admin(SECOND.username, SECOND.password);
   }, 120_000);
 
   it('accepts nothing from before: passwords, links, browsers or sessions', async () => {

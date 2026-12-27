@@ -152,10 +152,10 @@ Both databases record it, the audit history as `identity_provider.recovered` wit
 ### It refuses
 
 and signing in stays closed, when Witness's own database is not the current one or not recovered;
-when the archive holds a later history; when Keycloak still answers, or is connected; when the copy is from before
-enrolment, from another installation, or not on record; when it is not of Keycloak 26.0; and when
-Keycloak signs people in through another provider or directory. There is no option to go on
-without. If it fails half way, run it again.
+when the archive holds a later history; when Keycloak still answers, or is connected; when the
+copy is from before enrolment, from another installation, or not on record; when it is not of
+Keycloak 26.0; and when Keycloak signs people in through another provider or directory. There is
+no option to go on without. If it fails half way, run it again.
 
 ## Limits
 
