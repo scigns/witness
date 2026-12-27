@@ -43,8 +43,8 @@ Each of these does so by itself. None is done, and none of the checks above stan
 
 1. **Recovery of the identity provider**: [built and tested](IDENTITY_PROVIDER_RECOVERY.md), and not
    done on a real host. Its certificate, the keeper of its key and a drill are missing.
-2. **Recovery of stored files**: [built and tested](STORED_FILE_RECOVERY.md), and not done on a real host.
-   Its bucket, approved periods and a drill are missing.
+2. **Recovery of stored files**: [built and tested](STORED_FILE_RECOVERY.md), and not done on a real
+   host. Its bucket, approved periods and a drill are missing.
 3. **A deployment on the real host**, with its own provider's disks and snapshots.
 4. **A restoration drill like production**: its amount and kind of data, its people and credentials,
    and a second host.

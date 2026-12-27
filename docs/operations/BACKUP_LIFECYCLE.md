@@ -90,8 +90,8 @@ not know.
   of them can both restore an old state and hide that it is old.
 - The production host may add a backup, and may not read, change or delete one. Each is locked against
   deletion for its period, and removed by the storage when it ends.
-- A copy also stays on the host for `WITNESS_BACKUP_LOCAL_DAYS`, 7 unless it is set, and at most 30. It
-  is removed only once the store has it. What could not be sent stays, and is sent the next time.
+- A copy also stays on the host for `WITNESS_BACKUP_LOCAL_DAYS`, 7 unless it is set, and at most 30.
+  It is removed only once the store has it. What could not be sent stays, and is sent the next time.
 - In a `sovereign` deployment all of it is inside that deployment's boundary (ADR-0009). Copies
   elsewhere, encrypted ones included, are for whoever has authority over the data to decide. The
   software refuses AWS there. It cannot tell where any other address is.
