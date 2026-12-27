@@ -35,6 +35,13 @@ async function addressesOf(tx: Tx, where: Prisma.IdentityLinkWhereInput): Promis
 }
 
 /**
+ * What the security journal has of where an account is written to. The database
+ * makes the same one (`journal_change`), so that no address has to be kept.
+ */
+export const destinationHash = (userId: string, address: string): string =>
+  sha256(`${userId} ${address.toLowerCase()}`);
+
+/**
  * Where to write to this person, or `null` for nowhere. Read it when sending,
  * never when queueing. An address the account no longer holds is never given,
  * whatever is recorded as chosen, and nor is another in place of the one
@@ -43,14 +50,23 @@ async function addressesOf(tx: Tx, where: Prisma.IdentityLinkWhereInput): Promis
 export async function notificationAddress(tx: Tx, userId: string): Promise<string | null> {
   const user = await tx.user.findUnique({
     where: { id: userId },
-    select: { email: true, notificationEmail: true, accountState: true },
+    select: {
+      email: true,
+      notificationEmail: true,
+      accountState: true,
+      personalSignInLostAt: true,
+      notificationWithheldAt: true,
+    },
   });
   if (user === null) return null;
+  // They had chosen another, and it was lost with the database.
+  if (user.notificationWithheldAt != null) return null;
   // Invited and never signed in: an administrator gave this address for them.
   if (user.accountState === 'invited') return user.email;
   const current = await verifiedAddresses(tx, userId);
   if (user.notificationEmail === null) {
     // It went with a personal sign-in's address, and work is not to stand in.
+    if (user.personalSignInLostAt != null) return null;
     const lapsed = { userId, personal: true, email: null };
     if ((await tx.identityLink.count({ where: lapsed })) > 0) return null;
   }

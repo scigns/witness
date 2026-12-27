@@ -20,9 +20,15 @@ Run:
 
 ```bash
 pnpm --filter @witness/graph-projector build
-DATABASE_URL=... NEO4J_URI=bolt://localhost:7687 NEO4J_PROJECTOR_USER=... NEO4J_PROJECTOR_PASSWORD=... \
+WITNESS_DEPLOYMENT_PROFILE=development \
+  DATABASE_URL=... NEO4J_URI=bolt://localhost:7687 NEO4J_PROJECTOR_USER=... NEO4J_PROJECTOR_PASSWORD=... \
   pnpm --filter @witness/graph-projector start
 ```
+
+Without that profile it works only on a database that the API could serve too
+([release gates](../../docs/operations/DATABASE_RELEASE_GATES.md)). Any new
+migration needs `MIGRATIONS_DIGEST` in `src/access.ts` changed with it; a test
+says what to.
 
 ## The gate worth understanding
 

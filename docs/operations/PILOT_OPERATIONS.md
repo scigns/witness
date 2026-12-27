@@ -43,7 +43,9 @@ ones it cannot start without:
 `WITNESS_WEB_HOST`, `WITNESS_API_HOST`, `WITNESS_OIDC_HOST`,
 `OIDC_PUBLIC_URL`, `WITNESS_ACME_EMAIL`, `POSTGRES_PASSWORD`,
 `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD`, `KEYCLOAK_DB_USER`,
-`KEYCLOAK_DB_PASSWORD`, `WITNESS_REALM_SEED_PASSWORD`.
+`KEYCLOAK_DB_PASSWORD`, `WITNESS_REALM_SEED_PASSWORD`, `WITNESS_ENVIRONMENT_ID`,
+`WITNESS_OPERATOR_ALERT_EMAIL` and the `WITNESS_SECURITY_ARCHIVE_…` settings
+([release gates](DATABASE_RELEASE_GATES.md#setting-up-the-archive)).
 
 Outside the `development` profile the API **refuses to start** if the OIDC
 values are missing, or if `WITNESS_WEB_ORIGIN` / `WITNESS_OIDC_REDIRECT_URI` is
@@ -76,7 +78,7 @@ fixtures that read like real institutional decisions.
 ## Continuous deployment
 
 On the deployment server, `make pilot-deploy` (`scripts/pilot/deploy.sh`) performs the approved
-sequence plus
+sequence, with a [rehearsed restoration](DATABASE_RELEASE_GATES.md#at-every-deployment), plus
 a health check and an automatic rollback of the running containers if it
 fails — it is the one place the deploy sequence is defined, run identically by
 a human or by CI (`docs/engineering/CI_CD.md`'s "no logic in YAML" rule).
@@ -234,7 +236,8 @@ find one on `$PATH` even where it is installed:
 ```
 
 Keep a copy off the node it came from, and encrypt it at rest — it contains
-everything anyone said in a session.
+everything anyone said in a session. Neither is automatic yet. How long each is
+kept, and how it is encrypted, is [proposed](BACKUP_LIFECYCLE.md).
 
 ## Backup status
 
@@ -274,9 +277,12 @@ database exactly. Restoring over a live instance destroys institutional memory
 people consented to have kept; the guard against it should not be a habit of
 care.
 
-Afterwards, in this order: `prisma migrate deploy`, then `/ready`, then sign in
-and open one session. An untested backup is a hypothesis — run a restore drill
-into a scratch database quarterly.
+A restored database brings back access, consent and content that were taken away
+since, so the API refuses to start on it until it is recovered. Follow
+[Database release gates](DATABASE_RELEASE_GATES.md#recovering-after-any-restoration).
+It needs the security archive, so set that up and enrol the database before the
+first release. An untested backup is a hypothesis — run a restore drill into a
+scratch database quarterly.
 
 ## Retention
 
@@ -312,9 +318,9 @@ With either on, storage says a deleted file is gone while keeping an earlier ver
 
 These are not reached:
 
-- **Backups.** A backup made earlier still holds the item, and restoring it brings the item back. After
-  a restore, find what had been deleted since in the later audit history (`co_design_session.erased`,
-  `record.erased`) and delete it again. Witness does not do this for you.
+- **Backups.** A backup made earlier still holds the item. After a restore,
+  [recovering the database](DATABASE_RELEASE_GATES.md#recovering-after-any-restoration) deletes it
+  again before anybody can sign in.
 - Copies people have already downloaded.
 - The titles of uploads removed before Witness recorded which session an upload was in. The preview
   says how many there are in the program.

@@ -18,6 +18,8 @@
 #
 # The first deployment additionally needs, once:
 #   docker compose … run --rm api pnpm --filter @witness/api exec prisma migrate deploy
+#   docker compose … run --rm api node dist/operations/enrol-database.js --describe
+#   docker compose … run --rm api node dist/operations/enrol-database.js --in-use <lastActivity>
 #   docker compose … run --rm -e WITNESS_BOOTSTRAP_… api pnpm bootstrap
 
 name: witness-pilot
@@ -173,6 +175,10 @@ services:
       dockerfile: workers/graph-projector/Dockerfile
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      # It works on nothing that the API may not serve.
+      WITNESS_DEPLOYMENT_PROFILE: ${WITNESS_DEPLOYMENT_PROFILE:-sovereign}
+      WITNESS_ENVIRONMENT_ID: ${WITNESS_ENVIRONMENT_ID:-}
+      WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES: ${WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES:-15}
       NEO4J_URI: bolt://neo4j:7687
       # Deliberately distinct write credentials from the api container's
       # read-only ones below — see workers/graph-projector/src/config.ts's
@@ -237,6 +243,21 @@ services:
       BILLING_PAYMENT_INSTRUCTIONS: ${BILLING_PAYMENT_INSTRUCTIONS:-}
       WITNESS_MAX_EVIDENCE_ATTACHMENT_MB: ${WITNESS_MAX_EVIDENCE_ATTACHMENT_MB:-200}
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      # Where the security journal goes, off this host. Nothing is served without
+      # it (docs/operations/DATABASE_RELEASE_GATES.md). The credentials here may
+      # only add and read. Those for a recovery never belong in this file.
+      WITNESS_ENVIRONMENT_ID: ${WITNESS_ENVIRONMENT_ID:-}
+      WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: ${WITNESS_SECURITY_ARCHIVE_SIGNING_KEY:-}
+      WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: ${WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS:-}
+      WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: ${WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS:-}
+      WITNESS_OPERATOR_ALERT_EMAIL: ${WITNESS_OPERATOR_ALERT_EMAIL:-}
+      WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES: ${WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES:-15}
+      WITNESS_SECURITY_ARCHIVE_ENDPOINT: ${WITNESS_SECURITY_ARCHIVE_ENDPOINT:-}
+      WITNESS_SECURITY_ARCHIVE_REGION: ${WITNESS_SECURITY_ARCHIVE_REGION:-}
+      WITNESS_SECURITY_ARCHIVE_BUCKET: ${WITNESS_SECURITY_ARCHIVE_BUCKET:-}
+      WITNESS_SECURITY_ARCHIVE_FORCE_PATH_STYLE: ${WITNESS_SECURITY_ARCHIVE_FORCE_PATH_STYLE:-false}
+      WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID: ${WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID:-}
+      WITNESS_SECURITY_ARCHIVE_SECRET_ACCESS_KEY: ${WITNESS_SECURITY_ARCHIVE_SECRET_ACCESS_KEY:-}
       # StoragePort (S3-compatible object storage — Cloudflare R2 in
       # production). Empty is the sovereign default; see
       # packages/config/src/index.ts's ADR-0009 validation block for why an

@@ -8,6 +8,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { PrismaService } from './prisma.service.js';
+import type { AccessGate } from './access-gate.js';
+import { openGate } from '../../test/open-gate.js';
 import { JobRecoveryService } from './job-recovery.service.js';
 
 const TRANSCRIPT_STUCK = '11111111-1111-4111-8111-111111111111';
@@ -112,9 +114,21 @@ function fakePrisma() {
 }
 
 describe('JobRecoveryService', () => {
+  it('leaves everything alone while the database may not be served', async () => {
+    const untouchable = new Proxy({} as PrismaService, {
+      get: () => {
+        throw new Error('It was read.');
+      },
+    });
+    const closed = { isOpen: async () => false } as unknown as AccessGate;
+    await expect(new JobRecoveryService(untouchable, closed).onModuleInit()).resolves.toBe(
+      undefined,
+    );
+  });
+
   it('moves a stuck-processing transcript to failed with an interrupted reason', async () => {
     const { prisma, transcripts } = fakePrisma();
-    const service = new JobRecoveryService(prisma);
+    const service = new JobRecoveryService(prisma, openGate);
 
     await service.onModuleInit();
 
@@ -125,7 +139,7 @@ describe('JobRecoveryService', () => {
 
   it('leaves a pending transcript untouched', async () => {
     const { prisma, transcripts } = fakePrisma();
-    const service = new JobRecoveryService(prisma);
+    const service = new JobRecoveryService(prisma, openGate);
 
     await service.onModuleInit();
 
@@ -135,7 +149,7 @@ describe('JobRecoveryService', () => {
 
   it('moves a stuck-processing session summary to failed', async () => {
     const { prisma, summaries } = fakePrisma();
-    const service = new JobRecoveryService(prisma);
+    const service = new JobRecoveryService(prisma, openGate);
 
     await service.onModuleInit();
 
@@ -146,7 +160,7 @@ describe('JobRecoveryService', () => {
 
   it('appends an audit event for each recovered row', async () => {
     const { prisma, auditEvents } = fakePrisma();
-    const service = new JobRecoveryService(prisma);
+    const service = new JobRecoveryService(prisma, openGate);
 
     await service.onModuleInit();
 
@@ -158,7 +172,7 @@ describe('JobRecoveryService', () => {
     const { prisma, transcripts, summaries } = fakePrisma();
     transcripts.length = 0;
     summaries.length = 0;
-    const service = new JobRecoveryService(prisma);
+    const service = new JobRecoveryService(prisma, openGate);
 
     await expect(service.onModuleInit()).resolves.toBeUndefined();
   });

@@ -59,6 +59,11 @@ describe('retention hold', () => {
     expect(() => placeRetentionHold('record', 'Why', machine)).toThrow();
     expect(() => releaseRetentionHold('record', machine)).toThrow();
     expect(() => eraseRetainedItem('record', place, {}, machine)).toThrow();
+    // Unless it only repeats what a person decided, and says which that was.
+    const repeats = { planDigest: 'd', confirmedAt: '2026-12-25T00:00:00.000Z' };
+    expect(eraseRetainedItem('record', place, {}, machine, repeats).metadata).toMatchObject({
+      repeatsPlanDigest: 'd',
+    });
   });
 });
 

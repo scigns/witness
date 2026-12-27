@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import neo4j from 'neo4j-driver';
 import pg from 'pg';
 
+import { whyNot } from './access.js';
 import { loadConfig } from './config.js';
 import { projectAssertion } from './neo4j-projector.js';
 import {
@@ -39,6 +40,17 @@ async function main(): Promise<void> {
   );
 
   const startedAt = Date.now();
+  const refusal = await whyNot(pool, config.access);
+  if (refusal !== null) {
+    console.error(`[graph-projector:rebuild] refused, the graph is as it was: ${refusal}`);
+    await driver.close();
+    await pool.end();
+    process.exitCode = 1;
+    return;
+  }
+  const { rows: stale } = await pool.query<{ since: string | null }>(
+    'SELECT "graph_stale_since"::text AS since FROM "security_journal_state"',
+  );
   await resetCheckpoint(pool, PROJECTION_NAME);
 
   const session = driver.session({ defaultAccessMode: neo4j.session.WRITE });
@@ -71,6 +83,12 @@ async function main(): Promise<void> {
   if (lastId !== undefined) {
     await advanceCheckpoint(pool, PROJECTION_NAME, lastId);
   }
+
+  // Unless there was another recovery meanwhile.
+  await pool.query(
+    'UPDATE "security_journal_state" SET "graph_stale_since" = NULL WHERE "graph_stale_since"::text = $1',
+    [stale[0]?.since ?? null],
+  );
 
   const durationMs = Date.now() - startedAt;
   // eslint-disable-next-line no-console

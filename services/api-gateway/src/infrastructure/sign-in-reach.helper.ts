@@ -27,6 +27,8 @@ export interface SignInReach {
   readonly lapsed: boolean;
   /** Another one is, so this reaches only what was given to it. */
   readonly limited: boolean;
+  /** That other one was lost with the database, and no recovery can bring it back. */
+  readonly lost: boolean;
 }
 
 /**
@@ -38,6 +40,7 @@ export const WHOLE_ACCOUNT: SignInReach = {
   personal: true,
   lapsed: false,
   limited: false,
+  lost: false,
 };
 
 /** `null` when the session has ended, is somebody else's, or was not named. */
@@ -49,17 +52,25 @@ export async function signInReach(
   if (sessionId === undefined) return null;
   const session = await tx.authSession.findFirst({
     where: { id: sessionId, userId, expiresAt: { gt: new Date() } },
-    select: { identityLink: { select: { id: true, personal: true, email: true } } },
+    select: {
+      identityLink: { select: { id: true, personal: true, email: true } },
+      user: { select: { personalSignInLostAt: true } },
+    },
   });
   if (session === null) return null;
   const link = session.identityLink;
   const personal = link !== null && link.personal && link.email !== null;
+  // Counting lapsed ones, or an employer would gain by making one lapse.
+  const another =
+    !personal && (await tx.identityLink.count({ where: { userId, personal: true } })) > 0;
+  // And one that was lost, or an employer would gain by a restoration.
+  const lost = !personal && !another && session.user.personalSignInLostAt !== null;
   return {
     signInId: link?.id ?? null,
     personal,
     lapsed: link !== null && link.personal && !personal,
-    // Counting lapsed ones, or an employer would gain by making one lapse.
-    limited: !personal && (await tx.identityLink.count({ where: { userId, personal: true } })) > 0,
+    limited: another || lost,
+    lost,
   };
 }
 
@@ -135,7 +146,19 @@ export function sessionEnded(): UnauthorizedException {
 export function notPersonal({
   limited,
   lapsed,
-}: Pick<SignInReach, 'limited' | 'lapsed'>): ForbiddenException {
+  lost,
+}: Pick<SignInReach, 'limited' | 'lapsed' | 'lost'>): ForbiddenException {
+  if (lost) {
+    return new ForbiddenException({
+      error: {
+        code: 'PERSONAL_SIGN_IN_LOST',
+        message:
+          'Your personal sign-in was lost when Witness was restored from a backup, so what is ' +
+          'private to you is closed until that has been reviewed. Nothing has been deleted. ' +
+          'Contact support@buildwithwitness.com',
+      },
+    });
+  }
   if (lapsed) {
     return new ForbiddenException({
       error: {

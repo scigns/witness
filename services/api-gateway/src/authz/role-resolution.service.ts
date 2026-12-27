@@ -54,6 +54,7 @@ import {
   type SignInReach,
 } from '../infrastructure/sign-in-reach.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { ROLE_GRANTS } from './role-grants.js';
 
 export type ResourceScope =
   | { readonly type: 'global' }
@@ -93,6 +94,29 @@ const ROLE_TO_TIER: Readonly<Record<WitnessRole, string>> = Object.freeze({
   // grantable without organisation/workspace/member management alongside it.
   billing_manager: 'billing_manager',
 });
+
+/**
+ * The tier an assignment counts as where there is no organisation or workspace
+ * to check against. See the file header for why `admin` of one is not `admin`.
+ */
+function unscopedTier(role: WitnessRole, isPlatformScope: boolean): string {
+  return role === 'admin' && !isPlatformScope ? 'reader' : ROLE_TO_TIER[role];
+}
+
+/**
+ * Everything an assignment of this role permits: within its scope, and beside
+ * it. Two roles are compared by this and never by rank, because most of them
+ * permit something that another does not. `null` for a role nobody knows.
+ */
+export function permissionsOf(role: string, scopeType: string): ReadonlySet<string> | null {
+  const tier = (ROLE_TO_TIER as Readonly<Record<string, string | undefined>>)[role];
+  if (tier === undefined) return null;
+  const unscoped = unscopedTier(role as WitnessRole, scopeType === 'platform');
+  return new Set([
+    ...(ROLE_GRANTS[tier] ?? []).map((action) => `${scopeType} ${action}`),
+    ...(ROLE_GRANTS[unscoped] ?? []).map((action) => `unscoped ${action}`),
+  ]);
+}
 
 @Injectable()
 export class RoleResolutionService {
@@ -135,7 +159,7 @@ export class RoleResolutionService {
         // The one case global resolution grants real `admin` — see the file
         // header. `role_assignment_scope_check` guarantees a row reaching
         // here with both ids null has `scopeType = 'platform'`.
-        tiers.add(ROLE_TO_TIER[role]);
+        tiers.add(unscopedTier(role, true));
         continue;
       }
 
@@ -152,7 +176,7 @@ export class RoleResolutionService {
       // either way. This surfaced the first time the application was driven
       // through a real signed-in session rather than the development header,
       // which resolves a flat global tier and so never reached this branch.
-      tiers.add(role === 'admin' ? 'reader' : ROLE_TO_TIER[role]);
+      tiers.add(unscopedTier(role, false));
     }
 
     return [...tiers];

@@ -90,6 +90,18 @@ One-time, operator-run, on the pilot host:
 
 Every step above is additive and reversible (§"Turning it back off").
 
+## With every release
+
+The worker does nothing unless the database has exactly the migrations it was built for, is the
+current one, and is vouched for by the security archive
+([Database release gates](DATABASE_RELEASE_GATES.md)). It says why in its log. It needs
+`WITNESS_ENVIRONMENT_ID`, and `WITNESS_DEPLOYMENT_PROFILE=development` on a developer's own database.
+`scripts/pilot/deploy.sh` does not replace it, so after a release with a migration, build and start
+the one from that release. What was confirmed meanwhile waits for it.
+
+After a recovery it waits until the graph is rebuilt, and the API refuses to read the graph until
+then.
+
 ## Rebuild-first disaster recovery
 
 **Neo4j is never restored from a backup — it is rebuilt from Postgres.**
@@ -144,12 +156,12 @@ no rollback is wanted; there is nothing in it that Postgres cannot regenerate.
 
 `/ready`'s `neo4j` component (`services/api-gateway/src/health/health.controller.ts`):
 
-| `status`         | Meaning                                                              |
-| ---------------- | --------------------------------------------------------------------- |
-| `not_configured` | `NEO4J_URI` unset — this deployment has not enabled the graph.        |
-| `ok`             | Reached, round-trip under 1s.                                         |
-| `degraded`       | Reached, but slow (over 1s) — investigate before it becomes `down`.   |
-| `down`           | Configured but unreachable. `detail` carries the connection error.    |
+| `status`         | Meaning                                                             |
+| ---------------- | ------------------------------------------------------------------- |
+| `not_configured` | `NEO4J_URI` unset — this deployment has not enabled the graph.      |
+| `ok`             | Reached, round-trip under 1s.                                       |
+| `degraded`       | Reached, but slow (over 1s) — investigate before it becomes `down`. |
+| `down`           | Configured but unreachable. `detail` carries the connection error.  |
 
 `graph-projector` itself has no HTTP surface (`workers/graph-projector/Dockerfile`'s
 own comment) — its liveness is "the container is still running"

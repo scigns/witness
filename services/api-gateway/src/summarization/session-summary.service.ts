@@ -40,6 +40,7 @@ import {
 import type { EditSummaryRequest, SessionSummaryView } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { AccessGate } from '../infrastructure/access-gate.js';
 import { modelPrincipal, resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { ConcurrencyLimiter } from '../infrastructure/concurrency-limiter.js';
@@ -82,6 +83,7 @@ export class SessionSummaryService {
     private readonly consentPolicy: ConsentPolicyService,
     private readonly llm: LlmPort,
     private readonly localInference: ConcurrencyLimiter,
+    private readonly gate: AccessGate,
   ) {}
 
   async request(
@@ -255,6 +257,8 @@ export class SessionSummaryService {
     event: ReturnType<typeof requestSummary>['event'],
     at: Date,
   ): Promise<void> {
+    // Summarising outlives its request, and may end on a database that closed.
+    await this.gate.requireOpen();
     await this.prisma.$transaction(async (tx) => {
       await tx.sessionSummary.update({ where: { id }, data: toUpdateRow(summary) });
       await appendAuditEvent(tx, 'session_summary', id, event, at);

@@ -15,10 +15,13 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 
-import { loadConfigOrExit } from '@witness/config';
+import { PrismaClient } from '@prisma/client';
+import { loadConfigOrExit, type WitnessConfig } from '@witness/config';
 
 import { AppModule } from './app.module.js';
 import { BUILD_INFO } from './build-info.js';
+import { deploymentOf } from './infrastructure/access-gate.js';
+import { assertDatabaseUsable, DatabaseNotUsableError } from './infrastructure/database-checks.js';
 import { loadRootEnv } from './infrastructure/load-root-env.js';
 import {
   describeFailure,
@@ -26,6 +29,9 @@ import {
   startupMessageIsSafe,
 } from './observability/safe-error.js';
 import { StructuredLogger } from './observability/structured-logger.js';
+import { archiveWriter } from './security-journal/archive.js';
+import { UNCONFIRMED_HEADER } from './security-journal/confirmed-changes.interceptor.js';
+import { shipAll } from './security-journal/ship.js';
 import { csrfOriginProtection } from './authn/csrf-origin.js';
 
 async function bootstrap(): Promise<void> {
@@ -35,6 +41,10 @@ async function bootstrap(): Promise<void> {
   if (config.profile !== 'development') {
     process.on('uncaughtException', (error: unknown) => stop('Stopped by an error', error, false));
   }
+
+  // Before anything of the application exists, its background work included.
+  const db = new PrismaClient();
+  await openDatabase(db, config).finally(() => db.$disconnect());
 
   const levels =
     config.logLevel === 'debug'
@@ -74,6 +84,7 @@ async function bootstrap(): Promise<void> {
   app.enableCors({
     origin: config.webOrigin,
     credentials: true,
+    exposedHeaders: [UNCONFIRMED_HEADER],
     // The development impersonation header is allowed only where an adapter
     // exists to read it. Outside development it is already inert — nothing is
     // bound that would honour it — but advertising it in
@@ -139,6 +150,24 @@ async function bootstrap(): Promise<void> {
       'Development profile: requests are NOT authenticated. Do not expose beyond localhost.',
     );
   }
+}
+
+/**
+ * Only on the current database, as the archive outside this host knows it. That
+ * is asked anew at every start, since a server's files may have been put back.
+ */
+async function openDatabase(db: PrismaClient, config: WitnessConfig): Promise<void> {
+  const deployment = deploymentOf(config);
+  await assertDatabaseUsable(db, { ...deployment, maxLagMinutes: null });
+  if (config.securityArchive !== null) {
+    try {
+      await shipAll(db, archiveWriter(config.securityArchive), config.securityArchive);
+    } catch (error) {
+      const why = `The security archive could not be asked about it: ${describeFailure(error)}`;
+      throw new DatabaseNotUsableError([why]);
+    }
+  }
+  await assertDatabaseUsable(db, deployment);
 }
 
 /** Node's own report of a fatal error quotes its message, so it is replaced. */

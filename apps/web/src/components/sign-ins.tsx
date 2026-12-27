@@ -23,6 +23,8 @@ const PROBLEMS: Record<string, string> = {
   unverified: 'That address has not been verified yet. Verify it from the email, then try again.',
   not_confirmed: 'Nothing was added, because the password was not asked for. Try again.',
   read_only: 'Nothing was added. Sign in with your personal sign-in to add another.',
+  not_final:
+    'Your new sign-in was added and works now, but Witness could not confirm yet that this is recorded outside its server. Look again in a few minutes before you rely on it.',
   signed_out: 'Nothing was added, because you were no longer signed in here. Try again.',
 };
 
@@ -199,11 +201,19 @@ export function SignIns({ onPersonal }: { onPersonal?: () => void }) {
                 </li>
               ))}
             </ul>
+            {!view.readOnly && !view.signIns.some((signIn) => signIn.notified) && (
+              <p>
+                Witness sends you no email at present, because it does not know which of your
+                addresses you want it at. Choose one above.
+              </p>
+            )}
             {view.readOnly ? (
               <p>
                 {view.signIns.some((signIn) => signIn.current && signIn.personal)
                   ? 'Your personal sign-in has no verified address separate from your work now, so it opens nothing private. Give it one where you manage that sign-in, verify it, then sign in again.'
-                  : 'To change any of this, sign in with your personal sign-in.'}
+                  : view.personalLost
+                    ? 'Your personal sign-in was lost when Witness was restored from a backup. Until that has been reviewed, nothing here can be changed, this sign-in opens only what was given to it, and Witness writes only to an address you chose yourself, if it still has it.'
+                    : 'To change any of this, sign in with your personal sign-in.'}
               </p>
             ) : view.confirmed ? (
               <div className="space-y-3">

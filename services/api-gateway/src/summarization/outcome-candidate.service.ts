@@ -34,6 +34,7 @@ import type {
 } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { AccessGate } from '../infrastructure/access-gate.js';
 import { ConcurrencyLimiter } from '../infrastructure/concurrency-limiter.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import { LlmPort } from './llm.port.js';
@@ -136,6 +137,7 @@ export class OutcomeCandidateService {
     private readonly consentPolicy: ConsentPolicyService,
     private readonly llm: LlmPort,
     private readonly localInference: ConcurrencyLimiter,
+    private readonly gate: AccessGate,
   ) {}
 
   async request(workspaceId: string, sessionId: string): Promise<{ jobId: string }> {
@@ -173,6 +175,7 @@ export class OutcomeCandidateService {
 
   private async run(jobId: string, scope: Job['scope']): Promise<void> {
     try {
+      await this.gate.requireOpen();
       const items = await assembleSessionSource(
         this.prisma,
         this.consentPolicy,

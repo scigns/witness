@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 
+import { ServiceNoticeBanner } from '@/components/service-notice';
 import { Shell } from '@/components/shell';
 import { ServiceWorkerRegistration } from '@/components/service-worker';
 import { IS_DEVELOPMENT_BUILD } from '@/lib/api';
@@ -46,6 +47,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en" className={brandFontVariables}>
       <body>
         <ServiceWorkerRegistration />
+        <ServiceNoticeBanner />
         <AuthProvider>
           <SessionProvider>
             <WorkspaceContextProvider>

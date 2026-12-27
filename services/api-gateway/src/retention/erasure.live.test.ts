@@ -25,6 +25,7 @@ import { KnowledgeEntitiesService } from '../knowledge/knowledge-entities.servic
 import { KnowledgeGraphQueryService } from '../knowledge/knowledge-graph-query.service.js';
 import { PersonalWorkspacesService } from '../personal-workspaces/personal-workspaces.service.js';
 import type { StoragePort } from '../storage/storage.port.js';
+import { openGate } from '../../test/open-gate.js';
 import { ErasureCleanupService } from './erasure-cleanup.service.js';
 import type { Tx } from './erasure-plan.js';
 import { ErasureService } from './erasure.service.js';
@@ -73,7 +74,7 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     new PolicyEngineService(),
   );
   const graph = { isConfigured: () => false } as KnowledgeGraphQueryService;
-  const cleanup = new ErasureCleanupService(db, storage, graph);
+  const cleanup = new ErasureCleanupService(db, storage, graph, openGate);
   const service = new ErasureService(db, storage, policy, cleanup);
   const retention = new RetentionService(db);
   const candidates = new KnowledgeCandidatesService(db, new ConsentPolicyService(db));
@@ -783,7 +784,7 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     const id = await session();
     const key = await upload(id);
     const lying = { ...storage, delete: () => Promise.resolve() } as unknown as StoragePort;
-    const trusting = new ErasureCleanupService(db, lying, graph);
+    const trusting = new ErasureCleanupService(db, lying, graph, openGate);
     await confirm('co_design_session', id, new ErasureService(db, storage, policy, trusting));
     expect(await erasureOf(id)).toMatchObject({ completedAt: null, files: [{ removedAt: null }] });
     expect(files.has(key)).toBe(true);
@@ -828,7 +829,7 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
         update: () => Promise.reject(new Error('connection lost')),
       },
     });
-    const interrupted = new ErasureCleanupService(down, storage, graph);
+    const interrupted = new ErasureCleanupService(down, storage, graph, openGate);
     await confirm('co_design_session', id, new ErasureService(db, storage, policy, interrupted));
     expect(files.size).toBe(0);
     const between = await erasureOf(id);
@@ -838,7 +839,7 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     // Then only the last step fails. It is not half recorded.
     const last = dbWith({ $transaction: () => Promise.reject(new Error('connection lost')) });
     await db.erasure.update({ where: { id: between.id }, data: { nextAttemptAt: old } });
-    await new ErasureCleanupService(last, storage, graph).attempt(between.id);
+    await new ErasureCleanupService(last, storage, graph, openGate).attempt(between.id);
     expect((await erasureOf(id)).completedAt).toBeNull();
 
     await tryAgain(between.id);
@@ -882,7 +883,7 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     const reads = new KnowledgeGraphQueryService(db);
     Object.assign(reads, { repository: stale });
     const inUse = { isConfigured: () => true } as KnowledgeGraphQueryService;
-    const waiting = new ErasureCleanupService(db, storage, inUse);
+    const waiting = new ErasureCleanupService(db, storage, inUse, openGate);
     await confirm('co_design_session', id, new ErasureService(db, storage, policy, waiting));
 
     const shown = await reads.neighbourhood(organisationId, workspaceId, kept, true);

@@ -105,11 +105,13 @@ export class SignInsService {
     const session = await findSession(this.prisma, userId, sessionToken);
     if (session === null) throw sessionEnded();
     const writesTo = await notificationAddress(this.prisma, userId);
-    const readOnly = isReadOnly(session, links);
+    const lost = await hasLostPersonal(this.prisma, userId);
+    const readOnly = isReadOnly(session, links, lost);
     // The others, and where Witness writes, are not for a work sign-in to know.
     const shown = links.filter((link) => !readOnly || link.id === session.identityLinkId);
     const inUse = links.find((link) => link.id === session.identityLinkId);
     const mayConfirmPersonal =
+      !readOnly &&
       !links.some((link) => link.personal) &&
       inUse !== undefined &&
       hasAddress(inUse) &&
@@ -122,6 +124,7 @@ export class SignInsService {
     return {
       confirmed: isConfirmed(session),
       readOnly,
+      personalLost: lost && !links.some((link) => link.personal),
       mayConfirmPersonal,
       mayAddWork: mayConfirmPersonal || (inUse !== undefined && inUse.personal && !readOnly),
       signIns: shown.map((link) => ({
@@ -229,7 +232,7 @@ export class SignInsService {
         }
         if (!isConfirmed(session)) return 'not_confirmed';
         const links = await tx.identityLink.findMany({ where: { userId } });
-        if (isReadOnly(session, links)) return 'read_only';
+        if (isReadOnly(session, links, await hasLostPersonal(tx, userId))) return 'read_only';
 
         const linked = await tx.identityLink.findUnique({
           where: {
@@ -362,7 +365,10 @@ export class SignInsService {
       const { email } = link;
       const before = await notificationAddress(tx, userId);
       if (before === email) return null;
-      await tx.user.update({ where: { id: userId }, data: { notificationEmail: email } });
+      await tx.user.update({
+        where: { id: userId },
+        data: { notificationEmail: email, notificationWithheldAt: null },
+      });
       await appendAuditEvent(
         tx,
         'user',
@@ -433,7 +439,9 @@ export class SignInsService {
         where: { userId, email: { not: null }, emailConfirmed: true },
         orderBy: [{ linkedAt: 'asc' }, { id: 'asc' }],
       });
-      const hasPersonal = (await tx.identityLink.count({ where: { userId, personal: true } })) > 0;
+      const hasPersonal =
+        (await tx.identityLink.count({ where: { userId, personal: true } })) > 0 ||
+        (await hasLostPersonal(tx, userId));
       const fallback = others.find((one) => one.personal || !hasPersonal)?.email ?? null;
       const { quarantineDays } = this;
       await settleAddresses(tx, userId, { removed: goes, fallback, quarantineDays }, actor, now);
@@ -465,15 +473,20 @@ export class SignInsService {
    * Tells the owner, wherever they may see it. An address just removed is told
    * this once: it is how they would learn that somebody else did it. Not kept
    * for later if it cannot be sent, and never a reason to undo the change.
+   *
+   * After a restoration that lost where they wanted to be written to, only an
+   * address of their own personal sign-in is told, and otherwise nobody.
    */
   private async notify(userId: string, former: string | null = null): Promise<void> {
     const { mailer } = this;
     if (mailer === undefined) return;
-    const own = [
-      ...(await verifiedAddresses(this.prisma, userId)),
-      await notificationAddress(this.prisma, userId),
-      former,
-    ];
+    const own = (await isWithheld(this.prisma, userId))
+      ? await personalAddresses(this.prisma, userId)
+      : [
+          ...(await verifiedAddresses(this.prisma, userId)),
+          await notificationAddress(this.prisma, userId),
+          former,
+        ];
     for (const to of new Set(own.filter((address) => address !== null))) {
       // Not waited for: a slow mail server must not hold up a security change.
       void mailer.sendSecurityNotice(to).catch((error: unknown) => {
@@ -511,7 +524,8 @@ type Session = NonNullable<Awaited<ReturnType<typeof findSession>>>;
 
 /**
  * Only a personal sign-in changes anything, once there is one, and only while
- * it has a verified address of its own, as in `sign-in-reach.helper.ts`.
+ * it has a verified address of its own, as in `sign-in-reach.helper.ts`. After
+ * one was `lost` in a restoration none of the others may stand in for it.
  */
 function isReadOnly(
   session: { readonly identityLinkId: string | null } | null,
@@ -520,12 +534,39 @@ function isReadOnly(
     readonly personal: boolean;
     readonly email: string | null;
   }[],
+  lost: boolean,
 ): boolean {
   const personal = links.filter((link) => link.personal);
   return (
-    personal.length > 0 &&
+    (lost || personal.length > 0) &&
     !personal.some(({ id, email }) => id === session?.identityLinkId && email !== null)
   );
+}
+
+async function hasLostPersonal(
+  tx: Pick<Prisma.TransactionClient, 'user'>,
+  userId: string,
+): Promise<boolean> {
+  const user = await tx.user.findUnique({
+    where: { id: userId },
+    select: { personalSignInLostAt: true },
+  });
+  return user !== null && user.personalSignInLostAt !== null;
+}
+
+async function isWithheld(tx: Pick<Prisma.TransactionClient, 'user'>, userId: string) {
+  const where = { id: userId };
+  const user = await tx.user.findUnique({ where, select: { notificationWithheldAt: true } });
+  return user !== null && user.notificationWithheldAt != null;
+}
+
+async function personalAddresses(
+  tx: Pick<Prisma.TransactionClient, 'identityLink'>,
+  userId: string,
+): Promise<(string | null)[]> {
+  const where = { userId, personal: true, emailConfirmed: true };
+  const links = await tx.identityLink.findMany({ where, select: { email: true } });
+  return links.map(({ email }) => email);
 }
 
 async function requireMayChange(
@@ -536,9 +577,11 @@ async function requireMayChange(
   const session = await findSession(tx, userId, sessionToken);
   if (session === null || !isConfirmed(session)) throw notConfirmed();
   const links = await tx.identityLink.findMany({ where: { userId } });
-  if (isReadOnly(session, links)) {
+  const lost = await hasLostPersonal(tx, userId);
+  if (isReadOnly(session, links, lost)) {
     const inUse = links.find(({ id }) => id === session.identityLinkId);
-    throw notPersonal({ limited: true, lapsed: inUse?.personal ?? false });
+    const none = lost && !links.some((link) => link.personal);
+    throw notPersonal({ limited: true, lapsed: inUse?.personal ?? false, lost: none });
   }
   return session;
 }

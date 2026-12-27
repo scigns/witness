@@ -56,7 +56,9 @@ function fakePrisma(options: {
         return row === undefined ? null : { ...row };
       },
       findFirst: async ({ where }: { where: { id: string } }) =>
-        sessions.some((s) => s['id'] === where.id) ? { identityLink: null } : null,
+        sessions.some((s) => s['id'] === where.id)
+          ? { identityLink: null, user: { personalSignInLostAt: null } }
+          : null,
     },
     identityLink: ONE_SIGN_IN.identityLink,
     user: {

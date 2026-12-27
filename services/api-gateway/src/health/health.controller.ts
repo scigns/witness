@@ -21,6 +21,7 @@ import { Controller, Get, Header, HttpCode, Inject } from '@nestjs/common';
 import type { HealthComponent, HealthResponse } from '@witness/contracts';
 import type { WitnessConfig } from '@witness/config';
 
+import { AccessGate } from '../infrastructure/access-gate.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { BUILD_INFO } from '../build-info.js';
 import { KnowledgeGraphQueryService } from '../knowledge/knowledge-graph-query.service.js';
@@ -53,6 +54,7 @@ export class HealthController {
     private readonly prisma: PrismaService,
     private readonly knowledgeGraph: KnowledgeGraphQueryService,
     @Inject(WITNESS_CONFIG) private readonly config: WitnessConfig,
+    private readonly gate: AccessGate,
   ) {}
 
   /** Liveness. Deliberately does no I/O. */
@@ -88,6 +90,18 @@ export class HealthController {
         // carries a password.
         detail: `Unreachable: ${error instanceof Error ? error.message.slice(0, 120) : 'unknown'}`,
       };
+    }
+
+    // While it is down, every other request is refused (`AccessGate`).
+    if (components['postgres'].status !== 'down') {
+      const problems = await this.gate.problems();
+      components['schema'] =
+        problems.length === 0
+          ? {
+              status: 'ok',
+              detail: 'This is the current database, and the one this release is for',
+            }
+          : { status: 'down', detail: problems.join(' ').slice(0, 500) };
     }
 
     // Reported as not_configured rather than omitted. An operator reading this

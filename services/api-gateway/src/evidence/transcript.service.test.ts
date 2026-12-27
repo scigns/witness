@@ -22,6 +22,7 @@ import type {
   TranscriptionPort,
   TranscriptionResult,
 } from '../transcription/transcription.port.js';
+import { openGate } from '../../test/open-gate.js';
 import { TranscriptService } from './transcript.service.js';
 
 const FACILITATOR: Principal = {
@@ -168,6 +169,7 @@ function service(options: { allowed?: boolean; transcription?: TranscriptionPort
     options.transcription ?? fakeTranscription(),
     null,
     new ConcurrencyLimiter(2),
+    openGate,
   );
   return { svc, actors, transcripts, auditEvents };
 }

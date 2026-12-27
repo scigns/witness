@@ -170,6 +170,13 @@ export function WorkspaceSwitcher() {
                       See your sign-ins
                     </Link>
                   </>
+                ) : currentUser.personalAccess === 'personal_sign_in_lost' ? (
+                  <>
+                    Your personal workspace is closed until your sign-ins have been reviewed.{' '}
+                    <Link href="/profile" className="underline" onClick={() => setOpen(false)}>
+                      See why
+                    </Link>
+                  </>
                 ) : currentUser.personalAccess === 'use_personal_sign_in' ? (
                   'Sign in with your personal sign-in for your personal workspace and any other organisations.'
                 ) : (

@@ -6,6 +6,8 @@
  * complexity" the originating request warned against.
  */
 
+import type { Access } from './access.js';
+
 function required(name: string): string {
   const value = process.env[name];
   if (value === undefined || value === '') {
@@ -19,6 +21,20 @@ function optional(name: string): string | undefined {
   return value === undefined || value === '' ? undefined : value;
 }
 
+/** Deployed unless it says otherwise: leaving a setting out must not open anything. */
+function loadAccess(): Access {
+  const deployed = optional('WITNESS_DEPLOYMENT_PROFILE') !== 'development';
+  const maxLagMinutes = Number(optional('WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES') ?? 15);
+  if (!Number.isInteger(maxLagMinutes) || maxLagMinutes < 1 || maxLagMinutes > 60) {
+    throw new Error('WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES must be from 1 to 60.');
+  }
+  return {
+    deployed,
+    environment: deployed ? required('WITNESS_ENVIRONMENT_ID') : '',
+    maxLagMinutes,
+  };
+}
+
 export interface ProjectorConfig {
   readonly databaseUrl: string;
   readonly neo4jUri: string;
@@ -27,6 +43,7 @@ export interface ProjectorConfig {
   readonly pollIntervalMs: number;
   readonly batchSize: number;
   readonly maxAttempts: number;
+  readonly access: Access;
 }
 
 export function loadConfig(): ProjectorConfig {
@@ -45,5 +62,6 @@ export function loadConfig(): ProjectorConfig {
     pollIntervalMs: Number(optional('GRAPH_PROJECTOR_POLL_INTERVAL_MS') ?? 2000),
     batchSize: Number(optional('GRAPH_PROJECTOR_BATCH_SIZE') ?? 25),
     maxAttempts: Number(optional('GRAPH_PROJECTOR_MAX_ATTEMPTS') ?? 5),
+    access: loadAccess(),
   };
 }

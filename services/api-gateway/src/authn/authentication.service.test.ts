@@ -51,6 +51,7 @@ function fakePrisma() {
       id: INVITED_USER,
       email: 'invited@example.com',
       notificationEmail: null,
+      personalSignInLostAt: null,
       displayName: 'Invited Person',
       accountState: 'invited',
       createdAt: new Date(),

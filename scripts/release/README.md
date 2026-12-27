@@ -8,7 +8,11 @@ Release preflight and packaging.
 `preflight.sh` performs the deterministic local checks described in
 [`RELEASE_STRATEGY.md`](../../docs/engineering/RELEASE_STRATEGY.md).
 
-It does **not** by itself prove deployment success, GitHub CI status, human
+`rehearse_recovery.py` deploys the images of a release to disposable containers,
+loses the database in several ways and recovers it
+([what it covers](../../docs/operations/DATABASE_RELEASE_GATES.md#the-rehearsal)).
+
+`preflight.sh` does **not** by itself prove deployment success, GitHub CI status, human
 approval, migration or recovery drills, SBOM generation, artefact signing,
 provenance attestation, offline-bundle verification, or LTS backport
 completion unless those checks are explicitly implemented and reported by the
