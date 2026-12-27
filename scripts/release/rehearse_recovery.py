@@ -4,7 +4,7 @@ checks that nothing comes back that was taken away.
 
 It uses the release images, the pilot's own Compose file, backup.sh and deploy.sh,
 PostgreSQL 16, Neo4j, and an S3 store with versioning, Object Lock and one set of
-rights for each role. Everything has a name of its own and is removed afterwards.
+rights for each role, and a real Keycloak. Everything has a name of its own and is removed afterwards.
 What it leaves out is listed in docs/operations/DATABASE_RELEASE_GATES.md.
 
     python3 scripts/release/rehearse_recovery.py
@@ -12,6 +12,8 @@ What it leaves out is listed in docs/operations/DATABASE_RELEASE_GATES.md.
 Needs Docker, and the images that scripts/release/build-images.sh makes.
 """
 import base64
+import hashlib
+import http.client
 import json
 import os
 import secrets
@@ -99,7 +101,7 @@ class Place:
         self.checkout = folder / 'checkout'
         self.env_file = folder / 'env'
         self.certificates = folder / 'certificates'
-        self.secrets = {name: secrets.token_hex(16) for name in ('writer', 'recovery', 'keeper', 'root', 'database', 'graph')}
+        self.secrets = {name: secrets.token_hex(16) for name in ('writer', 'recovery', 'keeper', 'root', 'database', 'graph', 'identity')}
         self.docker = shutil.which('docker')
         self.environment = {
             **os.environ,
@@ -125,7 +127,11 @@ class Place:
         return {
             'POSTGRES_USER': 'witness', 'POSTGRES_DB': 'witness', 'POSTGRES_PASSWORD': password,
             'KEYCLOAK_DB_USER': 'keycloak', 'KEYCLOAK_DB_PASSWORD': password,
-            'KEYCLOAK_ADMIN': 'unused', 'KEYCLOAK_ADMIN_PASSWORD': 'unused', 'WITNESS_REALM_SEED_PASSWORD': 'unused',
+            'KEYCLOAK_ADMIN': 'administrator', 'KEYCLOAK_ADMIN_PASSWORD': self.secrets['identity'],
+            'WITNESS_REALM_SEED_PASSWORD': self.secrets['identity'],
+            'WITNESS_IDENTITY_DATABASE_URL':
+                f'postgresql://witness_identity:{self.secrets["identity"]}@postgres:5432/keycloak',
+            'WITNESS_BACKUP_CERTIFICATE': self.folder / 'backup.crt',
             'DATABASE_URL': f'postgresql://witness:{password}@postgres:5432/witness?schema=public',
             'WITNESS_DEPLOYMENT_PROFILE': 'hybrid', 'WITNESS_INSTANCE_NAME': 'Rehearsal',
             'WITNESS_DATA_RESIDENCY': 'none', 'WITNESS_PUBLIC_URL': 'https://witness.invalid',
@@ -163,6 +169,9 @@ class Place:
         run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=rehearsal',
              '-addext', 'subjectAltName=DNS:archive,DNS:identity.invalid,IP:127.0.0.1',
              '-keyout', 'private.key', '-out', 'public.crt'], cwd=self.certificates)
+        # Its key stays with somebody else until there is something to recover.
+        run(['openssl', 'req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-days', '2', '-subj', '/CN=backup',
+             '-keyout', 'backup.key', '-out', 'backup.crt'], cwd=self.folder)
         self.env_file.write_text(''.join(f'{name}={value}\n' for name, value in self.settings().items()))
         self.env_file.chmod(0o600)
 
@@ -225,6 +234,16 @@ def ask(method, path, token=None, body=None):
         return 0, None
 
 
+def sent_to(path):
+    """Where a browser that asks for this is sent."""
+    connection = http.client.HTTPConnection('127.0.0.1', API_PORT, timeout=30)
+    try:
+        connection.request('GET', path)
+        return connection.getresponse().getheader('Location') or ''
+    finally:
+        connection.close()
+
+
 def done(answer):
     if not 200 <= answer[0] < 300:
         raise SystemExit(f'[rehearsal] FAILED: the API answered {answer}')
@@ -244,6 +263,57 @@ def start_database():
     start('postgres')
     until('PostgreSQL answers', lambda: services(
         'exec', '-T', 'postgres', 'pg_isready', '-h', '127.0.0.1', '-U', 'witness', ok=False).returncode == 0)
+
+
+def start_identity_provider():
+    start('keycloak')
+    until('Keycloak answers', lambda: ask_keycloak('realms/witness') == 200, 240)
+
+
+def ask_keycloak(path):
+    said = services('exec', '-T', 'elsewhere', 'node', '-e',
+                    'fetch("http://keycloak:8080/" + process.argv[1]).then((r) => console.log(r.status), () => 0)',
+                    path, ok=False).stdout.strip()
+    return int(said or 0)
+
+
+def of_the_provider():
+    """Only for the commands that enrol or recover it."""
+    return {'WITNESS_IDENTITY_ADMIN_DATABASE_URL':
+            f'postgresql://witness:{place.secrets["database"]}@postgres:5432/keycloak'}
+
+
+def recover_identity(how, copy):
+    """Until this has run nobody signs in, whatever Keycloak has."""
+    start('api')
+    until('the API answers', lambda: ask('GET', '/health')[0] == 200)
+    check(f'{how}: sign-in stays closed until the identity provider is reconciled',
+          'reason=sign_in_closed' in sent_to('/api/v1/auth/login') and not ready())
+    if services('ps', '-q', 'keycloak').stdout.strip():
+        early = operation('recover-identity', env=of_the_provider(), ok=False)
+        check(f'{how}: it cannot be recovered while Keycloak uses it',
+              early.returncode != 0 and 'Stop Keycloak' in early.said, early.said)
+    services('stop', 'api', 'keycloak')
+    said = json.loads(operation('recover-identity', env=of_the_provider()).stdout)
+    log(f'recovered: {json.dumps(said)}')
+    passwords = int(sql("SELECT count(*) FROM credential WHERE type = 'password'", 'keycloak'))
+    check(f'{how}: it is taken for the {copy} copy, with{"" if copy == "current" else "out"} its passwords',
+          said['copy'] == copy and (passwords > 0) == (copy == 'current'), said)
+    check(f'{how}: accounts keep their ids', people() == place.people)
+    if copy == 'restored':
+        name = f'administrator-{secrets.token_hex(4)}'
+        services('run', '--rm', '-T', '--no-deps', '-e', 'NEW_PASSWORD', 'keycloak', 'bootstrap-admin', 'user',
+                 '--username', name, '--password:env', 'NEW_PASSWORD', env={'NEW_PASSWORD': secrets.token_hex(16)},
+                 stdin=subprocess.DEVNULL, timeout=300)
+        check(f'{how}: only the administrator that was just made may use Keycloak', sql(
+            "SELECT string_agg(username, ' ') FROM user_entity WHERE enabled AND realm_id ="
+            " (SELECT id FROM realm WHERE name = 'master')", 'keycloak') == name)
+    start_identity_provider()
+
+
+def people():
+    return sql("SELECT string_agg(u.id, ' ' ORDER BY u.id) FROM user_entity u JOIN realm r ON r.id = u.realm_id"
+               " WHERE r.name = 'witness'", 'keycloak')
 
 
 def start_api():
@@ -356,6 +426,7 @@ def first_installation():
     start_database()
     make_archive()
     start('elsewhere', 'neo4j')
+    start_identity_provider()
     until('Neo4j answers', lambda: services('exec', '-T', 'neo4j', 'cypher-shell', '-u', 'neo4j', '-p',
                                             place.secrets['graph'], 'RETURN 1', ok=False).returncode == 0, 180)
     in_image('api', 'node', 'node_modules/prisma/build/index.js', 'migrate', 'deploy')
@@ -363,6 +434,12 @@ def first_installation():
     check('the API does not start on a database that was never enrolled', refused, said)
     last = json.loads(operation('enrol-database', '--describe').stdout)['lastActivity']
     operation('enrol-database', '--in-use', last)
+    start('api')
+    until('the API answers', lambda: ask('GET', '/health')[0] == 200)
+    check('it is not ready while its identity provider was never enrolled', not ready())
+    last = json.loads(operation('enrol-identity', '--describe', env=of_the_provider()).stdout)['lastActivity']
+    operation('enrol-identity', '--in-use', last, env=of_the_provider())
+    place.people = people()
     start_api()
     check('once enrolled, it starts, and the archive has heard of it', len(segments()) > 0)
     services('exec', '-T', 'postgres', 'psql', '-Xq', '-v', 'ON_ERROR_STOP=1', '-U', 'witness', '-d', 'witness',
@@ -405,6 +482,11 @@ def ordinary_release():
           result.returncode == 0 and 'deploy succeeded' in said, said)
     check('and leaves no copy of the database behind',
           sql("SELECT count(*) FROM pg_database WHERE datname = 'witness_rehearsal'") == '0')
+    [identities] = evidence.glob('keycloak-*.dump.cms')
+    check('its backup of the identity provider is encrypted, and is on record',
+          b'PGDMP' not in identities.read_bytes() and sql(
+              f"SELECT count(*) FROM identity_backup WHERE sha256 = '{hashlib.sha256(identities.read_bytes()).hexdigest()}'"
+          ) == '1')
     [backup] = evidence.glob('witness-*.dump')
     return backup
 
@@ -453,7 +535,9 @@ def archive_outage():
     check('without the archive every request is refused', (status, body['error']['code']) == (503, 'ACCESS_RESTRICTED'))
     start('archive')
     until('the API opens again', lambda: ask('GET', '/api/v1/me', 'admin-session')[0] == 200)
-    check('it opens again by itself once the archive answers', ready())
+    # Sign-in waits for its own next look at the identity provider's database.
+    until('sign-in opens again', ready, 30)
+    checked.append('it opens again by itself once the archive answers')
     status, body = ask(*withdrawal)
     check('and answers about the withdrawal again', status not in (0, 503), body)
 
@@ -597,10 +681,11 @@ def nothing_came_back(how):
     check(f'{how}: nobody is signed in', one('NOT EXISTS (SELECT 1 FROM auth_session)'))
 
 
-def recover(how):
+def recover(how, copy):
     said = json.loads(operation('recover-database', env=for_recovery()).stdout)
     log(f'recovered: {json.dumps(said)}')
     nothing_came_back(how)
+    recover_identity(how, copy)
     start_api()
     for token in ('admin-session', 'ana-work-session', 'ana-home-session', 'ben-session'):
         check(f'{how}: {token} opens nothing any more', ask('GET', '/api/v1/me', token)[0] == 401)
@@ -608,6 +693,8 @@ def recover(how):
     sql(f"""INSERT INTO auth_session (id, session_token_hash, user_id, identity_link_id, authenticated_at, expires_at)
             VALUES (gen_random_uuid(), encode(sha256('fresh-session'), 'hex'), '{ADMIN}', '{uuid('b1')}', now(),
             now() + interval '1 hour')""")
+    check(f'{how}: people are sent to sign in again',
+          sent_to('/api/v1/auth/login').startswith('https://identity.invalid/realms/witness/'))
     check(f'{how}: a new session is served', ask('GET', '/api/v1/me', 'fresh-session')[0] == 200)
 
 
@@ -636,13 +723,13 @@ def host_lost_at_once():
             INSERT INTO participant_consent_record SELECT (r).* FROM (SELECT jsonb_populate_record(s, jsonb_build_object(
               'id', '{uuid("603")}', 'session_id', '{third}', 'participant_id', '{uuid("403")}', 'withdrawn_at', NULL,
               'withdrawal_reason', NULL, 'version', 1)) r FROM participant_consent_record s WHERE id = '{uuid("601")}') x""")
-    backup = place.folder / 'before-the-loss.dump'
-    backup.write_bytes(services('exec', '-T', 'postgres', 'pg_dump', '-Fc', '-U', 'witness', '-d', 'witness',
-                                stdin=subprocess.DEVNULL, text=False).stdout)
+    backups = place.folder / 'before-the-loss'
+    run(['bash', 'scripts/pilot/backup.sh', str(backups)], cwd=place.checkout, env=place.environment)
+    [backup], [identities] = backups.glob('witness-*.dump'), backups.glob('keycloak-*.dump.cms')
     done(ask('PUT', f'/api/v1/workspaces/{WORKSPACE}/retention', 'fresh-session', {'months': 12}))
     erasure = f'/api/v1/workspaces/{WORKSPACE}/retention/co_design_session/{fourth}/erasure'
     plan = done(ask('GET', erasure, 'fresh-session'))['plan']
-    containers = [services('ps', '-q', name).stdout.strip() for name in ('api', 'postgres')]
+    containers = [services('ps', '-q', name).stdout.strip() for name in ('api', 'postgres', 'keycloak')]
 
     answers = [
         ask('POST', f'/api/v1/organisations/{ORGANISATION}/memberships/{uuid("1a2")}/status', 'fresh-session',
@@ -654,7 +741,7 @@ def host_lost_at_once():
     run([place.docker, 'kill', '--signal', 'KILL', *containers])
     check('a revocation, a withdrawal and an erasure were each said to be done',
           all(status == 200 for status, _ in answers), answers)
-    services('rm', '-f', '-s', 'api', 'postgres', 'graph-projector')
+    services('rm', '-f', '-s', 'api', 'postgres', 'keycloak', 'graph-projector')
     run([place.docker, 'volume', 'rm', f'{PROJECT}_postgres-data'])
     check('nothing is left of that database', run(
         [place.docker, 'volume', 'inspect', f'{PROJECT}_postgres-data'], ok=False).returncode != 0)
@@ -672,6 +759,16 @@ def host_lost_at_once():
     operation('recover-database', env=for_recovery())
     for what, statement in inside:
         check(f'lost host: {what} is in force', sql(f'SELECT {statement}') == 't')
+    restore = ['bash', 'scripts/ops/identity-restore.sh', str(identities)]
+    options = {'cwd': place.checkout, 'env': {**place.environment, 'WITNESS_COMPOSE': '1'}}
+    wrong = run([*restore, str(place.certificates / 'private.key')], ok=False, **options)
+    check('lost host: the backup opens with no other key', wrong.returncode != 0 and 'as it was' in wrong.stderr, wrong.stderr)
+    run([*restore, str(place.folder / 'backup.key')], **options)
+    start('keycloak')
+    until('Keycloak is refused', lambda: 'permission denied for database' in services('logs', 'keycloak').stdout, 120)
+    check('lost host: Keycloak cannot use what was restored before it is reconciled', ask_keycloak('realms/witness') == 0)
+    services('rm', '-f', '-s', 'keycloak')
+    recover_identity('lost host', 'restored')
     start_api()
 
 
@@ -711,7 +808,7 @@ def main():
     last_checkpoint('restored backup')
     refused_without_all_of_it()
     refused_without_protection()
-    recover('restored backup')
+    recover('restored backup', 'current')
     graph_after('restored backup')
 
     log('The disk is put back as it was, seal and all')
@@ -728,7 +825,7 @@ def main():
     closed = operation('check-database', ok=False)
     check('and it stays closed', closed.returncode != 0, closed.said)
     last_checkpoint('old disk')
-    recover('old disk')
+    recover('old disk', 'restored')
 
     host_lost_at_once()
     whole = keeper()

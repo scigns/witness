@@ -86,6 +86,7 @@ const schema = z.object({
   // reinvented. Empty is valid only in the development profile (validated below);
   // every other profile refuses to start without real identity-provider config.
   OIDC_ISSUER: z.string().optional().default(''),
+  WITNESS_IDENTITY_DATABASE_URL: z.string().optional().default(''),
   KEYCLOAK_CLIENT_ID: z.string().optional().default(''),
   KEYCLOAK_CLIENT_SECRET: z.string().optional().default(''),
   JWT_AUDIENCE: z.string().optional().default(''),
@@ -208,6 +209,10 @@ export interface WitnessConfig {
   readonly oidcClientSecret: string;
   readonly jwtAudience: string;
   readonly oidcRedirectUri: string;
+  /** The realm that the issuer names, or an empty text. */
+  readonly oidcRealm: string;
+  /** Keycloak's own database, as a role that may only ask whether it is the current one. */
+  readonly identityDatabaseUrl: string | null;
   readonly sessionTtlMinutes: number;
   readonly removedAddressQuarantineDays: number;
   readonly smtp: {
@@ -244,6 +249,11 @@ export interface WitnessConfig {
   readonly securityArchive: SecurityArchiveConfig | null;
   /** Null means Revenue Gate B invoice issuance is unavailable. */
   readonly billingProfile: BillingProfile | null;
+}
+
+/** `https://identity.example/realms/witness` is about the realm `witness`. */
+export function realmOf(issuer: string): string {
+  return /\/realms\/([^/?#]+)\/?$/u.exec(issuer.trim())?.[1] ?? '';
 }
 
 export interface BillingProfile {
@@ -524,6 +534,30 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WitnessConfig 
     );
   }
 
+  // ── So must the identity provider's (docs/operations/IDENTITY_PROVIDER_RECOVERY.md)
+  const identityDatabaseUrl = value.WITNESS_IDENTITY_DATABASE_URL.trim();
+  if (value.WITNESS_DEPLOYMENT_PROFILE !== 'development') {
+    if (identityDatabaseUrl === '') {
+      problems.push(
+        'WITNESS_IDENTITY_DATABASE_URL must be set outside development: without it nobody could ' +
+          'tell a restored Keycloak, with passwords that were replaced since, from the current one.',
+      );
+    } else if (!/^postgres(?:ql)?:\/\/[^:@/]+:[^@/]+@/u.test(identityDatabaseUrl)) {
+      problems.push(
+        'WITNESS_IDENTITY_DATABASE_URL must be a PostgreSQL URL with a role and its password.',
+      );
+    }
+    if (value.OIDC_ISSUER.trim() !== '' && realmOf(value.OIDC_ISSUER) === '') {
+      problems.push('OIDC_ISSUER does not end in /realms/ and the name of a Keycloak realm.');
+    }
+  }
+  if ((env['WITNESS_IDENTITY_ADMIN_DATABASE_URL'] ?? '').trim() !== '') {
+    problems.push(
+      'WITNESS_IDENTITY_ADMIN_DATABASE_URL is set for the running service. It is only for the ' +
+        'commands that enrol or recover the identity provider.',
+    );
+  }
+
   // ── A deployed database must be recognisable as the current one ───────────
   const archive =
     value.WITNESS_DEPLOYMENT_PROFILE === 'development'
@@ -646,6 +680,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WitnessConfig 
       value.WITNESS_OIDC_REDIRECT_URI.trim() !== ''
         ? value.WITNESS_OIDC_REDIRECT_URI.trim()
         : `http://localhost:${value.WITNESS_API_PORT}/api/v1/auth/callback`,
+    oidcRealm: realmOf(value.OIDC_ISSUER),
+    identityDatabaseUrl:
+      value.WITNESS_DEPLOYMENT_PROFILE === 'development' || identityDatabaseUrl === ''
+        ? null
+        : identityDatabaseUrl,
     sessionTtlMinutes: value.WITNESS_SESSION_TTL_MINUTES,
     removedAddressQuarantineDays: value.WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS,
     smtp: {

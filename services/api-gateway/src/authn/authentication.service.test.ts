@@ -274,6 +274,40 @@ describe('AuthenticationService — sign-in and user mapping', () => {
     expect(auditEvents.some((e) => e['action'] === 'user.activated')).toBe(true);
   });
 
+  describe('while the identity provider cannot be relied on', () => {
+    const { prisma, identityLinks, authLoginAttempts } = fakePrisma();
+    const idp = new StubIdentityProvider();
+    const gate = { open: false, vouches: false, asked: [] as unknown[] };
+    const service = new AuthenticationService(
+      ...([prisma, idp, new SessionService(prisma), REDIRECT_URI, 480, undefined] as const),
+      {
+        isOpen: async () => gate.open,
+        vouchesFor: async (signIn) => {
+          gate.asked.push(signIn);
+          return gate.vouches;
+        },
+      },
+    );
+
+    it('sends nobody there, not to reset a password either', async () => {
+      const closed = { reason: 'sign_in_closed' };
+      await expect(service.startLogin()).rejects.toMatchObject(closed);
+      await expect(service.startPasswordRecovery()).rejects.toMatchObject(closed);
+      expect(authLoginAttempts).toHaveLength(0);
+    });
+
+    it('believes no sign-in that its own database does not vouch for, and links nothing', async () => {
+      gate.open = true;
+      idp.verified = { ...idp.verified, sessionId: 'session-1' };
+      await primeLoginAttempt(prisma, 'state-1');
+      await expect(service.handleCallback('code-1', 'state-1')).rejects.toMatchObject({
+        reason: 'sign_in_closed',
+      });
+      expect(gate.asked).toEqual([{ session: 'session-1', subject: 'sub-1' }]);
+      expect(identityLinks).toHaveLength(0);
+    });
+  });
+
   it('signs in an already-linked user without creating a second link', async () => {
     const { prisma, identityLinks } = fakePrisma();
     const idp = new StubIdentityProvider();

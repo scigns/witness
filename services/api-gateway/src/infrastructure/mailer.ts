@@ -38,6 +38,12 @@ const OPERATOR_ALERTS: Readonly<Record<ServiceState, readonly [string, ...string
     'Witness still answers. If this lasts it closes itself, after the time that is configured.',
     'Until then nobody is told that a revocation, a withdrawal or a deletion is final.',
   ],
+  sign_in_closed: [
+    'Nobody can sign in to Witness',
+    'The identity provider cannot be relied on: its database is not the current one, was restored',
+    'and not reconciled, or cannot be reached. The log of the API says which. Whoever is signed in',
+    'already goes on. There is no way to open it by force.',
+  ],
   open: ['Witness is open again', 'Its database is vouched for, and the archive has everything.'],
 };
 

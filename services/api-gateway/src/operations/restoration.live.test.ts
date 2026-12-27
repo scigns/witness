@@ -70,6 +70,8 @@ const DEPLOYED = {
   WITNESS_PUBLIC_URL: 'https://witness.invalid',
   WITNESS_OIDC_REDIRECT_URI: 'https://api.witness.invalid/api/v1/auth/callback',
   WITNESS_OPERATOR_ALERT_EMAIL: 'operator@witness.invalid',
+  WITNESS_IDENTITY_DATABASE_URL:
+    'postgresql://witness_identity:unused@identity.invalid:5432/keycloak',
 };
 const DEVELOPMENT = { WITNESS_DEPLOYMENT_PROFILE: 'development' };
 const ENVIRONMENT = 'rehearsal-tests';
@@ -693,6 +695,9 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       `INSERT INTO former_work_address (user_id, mailbox_hash, domain_hash, recorded_at)
        VALUES (${id('a2')}, repeat('a', 64), repeat('b', 64), now())`,
       `UPDATE witness_user SET notification_email = 'admin@home.example' WHERE id = ${id('a1')}`,
+      `UPDATE identity_provider_state SET binding = ${id('f6')}, settled = true`,
+      `INSERT INTO provider_identity (id, enabled, removed, changed_at) VALUES ('someone', false, false, now())`,
+      `INSERT INTO identity_backup (id, sha256) VALUES (${id('f7')}, repeat('c', 64))`,
     ]);
     const journal = await db.securityJournalEntry.findMany({ select: { body: true } });
     const kinds = journal.map(({ body }) => (JSON.parse(body) as { kind: string }).kind);
@@ -730,6 +735,9 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       `EXISTS (SELECT 1 FROM former_work_address WHERE mailbox_hash = repeat('a', 64))`,
       `(SELECT notification_withheld_at IS NOT NULL FROM witness_user WHERE id = ${id('a1')})`,
       `(SELECT email IS DISTINCT FROM 'ana@agency.example' FROM witness_user WHERE id = ${id('a2')})`,
+      `(SELECT binding = ${id('f6')} AND NOT settled FROM identity_provider_state)`,
+      `(SELECT NOT enabled FROM provider_identity WHERE id = 'someone')`,
+      `(SELECT sha256 = repeat('c', 64) FROM identity_backup WHERE id = ${id('f7')})`,
     ]) {
       expect(await holds(what), what).toBe(true);
     }

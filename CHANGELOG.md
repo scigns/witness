@@ -29,6 +29,14 @@ own subsection, regardless of size — those changes carry obligations for opera
   the `WITNESS_SECURITY_ARCHIVE_…` settings, `WITNESS_OPERATOR_ALERT_EMAIL` and an enrolled database,
   and is closed while the archive cannot be reached. Migration `20261226120000_database_seal` renames a column, so an older API signs
   nobody in ([runbook](docs/operations/DATABASE_RELEASE_GATES.md)).
+- Backup and recovery of the identity provider. Keycloak's backups are written only encrypted. Nobody
+  signs in unless its database is proven to be the current one. A restored copy stays closed until it
+  is reconciled with Witness's own database and the security archive: identities that were removed,
+  disabled or deleted stay closed, and old passwords, reset links and sessions open nothing.
+  **Operators:** every profile but `development` now needs `WITNESS_IDENTITY_DATABASE_URL` and an
+  enrolled identity provider, backups need `WITNESS_BACKUP_CERTIFICATE`, and only Keycloak 26.0 is
+  accepted. Migration `20261227120000_identity_provider` is additive
+  ([runbook](docs/operations/IDENTITY_PROVIDER_RECOVERY.md)).
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).
   Help from Witness staff for someone who has lost every sign-in is required and not yet built.

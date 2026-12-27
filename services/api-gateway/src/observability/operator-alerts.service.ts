@@ -1,6 +1,6 @@
 /**
- * Tells whoever runs Witness when it closes itself, and when the security
- * archive cannot be reached and it is about to. Nobody else is told, and the
+ * Tells whoever runs Witness when it closes itself, when the security archive
+ * cannot be reached and it is about to, and when nobody can sign in. Nobody else is told, and the
  * message says nothing about anybody: only which installation, and what state
  * it is in.
  *
@@ -19,6 +19,7 @@ import {
 import type { WitnessConfig } from '@witness/config';
 
 import { AccessGate } from '../infrastructure/access-gate.js';
+import { IdentityProviderGate } from '../identity-provider/identity-provider-gate.js';
 import { MailerService } from '../infrastructure/mailer.js';
 import { SecurityJournalService } from '../security-journal/security-journal.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
@@ -30,7 +31,7 @@ const UNREACHABLE_FOR_MS = 60_000;
 /** While it lasts. */
 const REMIND_AFTER_MS = 4 * 60 * 60_000;
 
-export type ServiceState = 'open' | 'archive_unreachable' | 'closed';
+export type ServiceState = 'open' | 'archive_unreachable' | 'sign_in_closed' | 'closed';
 
 @Injectable()
 export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -42,6 +43,7 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
     private readonly gate: AccessGate,
     private readonly journal: SecurityJournalService,
     private readonly mailer: MailerService,
+    private readonly identityProvider: IdentityProviderGate,
     @Inject(WITNESS_CONFIG)
     private readonly config: Pick<WitnessConfig, 'operatorAlertEmail' | 'securityArchive' | 'smtp'>,
   ) {}
@@ -79,8 +81,10 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
   private async state(now: number): Promise<ServiceState> {
     if (!(await this.gate.isOpen())) return 'closed';
     const since = this.journal.unreachableSince;
-    return since !== null && now - since.getTime() >= UNREACHABLE_FOR_MS
-      ? 'archive_unreachable'
+    if (since !== null && now - since.getTime() >= UNREACHABLE_FOR_MS) return 'archive_unreachable';
+    const { closedSince } = this.identityProvider;
+    return closedSince !== null && now - closedSince.getTime() >= UNREACHABLE_FOR_MS
+      ? 'sign_in_closed'
       : 'open';
   }
 }

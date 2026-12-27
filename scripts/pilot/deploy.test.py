@@ -79,8 +79,9 @@ elif name == 'docker':
                 sys.exit(1 if os.environ.get('FAIL_MIGRATION') == '1' else 0)
             if 'sh' not in args:
                 sys.exit(1 if os.environ.get('FAIL_CHECK') == '1' else 0)
-            if 'enrol-database' in args[-3]:
-                assert args[-1] == 'fixture-environment'
+            if 'enrol-database' in args[-4]:
+                assert args[-2:] == ['fixture-environment', 'keycloak']
+                assert 'enrol-identity' in args[-4]
                 sys.exit(1 if os.environ.get('FAIL_ENROLMENT') == '1' else 0)
             assert args[-1] == 'witness_rehearsal' and 'DATABASE_URL=' in args[-3]
             candidate = ('sha256:' + '3' * 64) in image
@@ -119,7 +120,7 @@ class DeploySafety(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="witness-deploy-test-")
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
-        for relative in ["scripts/pilot/deploy.sh", "scripts/pilot/backup.sh", "scripts/ops/backup-status.sh", "scripts/release/artifacts.py", "scripts/release/image-build.json"]:
+        for relative in ["scripts/pilot/deploy.sh", "scripts/pilot/backup.sh", "scripts/ops/backup-status.sh", "scripts/ops/identity-backup.sh", "scripts/ops/identity-common.sh", "scripts/release/artifacts.py", "scripts/release/image-build.json"]:
             destination = root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(SOURCE / relative, destination)
@@ -128,7 +129,9 @@ class DeploySafety(unittest.TestCase):
         (root / "services/api-gateway/prisma/schema.prisma").write_text('// fixture')
         (root / "services/api-gateway/prisma/migrations/fixture/migration.sql").write_text('SELECT 1;')
         (root / "package.json").write_text(json.dumps({"version": "0.4.1"}))
-        (root / ".env").write_text("POSTGRES_USER=fixture\nPOSTGRES_DB=fixture\nPOSTGRES_PASSWORD=fixture\nKEYCLOAK_DB_USER=fixture\nKEYCLOAK_DB_PASSWORD=fixture\n")
+        (root / ".env").write_text("POSTGRES_USER=fixture\nPOSTGRES_DB=fixture\nPOSTGRES_PASSWORD=fixture\nKEYCLOAK_DB_USER=fixture\nKEYCLOAK_DB_PASSWORD=fixture\nWITNESS_BACKUP_CERTIFICATE=backup.crt\n")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=fixture",
+                        "-keyout", os.devnull, "-out", str(root / "backup.crt")], check=True, capture_output=True)
         binary = root / "bin"
         binary.mkdir()
         for name in ["git", "docker", "curl"]:
@@ -305,6 +308,21 @@ class DeploySafety(unittest.TestCase):
         self.assertGreater(enrolled, max(i for i, call in enumerate(flat) if "migrate deploy" in call))
         self.assertTrue(any("pg_dump" in call for call in flat[enrolled:]))
         self.assertTrue(list((root / "evidence/enrolled").glob("witness-*.dump")))
+        self.assertTrue(list((root / "evidence/enrolled").glob("keycloak-*.dump.cms")))
+
+    def test_the_identity_backup_is_only_ever_encrypted(self):
+        result, _, root = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [backup] = (root / "evidence").glob("keycloak-*[!6]")
+        self.assertTrue(backup.name.endswith(".dump.cms"))
+        self.assertNotIn(b"PGDMP", backup.read_bytes())
+
+    def test_without_a_certificate_there_is_no_backup_and_no_release(self):
+        result, calls, root = self.run_deploy(WITNESS_BACKUP_CERTIFICATE="/nonexistent")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("WITNESS_BACKUP_CERTIFICATE", result.stderr)
+        self.assertFalse(list((root / "evidence").glob("keycloak-*")))
+        self.assertFalse(any("migrate" in args or "up" in args for _, args in calls))
 
     def test_failed_enrolment_starts_nothing(self):
         result, calls, root = self.run_deploy(WITNESS_FIRST_ENROLMENT="fixture-environment", FAIL_ENROLMENT="1")

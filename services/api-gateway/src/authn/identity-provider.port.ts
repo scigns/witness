@@ -32,6 +32,8 @@ export interface VerifiedIdentity {
   readonly name: string | null;
   /** When the person last proved who they are, or `null` if the provider does not say. */
   readonly authenticatedAt: Date | null;
+  /** The provider's own session that this came from, or `null` if it does not say. */
+  readonly sessionId: string | null;
 }
 
 export abstract class IdentityProviderPort {

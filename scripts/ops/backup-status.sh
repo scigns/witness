@@ -23,7 +23,7 @@ if [[ ! -d "${DESTINATION}" ]]; then
 fi
 
 shopt -s nullglob
-dumps=("${DESTINATION}"/witness-*.dump "${DESTINATION}"/keycloak-*.dump)
+dumps=("${DESTINATION}"/witness-*.dump "${DESTINATION}"/keycloak-*.dump.cms)
 shopt -u nullglob
 
 if [[ ${#dumps[@]} -eq 0 ]]; then
@@ -35,9 +35,15 @@ overall_exit=0
 latest=""
 latest_mtime=0
 
+# From before they were encrypted: everybody's credentials, readable by whoever has the file.
+if compgen -G "${DESTINATION}/keycloak-*.dump" >/dev/null; then
+  overall_exit=1
+  echo "STATUS: DEGRADED — ${DESTINATION} holds an unencrypted Keycloak backup, which can no longer be recovered."
+fi
+
 shopt -s nullglob
 witness_dumps=("${DESTINATION}"/witness-*.dump)
-keycloak_dumps=("${DESTINATION}"/keycloak-*.dump)
+keycloak_dumps=("${DESTINATION}"/keycloak-*.dump.cms)
 shopt -u nullglob
 if [[ ${#witness_dumps[@]} -eq 0 || ${#keycloak_dumps[@]} -eq 0 ]]; then
   overall_exit=1

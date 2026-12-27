@@ -120,6 +120,11 @@ transfer a personal workspace (ADR-0036).
 - **Losing the personal mailbox is losing everything.** Whoever takes it over reaches the personal
   workspace and every institution on the account, and can remove the work sign-in. An institution
   cannot yet insist that its own sign-in is used.
+- **A second factor does not stop them.** Keycloak's own reset link lets whoever follows it set up
+  another authenticator. Only a recovery of the identity provider changes that so far
+  ([found there](../operations/IDENTITY_PROVIDER_RECOVERY.md#found-on-the-way)).
+- **A restored identity provider can lock people out.** Those who registered, or changed their
+  address, after its backup have no way back yet.
 - **Separate addresses are not separate control.** Witness compares mailboxes and domains. It cannot
   see that one forwards to work, or that an employer owns another domain.
 - **A recycled address.** If a leaver never removes a work sign-in, the next person given that mailbox

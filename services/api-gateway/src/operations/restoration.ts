@@ -34,6 +34,7 @@ import { requireCheckpoint } from './checkpoint.js';
 import { changeIn, follows, readEvidence, type Evidence } from './evidence.js';
 import {
   Changes,
+  importProvider,
   importRemovals,
   REASON,
   reclassifySignIns,
@@ -143,6 +144,7 @@ async function settle(
 
   const what = new Changes(changes);
   const removed = await importRemovals(tx, what);
+  await importProvider(tx, what, evidence.last.number);
   const hadPersonal = await withPersonalSignIn(tx);
   const signInsRemoved = await removeSignIns(tx, removed, actor, now, recovery.quarantineDays);
   const signIns = await reclassifySignIns(tx, what, hadPersonal, actor, now);

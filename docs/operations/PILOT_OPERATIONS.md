@@ -197,11 +197,13 @@ BACKUP_DIR=/path scripts/pilot/backup.sh /path
 `scripts/pilot/backup.sh` is `scripts/ops/backup.sh` adapted for this compose
 topology: Postgres has no published port (reachable only from the compose
 network, by design), so it runs `pg_dump` through `docker compose exec`
-instead of a direct `DATABASE_URL` connection. It writes separate custom-format
-Witness and Keycloak dumps, each with a SHA-256 checksum beside it. The Witness
-pair remains compatible with the existing application backup/restore flow;
-Keycloak restoration is a separate procedure and is not handled by
-`scripts/ops/restore.sh`.
+instead of a direct `DATABASE_URL` connection. It writes a custom-format
+Witness dump and an encrypted Keycloak one, each with a SHA-256 checksum beside
+it. It fails without `WITNESS_BACKUP_CERTIFICATE`. The Witness pair remains
+compatible with the existing application backup/restore flow; Keycloak has a
+[procedure of its own](IDENTITY_PROVIDER_RECOVERY.md). Delete any older
+`keycloak-*.dump`, once you are sure that you do not need it: it holds
+everybody's credentials, unencrypted, and `backup-status.sh` reports it.
 
 Under ADR-0011 the graph and search projections
 are rebuildable from the event log; copying them costs storage and buys nothing.

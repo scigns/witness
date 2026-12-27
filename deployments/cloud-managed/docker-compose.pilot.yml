@@ -20,6 +20,8 @@
 #   docker compose … run --rm api pnpm --filter @witness/api exec prisma migrate deploy
 #   docker compose … run --rm api node dist/operations/enrol-database.js --describe
 #   docker compose … run --rm api node dist/operations/enrol-database.js --in-use <lastActivity>
+#   … and the same with enrol-identity.js, once Keycloak has started and with
+#   -e WITNESS_IDENTITY_ADMIN_DATABASE_URL (docs/operations/IDENTITY_PROVIDER_RECOVERY.md)
 #   docker compose … run --rm -e WITNESS_BOOTSTRAP_… api pnpm bootstrap
 
 name: witness-pilot
@@ -246,6 +248,9 @@ services:
       # Where the security journal goes, off this host. Nothing is served without
       # it (docs/operations/DATABASE_RELEASE_GATES.md). The credentials here may
       # only add and read. Those for a recovery never belong in this file.
+      # Keycloak's database, with a role that may only ask whether it is the current
+      # one (docs/operations/IDENTITY_PROVIDER_RECOVERY.md). enrol-identity.js makes it.
+      WITNESS_IDENTITY_DATABASE_URL: ${WITNESS_IDENTITY_DATABASE_URL:-}
       WITNESS_ENVIRONMENT_ID: ${WITNESS_ENVIRONMENT_ID:-}
       WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: ${WITNESS_SECURITY_ARCHIVE_SIGNING_KEY:-}
       WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: ${WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS:-}

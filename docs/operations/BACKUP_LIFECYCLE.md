@@ -80,8 +80,9 @@ real participant data**. The privacy information has to say it.
 ## The other two systems
 
 The identity provider's database and the stored files need the same periods and encryption, and their
-own way back. Neither exists yet, and each
-[blocks a production release](DATABASE_RELEASE_GATES.md#what-blocks-a-production-release).
+own way back. The identity provider's is written encrypted, and can be
+[recovered](IDENTITY_PROVIDER_RECOVERY.md), but it stays on the host and has no end yet. For stored
+files nothing exists. Each [blocks a production release](DATABASE_RELEASE_GATES.md#what-blocks-a-production-release).
 
 ## To decide before it is built
 

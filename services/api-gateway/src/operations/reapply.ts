@@ -63,6 +63,15 @@ export const DETAIL = {
   }),
   account: z.object({ account_state: text }),
   notification: z.object({ destination_hash: maybe }),
+  /** Which copy of the provider's database was relied on. */
+  identity_provider: z.object({ binding: maybe }),
+  provider_identity: z.object({
+    enabled: z.boolean(),
+    removed: z.boolean(),
+    address_hash: maybe,
+    changed_at: at,
+  }),
+  identity_backup: z.object({ sha256: text, taken_at: at }),
   organisation_membership: z.object({ state: text, identity_link_id: maybe }),
   workspace_membership: z.object({
     workspace_id: text,
@@ -207,6 +216,40 @@ export async function importRemovals(tx: Tx, changes: Changes): Promise<Set<stri
     skipDuplicates,
   });
   return learned;
+}
+
+/**
+ * What happened at the identity provider. Nobody signs in through it until it
+ * was reconciled with this database: `lastSegment` is the last that the archive
+ * had, and tells whether the provider's own database was in use until then.
+ */
+export async function importProvider(tx: Tx, changes: Changes, lastSegment: number): Promise<void> {
+  for (const { subject: id, detail } of changes.last('provider_identity')) {
+    if (detail === null) continue;
+    const data = {
+      enabled: detail.enabled,
+      removed: detail.removed,
+      addressHash: detail.address_hash,
+      changedAt: new Date(detail.changed_at),
+    };
+    await tx.providerIdentity.upsert({ where: { id }, create: { id, ...data }, update: data });
+  }
+  await tx.identityBackup.createMany({
+    data: changes
+      .last('identity_backup')
+      .flatMap(({ subject: id, detail }) =>
+        detail === null ? [] : [{ id, sha256: detail.sha256, takenAt: new Date(detail.taken_at) }],
+      ),
+    skipDuplicates: true,
+  });
+  const binding = changes.all('identity_provider').at(-1)?.binding;
+  await tx.identityProviderState.update({
+    where: { id: 1 },
+    data: {
+      ...(binding === undefined ? {} : { binding }),
+      ...{ settled: false, recoveredFromSegment: lastSegment },
+    },
+  });
 }
 
 /**

@@ -101,6 +101,8 @@ export const AUDIT_ACTIONS = [
   'identity_link.marked_personal',
   'database.enrolled',
   'database.restored',
+  'identity_provider.enrolled',
+  'identity_provider.recovered',
   // Taken away again after a restoration, because the security journal says so.
   'security_change.reapplied',
   'identity_link.address_withheld',

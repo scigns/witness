@@ -40,6 +40,7 @@ const checkpointSigningKey = keyOf('ed25519');
 
 const archiveBase = {
   WITNESS_ENVIRONMENT_ID: 'production',
+  WITNESS_IDENTITY_DATABASE_URL: 'postgresql://witness_identity:pw@localhost:5432/keycloak',
   WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: keyOf('ed25519'),
   WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: publicOf(checkpointSigningKey),
   WITNESS_SECURITY_ARCHIVE_ENDPOINT: 'https://archive.example.org',

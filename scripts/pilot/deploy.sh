@@ -49,6 +49,11 @@ export WITNESS_WEB_IMAGE="$CANDIDATE_WEB_IMAGE"
 export WITNESS_VERSION="$VERSION"
 export WITNESS_BUILD_ID="$COMMIT"
 
+identity_database() {
+  local name
+  name="$(awk -F= '$1 == "KEYCLOAK_DB" { value = $2 } END { print value }' "$ENV_FILE")"
+  printf '%s' "${name:-keycloak}"
+}
 log() { echo "[deploy] $*"; }
 record() { echo "$(date -u +%FT%TZ) commit=${COMMIT} result=$1" >>"$HISTORY_FILE"; }
 
@@ -247,13 +252,19 @@ fi
 # is named for it. This script saw the API answer on this very database moments
 # ago, which is what says that it is the one in use and not a copy.
 if [[ -n "${WITNESS_FIRST_ENROLMENT:-}" ]]; then
-  log "enrolling the database with the security archive as ${WITNESS_FIRST_ENROLMENT}"
+  log "enrolling the database and the identity provider with the security archive as ${WITNESS_FIRST_ENROLMENT}"
   # shellcheck disable=SC2016 # Expanded inside the container only.
   if ! in_api api sh -euc '
       [ "$WITNESS_ENVIRONMENT_ID" = "$1" ] || { echo "This is not the environment $1" >&2; exit 1; }
       node dist/operations/enrol-database.js --describe >/tmp/enrolment.json
-      node dist/operations/enrol-database.js --in-use "$(node -p "JSON.parse(require(\"fs\").readFileSync(\"/tmp/enrolment.json\")).lastActivity")"
-    ' sh "$WITNESS_FIRST_ENROLMENT" </dev/null; then
+      last() { node -p "JSON.parse(require(\"fs\").readFileSync(\"$1\")).lastActivity"; }
+      node dist/operations/enrol-database.js --in-use "$(last /tmp/enrolment.json)"
+      # The identity provider, in the same server, with the rights to make a role there.
+      WITNESS_IDENTITY_ADMIN_DATABASE_URL="$(node -e "const u = new URL(process.env.DATABASE_URL); u.pathname = process.argv[1]; u.search = \"\"; console.log(u.href)" "$2")"
+      export WITNESS_IDENTITY_ADMIN_DATABASE_URL
+      node dist/operations/enrol-identity.js --describe >/tmp/identity.json
+      node dist/operations/enrol-identity.js --in-use "$(last /tmp/identity.json)"
+    ' sh "$WITNESS_FIRST_ENROLMENT" "$(identity_database)" </dev/null; then
     log "enrolment failed. The API stays stopped. See docs/operations/DATABASE_RELEASE_GATES.md" >&2
     record "enrolment_failed"
     exit 1

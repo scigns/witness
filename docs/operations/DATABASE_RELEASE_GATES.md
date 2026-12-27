@@ -40,7 +40,8 @@ each still need the founder's authorisation.
 
 Each of these does so by itself. None is done, and none of the checks above stands in for it.
 
-1. **Recovery of the identity provider**: its own backup, restoration and drill.
+1. **Recovery of the identity provider**: [built and tested](IDENTITY_PROVIDER_RECOVERY.md), and not
+   done on a real host. Its certificate, the keeper of its key and a drill are missing.
 2. **Recovery of stored files**: the same, and that they match the recovered database.
 3. **A deployment on the real host**, with its own provider's disks and snapshots.
 4. **A restoration drill like production**: its amount and kind of data, its people and credentials,
@@ -238,10 +239,12 @@ The same for a backup, a disk or volume snapshot, and a copy on another server.
    node dist/operations/recover-database.js
    ```
 
-7. Start that release. Check `/ready`, then sign in and open one session.
-8. [Rebuild the graph](KNOWLEDGE_GRAPH_PRODUCTION_RUNBOOK.md#rebuild-first-disaster-recovery), if
+7. [Reconcile the identity provider](IDENTITY_PROVIDER_RECOVERY.md#recovering). Nobody can sign in
+   before that, whether or not its own database was restored.
+8. Start that release. Check `/ready`, then sign in and open one session.
+9. [Rebuild the graph](KNOWLEDGE_GRAPH_PRODUCTION_RUNBOOK.md#rebuild-first-disaster-recovery), if
    there is one. Until then the API refuses to read it, because it may show what was erased.
-9. Tell administrators to send again the invitations they still mean, and tell everyone to sign in.
+10. Tell administrators to send again the invitations they still mean, and tell everyone to sign in.
 
 It is one transaction, and is written to the audit history as `database.restored`, with an entry for
 each change. It:
@@ -321,8 +324,8 @@ membership, withdraws a consent and erases a session, kills the API and PostgreS
 has the answers, deletes the volume, and finds all three in force after recovering an earlier
 backup.
 
-What it does not have: AWS, the bucket policy from step 5, a real identity provider or local model
-(something answers in their place), stored files, real data or its size, a second host, and an older
+What it does not have: AWS, the bucket policy from step 5, a local model
+(something answers in its place), stored files, real data or its size, a second host, and an older
 release to come from. The images are pulled from the machine's own store, not from the registry.
 
 ## Limits
@@ -345,8 +348,8 @@ release to come from. The images are pulled from the machine's own store, not fr
   erasures are.
 - **Stored files are not checked.** An erasure that is repeated asks again for its files to be
   removed.
-- **The identity provider is restored separately.** If its own backup brings an old account back,
-  Witness still refuses it, because the identity is retired here.
+- **The identity provider is restored separately**, and signing in stays closed until it was
+  [reconciled](IDENTITY_PROVIDER_RECOVERY.md) with what is recovered here.
 - **Time comes from the servers.** The gate trusts the database server's clock, and a recovery
   trusts the archive's.
 - **Two people asking for the very same change** while the archive is out of reach get the same

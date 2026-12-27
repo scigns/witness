@@ -982,6 +982,39 @@ model UnconfirmedRequest {
   @@map("unconfirmed_request")
 }
 
+/// Which copy of the identity provider's database Witness relies on, and
+/// whether it may (see `src/identity-provider`).
+model IdentityProviderState {
+  id                   Int     @id @default(1) @db.SmallInt
+  binding              String? @db.Uuid
+  settled              Boolean @default(false)
+  mark                 BigInt  @default(0)
+  recoveredFromSegment BigInt? @map("recovered_from_segment")
+
+  @@map("identity_provider_state")
+}
+
+/// The last that was heard from the provider about an identity that changed
+/// there. Never an address: only a hash made with the identity's id.
+model ProviderIdentity {
+  id          String   @id @db.VarChar(255)
+  enabled     Boolean
+  removed     Boolean
+  addressHash String?  @map("address_hash") @db.Char(64)
+  changedAt   DateTime @map("changed_at") @db.Timestamptz(6)
+
+  @@map("provider_identity")
+}
+
+/// Encrypted backups of the provider. One that is not here is not restored.
+model IdentityBackup {
+  id      String   @id @db.Uuid
+  sha256  String   @db.Char(64)
+  takenAt DateTime @default(dbgenerated("clock_timestamp()")) @map("taken_at") @db.Timestamptz(6)
+
+  @@map("identity_backup")
+}
+
 /// An identity at the provider that was removed from an account. A trigger
 /// writes it whenever a link is deleted, and another refuses to link it again.
 /// It has no end date: whoever has the old password there still proves it.
