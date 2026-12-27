@@ -10,3 +10,9 @@
 # gitleaks' generic-api-key heuristic matched across the blank value and the
 # following line; no secret is present.
 53360782bfc43a79cb3336716061200ef0e67120:deployments/cloud-managed/.env.example:generic-api-key:85
+
+# The same blank line, in two earlier commits that a full-history scan also
+# reports. Both read on 2026-12-27: no value on the line, and the line after it
+# is NEO4J_HEAP=2G.
+787989789cce84ef1d6468d482812541942d36a7:deployments/cloud-managed/.env.example:generic-api-key:85
+9d86449a5ce81915a842d7f9c4461c2466ae5d2f:deployments/cloud-managed/.env.example:generic-api-key:85
