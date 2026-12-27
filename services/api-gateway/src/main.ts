@@ -30,6 +30,7 @@ import {
 } from './observability/safe-error.js';
 import { StructuredLogger } from './observability/structured-logger.js';
 import { archiveWriter } from './security-journal/archive.js';
+import { UNCONFIRMED_HEADER } from './security-journal/confirmed-changes.interceptor.js';
 import { shipAll } from './security-journal/ship.js';
 import { csrfOriginProtection } from './authn/csrf-origin.js';
 
@@ -83,6 +84,7 @@ async function bootstrap(): Promise<void> {
   app.enableCors({
     origin: config.webOrigin,
     credentials: true,
+    exposedHeaders: [UNCONFIRMED_HEADER],
     // The development impersonation header is allowed only where an adapter
     // exists to read it. Outside development it is already inert — nothing is
     // bound that would honour it — but advertising it in

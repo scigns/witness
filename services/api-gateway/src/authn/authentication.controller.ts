@@ -55,6 +55,8 @@ import type { WitnessConfig } from '@witness/config';
 
 import type { Principal } from '../authz/authorization.port.js';
 import { notPersonal, sessionEnded } from '../infrastructure/sign-in-reach.helper.js';
+import { ChangeNotConfirmedError } from '../security-journal/confirmed-changes.interceptor.js';
+import { SecurityJournalService } from '../security-journal/security-journal.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 import {
   AuthenticationDeniedError,
@@ -79,6 +81,7 @@ export class AuthenticationController {
     private readonly authentication: AuthenticationService,
     private readonly identityProvider: IdentityProviderPort,
     @Inject(WITNESS_CONFIG) private readonly config: WitnessConfig,
+    private readonly journal: SecurityJournalService,
   ) {}
 
   @Get('login')
@@ -116,11 +119,15 @@ export class AuthenticationController {
     @Res() response: Response,
   ): Promise<void> {
     try {
+      const before = await this.journal.position();
       const session = await this.authentication.handleCallback(
         code ?? '',
         state ?? '',
         cookieToken(request),
       );
+      // Adding a sign-in decides what the others reach. It answers with a
+      // redirect, so `ConfirmedChangesInterceptor` would come too late.
+      if (session.token === null) await this.requireConfirmed(before);
       if (session.token !== null) {
         response.cookie(BROWSER_SESSION_COOKIE, session.token, {
           httpOnly: true,
@@ -133,10 +140,23 @@ export class AuthenticationController {
       // The opaque Witness session never enters a URL or frontend JavaScript.
       response.redirect(302, applicationReturnUrl(this.config.webBaseUrl, session.returnPath));
     } catch (error) {
+      if (error instanceof ChangeNotConfirmedError) {
+        const profile = '/profile?signIn=not_final';
+        response.redirect(302, applicationReturnUrl(this.config.webBaseUrl, profile));
+        return;
+      }
       const reason = error instanceof AuthenticationDeniedError ? error.reason : 'invalid_callback';
       const target = new URL('auth/error', this.config.webBaseUrl);
       target.searchParams.set('reason', reason);
       response.redirect(302, target.toString());
+    }
+  }
+
+  private async requireConfirmed(before: bigint | null): Promise<void> {
+    if (before === null) return;
+    const now = await this.journal.position();
+    if (now !== null && now > before && !(await this.journal.confirm(now))) {
+      throw new ChangeNotConfirmedError();
     }
   }
 
@@ -366,6 +386,7 @@ export class CurrentUserController {
     if (view.personalAccess !== 'open') {
       throw notPersonal({
         limited: view.personalAccess === 'use_personal_sign_in',
+        lost: view.personalAccess === 'personal_sign_in_lost',
         lapsed: view.personalAccess === 'verify_personal_address',
       });
     }

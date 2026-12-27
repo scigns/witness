@@ -19,6 +19,11 @@ type Tx = Prisma.TransactionClient;
 
 const AT_ONCE = 1000;
 
+export type ShipConfig = Pick<
+  SecurityArchiveConfig,
+  'environment' | 'signingKey' | 'maxLagMinutes'
+>;
+
 export interface JournalState {
   readonly environment: string | null;
   readonly incarnation: string | null;
@@ -54,7 +59,7 @@ export type Shipped =
 export async function shipSegment(
   db: PrismaClient,
   archive: ArchiveWriter,
-  config: Pick<SecurityArchiveConfig, 'environment' | 'signingKey'>,
+  config: ShipConfig,
   heartbeatMs: number,
 ): Promise<Shipped> {
   const prepared = await db.$transaction(async (tx) => {
@@ -81,6 +86,7 @@ export async function shipSegment(
       number,
       previous: state.segmentHash,
       at: now.toISOString(),
+      maxLagMinutes: config.maxLagMinutes,
       head: { sequence: Number(state.sequence), hash: state.hash },
       entries: entries.map(({ sequence, hash, body }) => ({
         sequence: Number(sequence),
@@ -127,7 +133,7 @@ export async function shipSegment(
 export async function shipAll(
   db: PrismaClient,
   archive: ArchiveWriter,
-  config: Pick<SecurityArchiveConfig, 'environment' | 'signingKey'>,
+  config: ShipConfig,
 ): Promise<'confirmed' | 'superseded'> {
   // What is waiting may be from before, and so say less than there is now.
   let result = await shipSegment(db, archive, config, 0);

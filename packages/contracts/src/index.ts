@@ -193,8 +193,10 @@ export interface SignInsView {
   signIns: SignInView[];
   /** Whether the reader proved who they are recently enough to change these. */
   confirmed: boolean;
-  /** Whether one of the others is personal, so that only it can change these. */
+  /** Whether one of the others is personal, or was, so that this one cannot change these. */
   readOnly: boolean;
+  /** Whether that one was lost in a restoration. Nothing here can replace it yet. */
+  personalLost: boolean;
   /** Whether the one in use may be called personal as it is, or another is needed. */
   mayConfirmPersonal: boolean;
   /** Whether a work one may be added, with the one in use as the personal one. */
@@ -2288,10 +2290,15 @@ export interface CurrentUserView {
   /**
    * Whether the sign-in in use may open what is private to the account. If it
    * may not, either another one may, or the owner has yet to set one up, or
-   * this is the one and has no verified address separate from work now.
+   * this is the one and has no verified address separate from work now, or
+   * the one there was got lost in a restoration and that awaits a review.
    */
   personalAccess:
-    'open' | 'use_personal_sign_in' | 'set_up_personal_sign_in' | 'verify_personal_address';
+    | 'open'
+    | 'use_personal_sign_in'
+    | 'set_up_personal_sign_in'
+    | 'verify_personal_address'
+    | 'personal_sign_in_lost';
   /** Where Witness writes to them. For a work sign-in beside a personal one, its own address. */
   email: string;
   /** Every address this sign-in may answer for. An invitation to any of them is for them. */

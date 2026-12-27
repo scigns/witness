@@ -25,8 +25,8 @@ function optional(name: string): string | undefined {
 function loadAccess(): Access {
   const deployed = optional('WITNESS_DEPLOYMENT_PROFILE') !== 'development';
   const maxLagMinutes = Number(optional('WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES') ?? 15);
-  if (!Number.isInteger(maxLagMinutes) || maxLagMinutes < 2 || maxLagMinutes > 60) {
-    throw new Error('WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES must be from 2 to 60.');
+  if (!Number.isInteger(maxLagMinutes) || maxLagMinutes < 1 || maxLagMinutes > 60) {
+    throw new Error('WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES must be from 1 to 60.');
   }
   return {
     deployed,

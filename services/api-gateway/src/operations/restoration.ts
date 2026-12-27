@@ -30,15 +30,18 @@ import {
 import type { ArchiveReader, ArchiveWriter } from '../security-journal/archive.port.js';
 import { EvidenceRefusedError } from '../security-journal/segment.js';
 import { lockJournal, shipAll, type JournalState } from '../security-journal/ship.js';
-import { changeIn, follows, readEvidence, requireFresh, type Evidence } from './evidence.js';
+import { requireCheckpoint } from './checkpoint.js';
+import { changeIn, follows, readEvidence, type Evidence } from './evidence.js';
 import {
   Changes,
   importRemovals,
   REASON,
+  reclassifySignIns,
   reduceAccess,
   removeSignIns,
   repeatErasures,
   restrictAgain,
+  withPersonalSignIn,
 } from './reapply.js';
 
 type Tx = Prisma.TransactionClient;
@@ -51,25 +54,29 @@ export interface Recovery {
   readonly writer: ArchiveWriter;
   readonly config: Pick<
     SecurityArchiveConfig,
-    'environment' | 'signingKey' | 'trustedKeys' | 'maxLagMinutes'
+    'environment' | 'signingKey' | 'trustedKeys' | 'checkpointKeys' | 'maxLagMinutes'
   >;
-  /** When the service last answered anybody. */
-  readonly stoppedAt: Date;
   readonly quarantineDays: number;
 }
 
 export interface Settlement {
   readonly changesApplied: number;
   readonly signInsRemoved: number;
+  /** Back to being an organisation's, the owner's own, or without a vouched address. */
+  readonly signInsReclassified: number;
   readonly invitationsRevoked: number;
   readonly accessReduced: number;
   readonly restrictionsApplied: number;
   readonly erasuresRepeated: number;
+  /** For an administrator to decide: neither role was the lesser one. */
+  readonly rolesWithheld: number;
+  /** For a review there is no procedure for yet: what is private to them stays closed. */
+  readonly personalSignInsLost: number;
   readonly accountsWithoutSignIn: number;
 }
 
 export async function recoverDatabase(db: PrismaClient, recovery: Recovery): Promise<Settlement> {
-  const { config, reader, writer, stoppedAt } = recovery;
+  const { config, reader, writer } = recovery;
   const problems = await migrationProblems(db);
   if (problems.length > 0) throw new DatabaseNotUsableError(problems);
 
@@ -89,10 +96,10 @@ export async function recoverDatabase(db: PrismaClient, recovery: Recovery): Pro
     number: Number(state.segment),
     hash: state.segmentHash,
   });
-  requireFresh(evidence.last, stoppedAt, config.maxLagMinutes);
+  const checkpoint = await requireCheckpoint(reader, config, evidence);
 
   const settlement = await db.$transaction(
-    async (tx) => settle(tx, recovery, evidence),
+    async (tx) => settle(tx, recovery, evidence, checkpoint),
     TRANSACTION,
   );
   // Whatever still runs on another copy finds the next number taken, and closes.
@@ -106,7 +113,12 @@ export async function recoverDatabase(db: PrismaClient, recovery: Recovery): Pro
   return settlement;
 }
 
-async function settle(tx: Tx, recovery: Recovery, evidence: Evidence): Promise<Settlement> {
+async function settle(
+  tx: Tx,
+  recovery: Recovery,
+  evidence: Evidence,
+  checkpoint: { readonly name: string; readonly storedAt: Date },
+): Promise<Settlement> {
   const { environment } = recovery.config;
   const state = await lockJournal(tx);
   const changes = await importJournal(tx, state, evidence, environment);
@@ -126,10 +138,17 @@ async function settle(tx: Tx, recovery: Recovery, evidence: Evidence): Promise<S
 
   const what = new Changes(changes);
   const removed = await importRemovals(tx, what);
+  const hadPersonal = await withPersonalSignIn(tx);
+  const signInsRemoved = await removeSignIns(tx, removed, actor, now, recovery.quarantineDays);
+  const signIns = await reclassifySignIns(tx, what, hadPersonal, actor, now);
+  const access = await reduceAccess(tx, what, actor, now);
   const settlement = {
     changesApplied: changes.length,
-    signInsRemoved: await removeSignIns(tx, removed, actor, now, recovery.quarantineDays),
-    accessReduced: await reduceAccess(tx, what, actor, now),
+    signInsRemoved,
+    signInsReclassified: signIns.changed,
+    personalSignInsLost: signIns.personalLost,
+    accessReduced: access.reduced,
+    rolesWithheld: access.rolesWithheld,
     invitationsRevoked: await revokeInvitations(tx, actor, now),
     // First, so that nothing is spent on what goes anyway.
     erasuresRepeated: await repeatErasures(tx, what, actor, now),
@@ -141,8 +160,10 @@ async function settle(tx: Tx, recovery: Recovery, evidence: Evidence): Promise<S
   const metadata = {
     ...Object.fromEntries(Object.entries(settlement).map(([key, n]) => [key, String(n)])),
     segment: String(evidence.last.number),
+    // Later changes, if there were any, were confirmed to nobody.
     archivedAt: evidence.last.at,
-    stoppedAt: recovery.stoppedAt.toISOString(),
+    checkpoint: checkpoint.name,
+    checkpointStoredAt: checkpoint.storedAt.toISOString(),
   };
   const event = { action: 'database.restored', actor, metadata } as const;
   await appendAuditEvent(tx, 'database', randomUUID(), event, now);

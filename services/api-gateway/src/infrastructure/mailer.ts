@@ -3,6 +3,7 @@ import nodemailer from 'nodemailer';
 
 import type { WitnessConfig } from '@witness/config';
 
+import type { ServiceState } from '../observability/operator-alerts.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 
 export interface InvitationMail {
@@ -23,6 +24,22 @@ export interface WorkspaceInvitationMail {
   readonly expiresAt: Date;
   readonly message: string | null;
 }
+
+/** The subject, and then what it says. */
+const OPERATOR_ALERTS: Readonly<Record<ServiceState, readonly [string, ...string[]]>> = {
+  closed: [
+    'Witness has closed itself',
+    'Witness answers nobody at the moment, because it cannot vouch for its database: the security',
+    'archive could not be reached for too long, or this is a copy that was not recovered. The',
+    'log of the API says which. Nothing was changed, and there is no way to open it by force.',
+  ],
+  archive_unreachable: [
+    'Witness cannot reach its security archive',
+    'Witness still answers. If this lasts it closes itself, after the time that is configured.',
+    'Until then nobody is told that a revocation, a withdrawal or a deletion is final.',
+  ],
+  open: ['Witness is open again', 'Its database is vouched for, and the archive has everything.'],
+};
 
 @Injectable()
 export class MailerService {
@@ -104,6 +121,21 @@ export class MailerService {
         '',
         'To protect the account, this message does not say more.',
       ].join('\n'),
+    });
+  }
+
+  /** To whoever runs this installation. It names the installation and nothing in it. */
+  async sendOperatorAlert(
+    to: string,
+    { environment, state }: { readonly environment: string; readonly state: ServiceState },
+  ): Promise<{ readonly messageId: string | null }> {
+    const [subject, ...text] = OPERATOR_ALERTS[state];
+    return this.send({
+      to,
+      subject: `[${environment}] ${subject}`,
+      text: [...text, '', 'See docs/operations/DATABASE_RELEASE_GATES.md, "When it closes".'].join(
+        '\n',
+      ),
     });
   }
 

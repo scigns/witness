@@ -49,8 +49,8 @@ beforeAll(async () => {
           200,
           `<ListVersionsResult><IsTruncated>${!second}</IsTruncated>${
             second
-              ? '<DeleteMarker><Key>e/2</Key></DeleteMarker>'
-              : '<NextKeyMarker>e/2</NextKeyMarker><Version><Key>e/1</Key></Version><Version><Key>e/2</Key></Version>'
+              ? '<DeleteMarker><Key>e/2</Key><LastModified>2026-12-26T00:02:00.000Z</LastModified></DeleteMarker>'
+              : '<NextKeyMarker>e/2</NextKeyMarker><Version><Key>e/1</Key><LastModified>2026-12-26T00:00:00.000Z</LastModified></Version><Version><Key>e/2</Key><LastModified>2026-12-26T00:01:00.000Z</LastModified></Version>'
           }</ListVersionsResult>`,
         );
       }
@@ -90,8 +90,8 @@ describe('the archive in S3', () => {
 
   it('counts what was written over or marked as deleted, on every page', async () => {
     expect(await archive.list('e/')).toEqual([
-      { name: 'e/1', versions: 1 },
-      { name: 'e/2', versions: 2 },
+      { name: 'e/1', versions: 1, storedAt: new Date('2026-12-26T00:00:00Z') },
+      { name: 'e/2', versions: 2, storedAt: new Date('2026-12-26T00:02:00Z') },
     ]);
   });
 

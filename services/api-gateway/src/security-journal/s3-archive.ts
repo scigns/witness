@@ -78,15 +78,25 @@ export class S3Archive implements ArchiveWriter, ArchiveReader {
   }
 
   async list(prefix: string): Promise<ArchivedItem[]> {
-    const versions = new Map<string, number>();
+    const found = new Map<string, ArchivedItem>();
     let from: { KeyMarker?: string; VersionIdMarker?: string } | null = {};
     while (from !== null) {
       const page: ListObjectVersionsCommandOutput = await this.client.send(
         new ListObjectVersionsCommand({ Bucket: this.bucket, Prefix: prefix, ...from }),
         limit(),
       );
-      for (const { Key } of [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]) {
-        if (Key !== undefined) versions.set(Key, (versions.get(Key) ?? 0) + 1);
+      for (const { Key, LastModified } of [
+        ...(page.Versions ?? []),
+        ...(page.DeleteMarkers ?? []),
+      ]) {
+        if (Key === undefined) continue;
+        if (LastModified === undefined) throw new Error('The archive’s list has no times.');
+        const { versions, storedAt } = found.get(Key) ?? { versions: 0, storedAt: LastModified };
+        found.set(Key, {
+          name: Key,
+          versions: versions + 1,
+          storedAt: storedAt > LastModified ? storedAt : LastModified,
+        });
       }
       if (page.IsTruncated !== true) from = null;
       else if (page.NextKeyMarker === undefined) throw new Error('The archive’s list broke off.');
@@ -97,9 +107,7 @@ export class S3Archive implements ArchiveWriter, ArchiveReader {
         };
       }
     }
-    return [...versions]
-      .map(([name, count]) => ({ name, versions: count }))
-      .sort((a, b) => (a.name < b.name ? -1 : 1));
+    return [...found.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
   }
 
   async shortcomings(minimumRetentionDays: number): Promise<string[]> {

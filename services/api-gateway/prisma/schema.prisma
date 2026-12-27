@@ -751,6 +751,9 @@ model User {
   /// administrator on someone else's behalf.
   bio          String?  @db.VarChar(1000)
   accountState String   @map("account_state") @db.VarChar(24)
+  /// Set by a recovery that could not bring back the account's own personal
+  /// sign-in. Its other sign-ins stay limited until that has been reviewed.
+  personalSignInLostAt DateTime? @map("personal_sign_in_lost_at") @db.Timestamptz(6)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 

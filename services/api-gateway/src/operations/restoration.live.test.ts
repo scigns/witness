@@ -15,8 +15,10 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
@@ -34,7 +36,6 @@ import { resolveActor } from '../infrastructure/actor.helper.js';
 import { planErasure } from '../retention/erasure-plan.js';
 import { carryOut } from '../retention/erasure.service.js';
 import { DETAIL } from './reapply.js';
-import { signSegment, type Segment } from '../security-journal/segment.js';
 
 const url = process.env['DATABASE_URL'] ?? '';
 const reachable = await (async () => {
@@ -66,6 +67,7 @@ const DEPLOYED = {
   WITNESS_WEB_ORIGIN: 'https://witness.invalid',
   WITNESS_PUBLIC_URL: 'https://witness.invalid',
   WITNESS_OIDC_REDIRECT_URI: 'https://api.witness.invalid/api/v1/auth/callback',
+  WITNESS_OPERATOR_ALERT_EMAIL: 'operator@witness.invalid',
 };
 const DEVELOPMENT = { WITNESS_DEPLOYMENT_PROFILE: 'development' };
 const ENVIRONMENT = 'rehearsal-tests';
@@ -76,6 +78,13 @@ const CONSENT_TEMPLATE = {
 const newKey = () =>
   generateKeyPairSync('ed25519')
     .privateKey.export({ format: 'der', type: 'pkcs8' })
+    .toString('base64');
+
+const publicOf = (key: string) =>
+  createPublicKey(
+    createPrivateKey({ key: Buffer.from(key, 'base64'), format: 'der', type: 'pkcs8' }),
+  )
+    .export({ format: 'der', type: 'spki' })
     .toString('base64');
 
 async function until(met: () => Promise<boolean>): Promise<void> {
@@ -98,11 +107,14 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
   const clients: PrismaClient[] = [];
   const running: ChildProcess[] = [];
   const signingKey = newKey();
+  /** On another machine, and nothing the service or whoever recovers it has. */
+  const keepersKey = newKey();
   const archiveAt = (path: string) => ({
     WITNESS_ENVIRONMENT_ID: ENVIRONMENT,
     WITNESS_SECURITY_ARCHIVE_KIND: 'directory',
     WITNESS_SECURITY_ARCHIVE_DIRECTORY: path,
     WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: signingKey,
+    WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: publicOf(keepersKey),
   });
   /** What went off the host. Each recovery here gets a copy of its own. */
   const sent = join(folder, 'archive');
@@ -160,11 +172,34 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     const { lastActivity } = JSON.parse(out) as { lastActivity: string };
     return command('enrol-database.js', ['--in-use', lastActivity], database, env);
   };
-  const recover = (database: string, path: string, stopped = stoppedAt, env = {}) =>
-    command('recover-database.js', ['--stopped-at', stopped], database, {
+  /** The keeper's own command, with what the service was given left out. */
+  const inspect = (path: string, args: string[] = [], env = {}) =>
+    command('checkpoint-archive.js', ['--retention-days', '30', ...args], live, {
       ...archiveAt(path),
+      WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: '',
+      WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: publicOf(signingKey),
+      WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY: keepersKey,
       ...env,
     });
+  /** As if the last segment had arrived so many minutes ago. A folder has no other clock. */
+  const silentFor = (path: string, minutes: number) => {
+    const then = new Date(Date.now() - minutes * 60_000);
+    for (const file of segmentsIn(path)) utimesSync(join(path, ENVIRONMENT, file), then, then);
+  };
+  /** Once nothing has come from the service for long enough. */
+  const checkpoint = (path: string) => {
+    silentFor(path, 30);
+    const made = inspect(path, ['--service-stopped']);
+    // A folder protects nothing, and that is all there is to complain of.
+    expect(made.said).toMatch(/"serviceSilent":true/u);
+    expect(JSON.parse(made.out)).toMatchObject({ checkpoint: expect.any(String) });
+  };
+  const attempt = (database: string, path: string, env = {}) =>
+    command('recover-database.js', [], database, { ...archiveAt(path), ...env });
+  const recover = (database: string, path: string, env = {}) => {
+    checkpoint(path);
+    return attempt(database, path, env);
+  };
 
   async function create(label: string): Promise<string> {
     const name = `witness_restore_${label}_${run}`;
@@ -217,10 +252,19 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
         (response) => response.ok,
         () => false,
       );
-      if (up) return { base, up: true, code: null, said: () => said, stop: () => void api.kill() };
+      if (up)
+        return {
+          base,
+          up: true,
+          code: null,
+          said: () => said,
+          stop: () => void api.kill(),
+          kill: () => void api.kill('SIGKILL'),
+        };
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    return { base, up: false, code: api.exitCode, said: () => said, stop: () => void api.kill() };
+    const stop = () => void api.kill();
+    return { base, up: false, code: api.exitCode, said: () => said, stop, kill: stop };
   }
 
   /** The whole sign-in, as an identity at the development provider. */
@@ -242,7 +286,6 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
   let live: string;
   let atWork: LiveSession;
   let atHome: LiveSession;
-  let stoppedAt: string;
   const [sessionId, erasedId, participantId, consentId] = [
     randomUUID(),
     randomUUID(),
@@ -366,7 +409,6 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     });
     // As the API does while it runs.
     succeeded(command('ship-journal.js', [], live));
-    stoppedAt = new Date().toISOString();
   }, 180_000);
 
   /** A session with a participant, and another that will be erased. */
@@ -468,6 +510,9 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       signInsRemoved: 1,
       // Ben's membership, and Ana's role.
       accessReduced: 2,
+      rolesWithheld: 0,
+      // They added one of their own since the backup, which cannot come back.
+      personalSignInsLost: 1,
       // Both of the workspace's, and the organisation's own.
       invitationsRevoked: 3,
       erasuresRepeated: 1,
@@ -582,7 +627,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     ] as const) {
       const next = await restoreInto(label, from);
       expect(check(next).said).toContain('is not settled');
-      succeeded(recover(next, path, new Date().toISOString()));
+      succeeded(recover(next, path));
       succeeded(check(next));
       expect(await connect(next).coDesignSession.count({ where: { id: erasedId } })).toBe(0);
     }
@@ -653,7 +698,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     succeeded(command('ship-journal.js', [], name, archiveAt(path)));
 
     const restored = await restoreInto('kinds_back', join(backups, dump!));
-    succeeded(recover(restored, path, new Date().toISOString()));
+    succeeded(recover(restored, path));
     const holds = async (what: string) =>
       (
         await connect(restored).$queryRawUnsafe<{ holds: boolean }[]>(`SELECT (${what}) AS holds`)
@@ -686,6 +731,347 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     }
   }, 120_000);
 
+  it('gives no work sign-in more than it had beside a personal one that was lost', async () => {
+    const name = await create('before_own');
+    migrate(name);
+    const path = join(folder, 'before_own');
+    succeeded(enrol(name, path));
+    const db = connect(name);
+    const [eve, gus, hana] = [randomUUID(), randomUUID(), randomUUID()];
+    for (const [id, who] of [
+      [eve, 'eve'],
+      [gus, 'gus'],
+      [hana, 'hana'],
+    ] as const) {
+      await db.user.create({
+        data: { id, email: mail(who), displayName: who, accountState: 'active' },
+      });
+    }
+    // One sign-in each, which nobody has said anything about yet.
+    const eves = await liveSession(db, eve, { email: mail('eve') });
+    const guss = await liveSession(db, gus, { email: mail('gus', 'gus.example') });
+    const hanas = await liveSession(db, hana, { email: mail('hana') });
+    const [employer, council] = [randomUUID(), randomUUID()];
+    const memberships: Record<string, string> = {};
+    for (const [id, label] of [
+      [employer, 'Employer'],
+      [council, 'Council'],
+    ] as const) {
+      await db.organisation.create({ data: { id, name: `${label} ${run}` } });
+      memberships[id] = randomUUID();
+      // Given to no sign-in in particular, so whatever opens the account reaches it.
+      await db.organisationMembership.create({
+        data: { id: memberships[id], organisationId: id, userId: eve, state: 'active' },
+      });
+      await db.roleAssignment.create({
+        data: {
+          ...{ id: randomUUID(), scopeType: 'organisation', organisationId: id },
+          ...{ userId: eve, role: 'admin' },
+        },
+      });
+    }
+    const subject = async (of: LiveSession) =>
+      (await db.identityLink.findUniqueOrThrow({ where: { id: of.signInId } })).providerSubject;
+    const [evesSubject, gussSubject] = [await subject(eves), await subject(guss)];
+    const backups = join(folder, 'before-own-backups');
+    succeeded(command('backup.sh', [backups], name));
+    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump'));
+
+    // The employer's becomes a work one, and Eve adds one of her own, which the council is given to.
+    await db.organisationMembership.update({
+      where: { id: memberships[employer]! },
+      data: { identityLinkId: eves.signInId },
+    });
+    const own = { email: mail('eve', 'home.example'), personal: true };
+    const evesOwn = await liveSession(db, eve, own);
+    await db.organisationMembership.update({
+      where: { id: memberships[council]! },
+      data: { identityLinkId: evesOwn.signInId },
+    });
+    // Gus says that the one there is, is his own.
+    await db.identityLink.update({ where: { id: guss.signInId }, data: { personal: true } });
+    await liveSession(db, gus, { email: mail('gus') });
+    // Hana's provider no longer vouches for her address.
+    await db.identityLink.update({
+      where: { id: hanas.signInId },
+      data: { emailConfirmed: false },
+    });
+    succeeded(command('ship-journal.js', [], name, archiveAt(path)));
+
+    const restored = await restoreInto('before_own_back', join(backups, dump!));
+    const back = connect(restored);
+    // As the backup has it, the employer's sign-in reaches all of it.
+    expect(
+      await back.identityLink.findUniqueOrThrow({ where: { id: eves.signInId } }),
+    ).toMatchObject({ personal: false, institutional: false });
+    const settled = recover(restored, path);
+    succeeded(settled);
+    expect(JSON.parse(settled.out)).toMatchObject({
+      signInsRemoved: 0,
+      signInsReclassified: 3,
+      personalSignInsLost: 1,
+    });
+    succeeded(check(restored));
+    const links = await back.identityLink.findMany();
+    const link = (of: LiveSession) => links.find(({ id }) => id === of.signInId);
+    expect(link(eves)).toMatchObject({ personal: false, institutional: true });
+    expect(link(guss)).toMatchObject({ personal: true });
+    expect(link(hanas)).toMatchObject({ emailConfirmed: false });
+    // Nothing was added to an account, or moved to another.
+    expect(links).toHaveLength(3);
+    const accounts = await back.user.findMany({ where: { personalSignInLostAt: { not: null } } });
+    expect(accounts.map(({ id }) => id)).toEqual([eve]);
+
+    const api = await start(restored, DEVELOPMENT);
+    expect(api.up, api.said()).toBe(true);
+    const atWorkAgain = await signIn(api.base, evesSubject, mail('eve'));
+    const ask = async (method: string, route: string, body?: object) => {
+      const response = await fetch(`${api.base}/api/v1/${route}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${atWorkAgain.cookie}`,
+          'content-type': 'application/json',
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: (await response.json()) as unknown };
+    };
+    const me = await ask('GET', 'me');
+    expect(me.body).toMatchObject({ id: eve, personalAccess: 'personal_sign_in_lost' });
+    // What the employer gave it, and not what Eve is in the council with.
+    expect((me.body as { organisations: { id: string }[] }).organisations).toMatchObject([
+      { id: employer },
+    ]);
+    expect((await ask('GET', `organisations/${employer}/memberships`)).status).toBe(200);
+    expect((await ask('GET', `organisations/${council}/memberships`)).status).toBe(403);
+    // Nor can it be made the personal one, or bring in another, or open what is private.
+    const lost = { status: 403, body: { error: { code: 'PERSONAL_SIGN_IN_LOST' } } };
+    expect(await ask('GET', 'me/sign-ins')).toMatchObject({
+      body: { readOnly: true, personalLost: true, mayConfirmPersonal: false, mayAddWork: false },
+    });
+    for (const [method, route, body] of [
+      ['PUT', 'me/sign-ins/personal', { controlledByMeAlone: true }],
+      ['POST', 'me/sign-ins', { personal: 'new' }],
+      ['POST', 'me/personal-workspace', {}],
+      ['PATCH', 'me', { bio: 'x' }],
+    ] as const) {
+      expect(await ask(method, route, body), route).toMatchObject(lost);
+    }
+    // Gus's own is his own again, and opens what is private to him.
+    const gusAgain = await signIn(api.base, gussSubject, mail('gus', 'gus.example'));
+    const his = await fetch(`${api.base}/api/v1/me`, {
+      headers: { authorization: `Bearer ${gusAgain.cookie}` },
+    });
+    expect(await his.json()).toMatchObject({ id: gus, personalAccess: 'open' });
+  }, 120_000);
+
+  it('gives nobody more by their role, or by losing an exception made for them', async () => {
+    const name = await create('roles');
+    migrate(name);
+    const path = join(folder, 'roles');
+    succeeded(enrol(name, path));
+    const db = connect(name);
+    const [host, program, other] = [randomUUID(), randomUUID(), randomUUID()];
+    await db.organisation.create({ data: { id: host, name: `Roles ${run}` } });
+    for (const id of [program, other]) {
+      await db.workspace.create({ data: { id, organisationId: host, name: 'Program' } });
+    }
+    const changes = [
+      // What they had, what they were given instead, and what is left.
+      ['contributor', 'reviewer', null],
+      ['steward', 'billing_manager', null],
+      ['admin', 'reader', 'reader'],
+      ['reader', 'admin', 'reader'],
+      ['facilitator', 'participant', 'participant'],
+    ] as const;
+    const people = changes.map(() => randomUUID());
+    for (const [index, userId] of people.entries()) {
+      await db.user.create({ data: { id: userId, displayName: 'x', accountState: 'active' } });
+      const data = { id: randomUUID(), userId, state: 'active' };
+      await db.organisationMembership.create({ data: { ...data, organisationId: host } });
+      await db.roleAssignment.create({
+        data: {
+          ...{ id: randomUUID(), scopeType: 'organisation', organisationId: host },
+          ...{ userId, role: changes[index]![0] },
+        },
+      });
+    }
+    const backups = join(folder, 'roles-backups');
+    succeeded(command('backup.sh', [backups], name));
+    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump'));
+    for (const [index, userId] of people.entries()) {
+      await db.roleAssignment.updateMany({
+        where: { userId },
+        data: { role: changes[index]![1] },
+      });
+    }
+    // Shut out of one program only, by a membership the backup has nothing of.
+    const now = new Date();
+    const shutOut = { userId: people[3]!, createdAt: now };
+    const suspended = randomUUID();
+    await db.workspaceMembership.create({
+      data: { ...shutOut, id: suspended, workspaceId: program, state: 'active' },
+    });
+    await db.workspaceMembership.update({
+      where: { id: suspended },
+      data: { state: 'suspended' },
+    });
+    // And of another from a day that nobody knows whether it has passed.
+    const ending = randomUUID();
+    const expiresAt = new Date(now.getTime() + 60_000);
+    await db.workspaceMembership.create({
+      data: { ...shutOut, id: ending, workspaceId: other, state: 'active', expiresAt },
+    });
+    succeeded(command('ship-journal.js', [], name, archiveAt(path)));
+
+    const restored = await restoreInto('roles_back', join(backups, dump!));
+    const settled = recover(restored, path);
+    succeeded(settled);
+    expect(JSON.parse(settled.out)).toMatchObject({ rolesWithheld: 2 });
+    const back = connect(restored);
+    for (const [index, userId] of people.entries()) {
+      const [left] = await back.roleAssignment.findMany({ where: { userId } });
+      expect(left?.role ?? null, changes[index]!.join(' ')).toBe(changes[index]![2]);
+    }
+    // For whoever decides: what it was in the backup, and what it became.
+    const withheld = await back.auditEvent.findMany({
+      where: {
+        action: 'security_change.reapplied',
+        metadata: { path: ['withheld'], equals: 'review' },
+      },
+    });
+    expect(withheld.map(({ metadata }) => metadata)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ restored: 'contributor', recorded: 'reviewer' }),
+        expect.objectContaining({ restored: 'steward', recorded: 'billing_manager' }),
+      ]),
+    );
+    const memberships = await back.workspaceMembership.findMany({ orderBy: { state: 'asc' } });
+    expect(memberships).toHaveLength(2);
+    expect(memberships.map(({ state }) => state)).toEqual(['suspended', 'suspended']);
+  }, 120_000);
+
+  describe('when a decision is made just before the host is lost', () => {
+    const id = (end: string) => `00000000-0000-4000-8000-${end.padStart(12, '0')}`;
+    const program = `workspaces/${id('e1')}`;
+    const erasure = `${program}/retention/co_design_session/${id('302')}/erasure`;
+    const revoke = [
+      'POST',
+      `organisations/${id('d1')}/memberships/${id('1a3')}/status`,
+      { action: 'revoke' },
+    ] as const;
+    const withdraw = [
+      'POST',
+      `${program}/sessions/${id('301')}/participants/${id('401')}/consent/withdraw`,
+      { expectedVersion: 1 },
+    ] as const;
+    const revoked = async (db: PrismaService) =>
+      (await db.organisationMembership.findUnique({ where: { id: id('1a3') } }))?.state ===
+      'revoked';
+    const withdrawn = async (db: PrismaService) =>
+      (await db.participantConsentRecord.findUnique({ where: { id: id('601') } }))?.withdrawnAt !==
+      null;
+    const erased = async (db: PrismaService) =>
+      (await db.coDesignSession.count({ where: { id: id('302') } })) === 0;
+
+    /** An installation with people in it, its backup, and the API it is used through. */
+    async function inUse(label: string) {
+      const name = await create(label);
+      migrate(name);
+      const path = join(folder, label);
+      succeeded(enrol(name, path));
+      const seed = here('../../../../scripts/release/rehearsal/seed.sql');
+      const seeded = spawnSync('psql', ['-Xq', '-v', 'ON_ERROR_STOP=1', '-f', seed, plain(name)], {
+        encoding: 'utf8',
+      });
+      expect(seeded.status, seeded.stderr).toBe(0);
+      succeeded(command('ship-journal.js', [], name, archiveAt(path)));
+      const backups = join(folder, `${label}-backups`);
+      succeeded(command('backup.sh', [backups], name));
+      const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump'));
+      const api = await start(name, { ...DEPLOYED, ...archiveAt(path) });
+      expect(api.up, api.said()).toBe(true);
+      const ask = async (method: string, route: string, body?: object, token = 'admin-session') => {
+        const response = await fetch(`${api.base}/api/v1/${route}`, {
+          method,
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        const text = await response.text();
+        return {
+          status: response.status,
+          body: (text === '' ? null : JSON.parse(text)) as Record<string, unknown> | null,
+          unconfirmed: response.headers.get('x-witness-unconfirmed-changes') === 'true',
+        };
+      };
+      await ask('PUT', `${program}/retention`, { months: 12 });
+      return { name, path, dump: join(backups, dump!), api, ask };
+    }
+    type InUse = Awaited<ReturnType<typeof inUse>>;
+
+    /** No warning, and nothing left of it but the archive and the backup. */
+    async function loseAndRecover({ name, path, dump, api }: InUse): Promise<PrismaService> {
+      api.kill();
+      const db = new PrismaClient();
+      await db.$executeRawUnsafe(`DROP DATABASE "${name}" WITH (FORCE)`);
+      await db.$disconnect();
+      const restored = await restoreInto(`${name.split('_')[2]}_back`, dump);
+      succeeded(recover(restored, path));
+      return connect(restored);
+    }
+
+    it.each([
+      ['revocation', async ({ ask }: InUse) => ask(...revoke), revoked],
+      ['withdrawal', async ({ ask }: InUse) => ask(...withdraw), withdrawn],
+      [
+        'erasure',
+        async ({ ask }: InUse) =>
+          ask('POST', erasure, { plan: (await ask('GET', erasure)).body!['plan'] }),
+        erased,
+      ],
+    ] as const)(
+      'the %s that somebody was told is done is still in force after a recovery',
+      async (label, decide, inForce) => {
+        const place = await inUse(label);
+        // Nothing is asked in between: the answer is the last this host does.
+        const answer = await decide(place);
+        const back = await loseAndRecover(place);
+        expect(answer).toMatchObject({ status: 200, unconfirmed: false });
+        expect(await inForce(back)).toBe(true);
+      },
+      60_000,
+    );
+
+    it('nobody was told that it is final while the archive could not be reached', async () => {
+      const place = await inUse('outage');
+      const { name, path, ask } = place;
+      const away = `${path}-away`;
+      renameSync(path, away);
+      writeFileSync(path, '');
+      const notFinal = {
+        status: 503,
+        unconfirmed: true,
+        body: { error: { code: 'SECURITY_CHANGE_NOT_CONFIRMED' } },
+      };
+      expect(await ask(...revoke)).toMatchObject(notFinal);
+      // In force all the same.
+      const db = connect(name);
+      expect(await revoked(db)).toBe(true);
+      // Not when it is asked for again, whatever comes of that. Other work goes on.
+      expect(await ask(...revoke)).toMatchObject(notFinal);
+      expect(await ask('GET', 'me')).toMatchObject({ status: 200, unconfirmed: true });
+      const other = await ask('PUT', `${program}/retention`, { months: 24 });
+      expect(other).toMatchObject({ status: 200, unconfirmed: true });
+      // The archive comes back, and then so does the answer.
+      rmSync(path);
+      renameSync(away, path);
+      await until(async () => !(await ask('GET', 'me')).unconfirmed);
+      expect((await ask(...revoke)).status).not.toBe(503);
+      await db.$disconnect();
+      expect(await revoked(await loseAndRecover(place))).toBe(true);
+    }, 120_000);
+  });
+
   describe('is refused, and stays closed, when the archive', () => {
     const last = (path: string) => join(path, ENVIRONMENT, segmentsIn(path).at(-1)!);
     const rewrite = (file: string, change: (text: string) => string) =>
@@ -699,9 +1085,9 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       ],
       [
         'lacks its last segment',
-        // It says less than the service must have told it before it stopped.
+        // What is left is whole, signed and in order. Only the checkpoint knows.
         (path: string) => unlinkSync(last(path)),
-        'something is missing',
+        'Something is missing from it',
       ],
       [
         'lacks one in between',
@@ -718,17 +1104,39 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
         (path: string) => rewrite(last(path), (text) => text.replace('rehearsal', 'Rehearsal')),
         'not signed',
       ],
+      [
+        'has no checkpoint',
+        (path: string) => rmSync(join(path, '_checkpoints'), { recursive: true }),
+        'has no checkpoint',
+      ],
+      [
+        'has a checkpoint from when the service could still answer',
+        (path: string) => {
+          rmSync(join(path, '_checkpoints'), { recursive: true });
+          silentFor(path, 5);
+          const early = inspect(path, ['--service-stopped']);
+          expect(early.ok).toBe(false);
+          expect(early.said).toContain('may still be answering');
+        },
+        'could still have been answering',
+      ],
+      [
+        'has a checkpoint that somebody else signed',
+        (path: string) => {
+          rmSync(join(path, '_checkpoints'), { recursive: true });
+          const env = { WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY: newKey() };
+          inspect(path, ['--service-stopped'], env);
+        },
+        'not signed by a trusted checkpoint key',
+      ],
     ])(
       '%s',
       async (_, damage, reason) => {
         const name = await restoreInto(`refused${databases.length}`);
         const path = copyOfArchive(name);
+        checkpoint(path);
         damage(path);
-        // Long after the last but one segment, as it would be.
-        const late = new Date(Date.now() + 50_000).toISOString();
-        const env = { WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES: '2' };
-        if (reason === 'something is missing') ageArchive(path, 10);
-        const refused = recover(name, path, late, env);
+        const refused = attempt(name, path);
         expect(refused.ok).toBe(false);
         expect(refused.said).toContain(reason);
         expect(check(name).said).toContain('is not settled');
@@ -740,49 +1148,41 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       60_000,
     );
 
-    /** The last segment, sent `minutes` earlier than it was. */
-    function ageArchive(path: string, minutes: number) {
-      const file = last(path);
-      const { payload } = JSON.parse(readFileSync(file, 'utf8')) as { payload: string };
-      const segment = JSON.parse(payload) as Segment;
-      const at = new Date(new Date(segment.at).getTime() - minutes * 60_000).toISOString();
-      writeFileSync(file, signSegment({ ...segment, at }, signingKey));
-    }
-
     it('is from another environment, or signed with a key nobody trusts', async () => {
       const name = await restoreInto('foreign');
       const path = copyOfArchive('foreign');
-      const elsewhere = recover(name, path, stoppedAt, { WITNESS_ENVIRONMENT_ID: 'rehearsal-x' });
+      checkpoint(path);
+      const elsewhere = attempt(name, path, { WITNESS_ENVIRONMENT_ID: 'rehearsal-x' });
       expect(elsewhere.said).toContain("not 'rehearsal-x'");
-      const untrusted = recover(name, path, stoppedAt, {
-        WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: newKey(),
-      });
-      expect(untrusted.said).toContain('not signed by a trusted key');
+      const another = { WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: newKey() };
+      expect(attempt(name, path, another).said).toContain('not signed by a trusted key');
       // A key that was replaced is still trusted, if it is said to be.
-      const trustedKeys = createPublicKey(
-        createPrivateKey({
-          key: Buffer.from(signingKey, 'base64'),
-          format: 'der',
-          type: 'pkcs8',
-        }),
-      )
-        .export({ format: 'der', type: 'spki' })
-        .toString('base64');
-      succeeded(
-        recover(name, path, stoppedAt, {
-          WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: newKey(),
-          WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: trustedKeys,
-        }),
-      );
+      const trusting = { WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: publicOf(signingKey) };
+      succeeded(attempt(name, path, { ...another, ...trusting }));
     }, 60_000);
 
-    it('cannot say what is missing, because nobody says when the service stopped', async () => {
-      const name = await restoreInto('undated');
-      expect(command('recover-database.js', [], name).said).toContain('--stopped-at');
-      // The way around that there used to be is gone.
-      const path = copyOfArchive('undated');
-      const args = ['--unknown-since', stoppedAt];
+    it('went on after it was checked, whatever anybody says of when the service stopped', async () => {
+      const name = await restoreInto('went_on');
+      const path = copyOfArchive('went_on');
+      checkpoint(path);
+      // Something still uses the old database.
+      succeeded(command('ship-journal.js', [], live, archiveAt(path)));
+      expect(attempt(name, path).said).toContain('after the last checkpoint');
+      // There is nothing to say it with any more.
+      const args = ['--stopped-at', new Date(0).toISOString()];
       expect(command('recover-database.js', args, name, archiveAt(path)).ok).toBe(false);
+      expect(check(name).ok).toBe(false);
+    }, 60_000);
+
+    it('is where the only keys are that could vouch for it', async () => {
+      const name = await restoreInto('own_word');
+      const path = copyOfArchive('own_word');
+      checkpoint(path);
+      // Not on the machine that recovers, and not the service's own.
+      const withTheKey = { WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY: keepersKey };
+      expect(attempt(name, path, withTheKey).said).toContain('belongs to whoever looks after');
+      const itself = { WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: publicOf(signingKey) };
+      expect(attempt(name, path, itself).said).toContain('a key of the service itself');
       expect(check(name).ok).toBe(false);
     }, 60_000);
   });
@@ -795,7 +1195,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     expect(refused.ok).toBe(false);
     expect(refused.said).toContain('not its first enrolment');
     expect(check(name).said).toContain('not enrolled');
-    expect(recover(name, sent).said).toContain('before the database was enrolled');
+    expect(attempt(name, sent).said).toContain('before the database was enrolled');
     // Where there is no history yet, it is a first time.
     succeeded(enrol(name, join(folder, 'early-new')));
     succeeded(check(name));
@@ -844,7 +1244,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     const next = await start(name, { ...DEPLOYED, ...archiveAt(path) });
     expect(next).toMatchObject({ up: false, code: 1 });
     // It is recovered like any other.
-    succeeded(recover(name, path, new Date().toISOString()));
+    succeeded(recover(name, path));
     succeeded(check(name));
   }, 120_000);
 
@@ -914,12 +1314,18 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     );
     await expect(db.securityJournalEntry.deleteMany()).rejects.toThrow(/only ever added to/u);
     await expect(db.$executeRaw`TRUNCATE "security_journal"`).rejects.toThrow(/only ever added/u);
-    // Whoever looks after the archive can check it without the database.
-    const verified = command('verify-archive.js', ['--retention-days', '30'], live);
-    expect(JSON.parse(verified.out)).toMatchObject({
-      entries: entries.length,
+    // Whoever looks after the archive can check it without the database, and hears
+    // from it when the service has gone quiet.
+    const path = copyOfArchive('looked_after');
+    const looked = inspect(path);
+    expect(looked.said).not.toContain('closed, or gone');
+    expect(JSON.parse(looked.out)).toMatchObject({
+      serviceSilent: false,
       shortcomings: [expect.stringContaining('folder')],
     });
+    silentFor(path, 30);
+    const quiet = inspect(path);
+    expect(quiet).toMatchObject({ ok: false, said: expect.stringContaining('closed, or gone') });
   }, 60_000);
 
   it('leaves the database as it was if the archive turns out to be damaged', async () => {

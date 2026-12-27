@@ -105,11 +105,13 @@ export class SignInsService {
     const session = await findSession(this.prisma, userId, sessionToken);
     if (session === null) throw sessionEnded();
     const writesTo = await notificationAddress(this.prisma, userId);
-    const readOnly = isReadOnly(session, links);
+    const lost = await hasLostPersonal(this.prisma, userId);
+    const readOnly = isReadOnly(session, links, lost);
     // The others, and where Witness writes, are not for a work sign-in to know.
     const shown = links.filter((link) => !readOnly || link.id === session.identityLinkId);
     const inUse = links.find((link) => link.id === session.identityLinkId);
     const mayConfirmPersonal =
+      !readOnly &&
       !links.some((link) => link.personal) &&
       inUse !== undefined &&
       hasAddress(inUse) &&
@@ -122,6 +124,7 @@ export class SignInsService {
     return {
       confirmed: isConfirmed(session),
       readOnly,
+      personalLost: lost && !links.some((link) => link.personal),
       mayConfirmPersonal,
       mayAddWork: mayConfirmPersonal || (inUse !== undefined && inUse.personal && !readOnly),
       signIns: shown.map((link) => ({
@@ -229,7 +232,7 @@ export class SignInsService {
         }
         if (!isConfirmed(session)) return 'not_confirmed';
         const links = await tx.identityLink.findMany({ where: { userId } });
-        if (isReadOnly(session, links)) return 'read_only';
+        if (isReadOnly(session, links, await hasLostPersonal(tx, userId))) return 'read_only';
 
         const linked = await tx.identityLink.findUnique({
           where: {
@@ -433,7 +436,9 @@ export class SignInsService {
         where: { userId, email: { not: null }, emailConfirmed: true },
         orderBy: [{ linkedAt: 'asc' }, { id: 'asc' }],
       });
-      const hasPersonal = (await tx.identityLink.count({ where: { userId, personal: true } })) > 0;
+      const hasPersonal =
+        (await tx.identityLink.count({ where: { userId, personal: true } })) > 0 ||
+        (await hasLostPersonal(tx, userId));
       const fallback = others.find((one) => one.personal || !hasPersonal)?.email ?? null;
       const { quarantineDays } = this;
       await settleAddresses(tx, userId, { removed: goes, fallback, quarantineDays }, actor, now);
@@ -511,7 +516,8 @@ type Session = NonNullable<Awaited<ReturnType<typeof findSession>>>;
 
 /**
  * Only a personal sign-in changes anything, once there is one, and only while
- * it has a verified address of its own, as in `sign-in-reach.helper.ts`.
+ * it has a verified address of its own, as in `sign-in-reach.helper.ts`. After
+ * one was `lost` in a restoration none of the others may stand in for it.
  */
 function isReadOnly(
   session: { readonly identityLinkId: string | null } | null,
@@ -520,12 +526,24 @@ function isReadOnly(
     readonly personal: boolean;
     readonly email: string | null;
   }[],
+  lost: boolean,
 ): boolean {
   const personal = links.filter((link) => link.personal);
   return (
-    personal.length > 0 &&
+    (lost || personal.length > 0) &&
     !personal.some(({ id, email }) => id === session?.identityLinkId && email !== null)
   );
+}
+
+async function hasLostPersonal(
+  tx: Pick<Prisma.TransactionClient, 'user'>,
+  userId: string,
+): Promise<boolean> {
+  const user = await tx.user.findUnique({
+    where: { id: userId },
+    select: { personalSignInLostAt: true },
+  });
+  return user !== null && user.personalSignInLostAt !== null;
 }
 
 async function requireMayChange(
@@ -536,9 +554,11 @@ async function requireMayChange(
   const session = await findSession(tx, userId, sessionToken);
   if (session === null || !isConfirmed(session)) throw notConfirmed();
   const links = await tx.identityLink.findMany({ where: { userId } });
-  if (isReadOnly(session, links)) {
+  const lost = await hasLostPersonal(tx, userId);
+  if (isReadOnly(session, links, lost)) {
     const inUse = links.find(({ id }) => id === session.identityLinkId);
-    throw notPersonal({ limited: true, lapsed: inUse?.personal ?? false });
+    const none = lost && !links.some((link) => link.personal);
+    throw notPersonal({ limited: true, lapsed: inUse?.personal ?? false, lost: none });
   }
   return session;
 }

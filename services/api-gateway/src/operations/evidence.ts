@@ -39,6 +39,8 @@ export interface Evidence {
   readonly segments: number;
   readonly last: Segment;
   readonly lastHash: string;
+  /** When the store received the last one, by its own clock. */
+  readonly lastStoredAt: Date;
   /** Every entry of the segments that were read, in order and without a gap. */
   readonly entries: readonly JournalEntry[];
 }
@@ -106,7 +108,10 @@ export async function readEvidence(
     }
   }
   if (last === null) throw new EvidenceRefusedError('The archive has nothing to go by.');
-  return { segments: wanted.length, last: last.segment, lastHash: last.hash, entries };
+  return {
+    ...{ segments: wanted.length, last: last.segment, lastHash: last.hash, entries },
+    lastStoredAt: items.at(-1)!.storedAt,
+  };
 }
 
 export function follows(
@@ -119,17 +124,12 @@ export function follows(
   );
 }
 
-/**
- * The service answers nobody once it has not reached the archive for the time
- * allowed. So a last segment older than that, counted from when the service
- * stopped, means that later ones are missing, whatever the reason.
- */
-export function requireFresh(last: Segment, stoppedAt: Date, maxLagMinutes: number): void {
-  const quietMinutes = (stoppedAt.getTime() - new Date(last.at).getTime()) / 60_000;
-  if (quietMinutes <= maxLagMinutes) return;
+/** Every entry there was when the last segment was sent, or a refusal. */
+export function requireComplete({ entries, last }: Evidence): void {
+  const arrived = entries.at(-1)?.sequence;
+  if (arrived === undefined || arrived >= last.head.sequence) return;
   throw new EvidenceRefusedError(
-    `The archive ends at ${last.at}, ${Math.round(quietMinutes)} minutes before the service ` +
-      `stopped. At most ${maxLagMinutes} are allowed, so something is missing.`,
+    `The journal had ${last.head.sequence} entries, and only ${arrived} arrived.`,
   );
 }
 

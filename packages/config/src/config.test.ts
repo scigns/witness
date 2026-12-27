@@ -7,11 +7,17 @@
  * must be impossible.
  */
 
-import { generateKeyPairSync } from 'node:crypto';
+import { createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
-import { ConfigurationError, loadConfig, publicConfig, recoveryCredentials } from './index.js';
+import {
+  ConfigurationError,
+  loadConfig,
+  publicConfig,
+  readArchiveInspection,
+  recoveryCredentials,
+} from './index.js';
 
 const base = {
   DATABASE_URL: 'postgresql://witness:pw@localhost:5432/witness',
@@ -24,9 +30,18 @@ const keyOf = (type: 'ed25519' | 'x25519') =>
     .export({ format: 'der', type: 'pkcs8' })
     .toString('base64');
 
+const publicOf = (privateKey: string) =>
+  createPublicKey(
+    createPrivateKey({ key: Buffer.from(privateKey, 'base64'), format: 'der', type: 'pkcs8' }),
+  )
+    .export({ format: 'der', type: 'spki' })
+    .toString('base64');
+const checkpointSigningKey = keyOf('ed25519');
+
 const archiveBase = {
   WITNESS_ENVIRONMENT_ID: 'production',
   WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: keyOf('ed25519'),
+  WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: publicOf(checkpointSigningKey),
   WITNESS_SECURITY_ARCHIVE_ENDPOINT: 'https://archive.example.org',
   WITNESS_SECURITY_ARCHIVE_REGION: 'ap-southeast-2',
   WITNESS_SECURITY_ARCHIVE_BUCKET: 'witness-security',
@@ -42,6 +57,7 @@ const archiveBase = {
 const oidcBase = {
   ...base,
   ...archiveBase,
+  WITNESS_OPERATOR_ALERT_EMAIL: 'operator@pilot.example.org',
   OIDC_ISSUER: 'https://keycloak.example.org/realms/witness',
   KEYCLOAK_CLIENT_ID: 'witness-api',
   JWT_AUDIENCE: 'witness-api',
@@ -590,6 +606,22 @@ describe('security archive', () => {
       },
       'only for the commands that recover',
     ],
+    [
+      'a checkpoint key that the service could sign with itself',
+      {
+        WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: publicOf(
+          archiveBase.WITNESS_SECURITY_ARCHIVE_SIGNING_KEY,
+        ),
+      },
+      'a key of the service itself',
+    ],
+    [
+      'the key that signs checkpoints',
+      { WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY: checkpointSigningKey },
+      'belongs to whoever looks after the archive',
+    ],
+    ['nobody to tell', { WITNESS_OPERATOR_ALERT_EMAIL: '' }, 'somebody has to hear of it'],
+    ['two to tell', { WITNESS_OPERATOR_ALERT_EMAIL: 'a@x.org,b@x.org' }, 'not one email address'],
   ])('refuses %s', (_, changes, reason) => {
     expect(() => deployed(changes)).toThrow(reason);
   });
@@ -600,6 +632,32 @@ describe('security archive', () => {
       const changes = { WITNESS_SECURITY_ARCHIVE_ENDPOINT: endpoint };
       expect(() => deployed(changes, 'sovereign')).toThrow('ADR-0009');
     }
+  });
+
+  it('has settings for its keeper that are nothing the service has', () => {
+    const { WITNESS_ENVIRONMENT_ID, WITNESS_SECURITY_ARCHIVE_SIGNING_KEY } = archiveBase;
+    const keeper = {
+      WITNESS_ENVIRONMENT_ID,
+      WITNESS_SECURITY_ARCHIVE_ENDPOINT: 'https://archive.example.org',
+      WITNESS_SECURITY_ARCHIVE_REGION: 'ap-southeast-2',
+      WITNESS_SECURITY_ARCHIVE_BUCKET: 'witness-security',
+      WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: publicOf(WITNESS_SECURITY_ARCHIVE_SIGNING_KEY),
+      WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY: checkpointSigningKey,
+      WITNESS_SECURITY_ARCHIVE_INSPECTOR_ACCESS_KEY_ID: 'keeper',
+      WITNESS_SECURITY_ARCHIVE_INSPECTOR_SECRET_ACCESS_KEY: 'x',
+    };
+    const problems = (changes: NodeJS.ProcessEnv) =>
+      readArchiveInspection({ ...keeper, ...changes }, 'sovereign').problems.join(' ');
+    expect(readArchiveInspection(keeper, 'sovereign').config).toMatchObject({
+      checkpointKeys: [publicOf(checkpointSigningKey)],
+      target: { credentials: { accessKeyId: 'keeper' } },
+    });
+    expect(problems({ WITNESS_SECURITY_ARCHIVE_SIGNING_KEY })).toContain('belongs to the service');
+    const same = {
+      WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY: WITNESS_SECURITY_ARCHIVE_SIGNING_KEY,
+    };
+    expect(problems(same)).toContain('must not be one that the service signs with');
+    expect(problems({ WITNESS_SECURITY_ARCHIVE_ENDPOINT: '' })).toContain('ADR-0009');
   });
 
   it('never shows a secret, not even in what it refuses', () => {

@@ -188,6 +188,7 @@ import type {
 } from '@witness/contracts';
 
 import { API_BASE_URL } from './runtime-config';
+import { fetchFromApi } from './service-notice';
 
 const BASE_URL = API_BASE_URL;
 
@@ -279,7 +280,7 @@ async function request<T>(path: string, user: ActingUser | null, init?: RequestI
   let response: Response;
 
   try {
-    response = await fetch(`${BASE_URL}${path}`, {
+    response = await fetchFromApi(`${BASE_URL}${path}`, {
       ...init,
       headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
       cache: 'no-store',
@@ -321,7 +322,7 @@ async function requestMultipart<T>(
   let response: Response;
 
   try {
-    response = await fetch(`${BASE_URL}${path}`, {
+    response = await fetchFromApi(`${BASE_URL}${path}`, {
       method: 'POST',
       headers: { ...authHeaders(user), ...init?.headers },
       body: formData,
@@ -345,7 +346,7 @@ async function requestBlob(path: string, user: ActingUser | null): Promise<Blob>
   let response: Response;
 
   try {
-    response = await fetch(`${BASE_URL}${path}`, {
+    response = await fetchFromApi(`${BASE_URL}${path}`, {
       headers: authHeaders(user),
       cache: 'no-store',
       credentials: 'include',
@@ -2383,7 +2384,7 @@ export const api = {
 
     let response: Response;
     try {
-      response = await fetch(url, { headers, cache: 'no-store', credentials: 'include' });
+      response = await fetchFromApi(url, { headers, cache: 'no-store', credentials: 'include' });
     } catch {
       throw new ApiError(`Cannot reach the Witness API at ${BASE_URL}.`, 0, 'API_UNREACHABLE');
     }
@@ -2801,7 +2802,7 @@ export const authApi = {
     const timeoutId = setTimeout(() => timeoutController.abort(), 15_000);
 
     try {
-      response = await fetch(`${BASE_URL}/api/v1/me`, {
+      response = await fetchFromApi(`${BASE_URL}/api/v1/me`, {
         cache: 'no-store',
         credentials: 'include',
         signal: timeoutController.signal,
@@ -2865,7 +2866,7 @@ export const authApi = {
     let response: Response;
 
     try {
-      response = await fetch(`${BASE_URL}/api/v1/me`, {
+      response = await fetchFromApi(`${BASE_URL}/api/v1/me`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -2897,7 +2898,7 @@ export const authApi = {
 
   logout: async (): Promise<void> => {
     try {
-      const response = await fetch(`${BASE_URL}/api/v1/auth/logout`, {
+      const response = await fetchFromApi(`${BASE_URL}/api/v1/auth/logout`, {
         method: 'POST',
         credentials: 'include',
       });

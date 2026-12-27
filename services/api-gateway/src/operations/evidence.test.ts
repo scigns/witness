@@ -14,8 +14,12 @@ import {
   type JournalEntry,
   type Segment,
 } from '../security-journal/segment.js';
-import { changeIn, readEvidence, requireFresh } from './evidence.js';
-import { Changes, DETAIL } from './reapply.js';
+import { inspectArchive, requireCheckpoint } from './checkpoint.js';
+import { changeIn, readEvidence } from './evidence.js';
+import { Changes, DETAIL, lesserRole } from './reapply.js';
+import { ROLE_GRANTS } from '../authz/role-grants.js';
+import { permissionsOf } from '../authz/role-resolution.service.js';
+import { WITNESS_ROLES } from '@witness/domain';
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 const signingKey = privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64');
@@ -46,6 +50,7 @@ function history(sizes: readonly number[], change: (segment: Segment) => Segment
     const at = `2026-12-26T00:0${number}:00.000Z`;
     const segment = change({
       ...{ version: 1, environment, incarnation, number, previous, at, head, entries },
+      maxLagMinutes: 15,
     });
     const text = signSegment(segment, signingKey);
     previous = hashOfSegment(text);
@@ -57,7 +62,7 @@ function archiveOf(files: ReadonlyMap<string, string>, versions = 1): ArchiveRea
   return {
     read: async (name) => files.get(name) ?? null,
     list: async (): Promise<ArchivedItem[]> =>
-      [...files.keys()].map((name) => ({ name, versions })),
+      [...files.keys()].map((name) => ({ name, versions, storedAt: new Date(0) })),
     shortcomings: async () => [],
   };
 }
@@ -114,12 +119,138 @@ describe('what the archive says', () => {
     const foreign = history([1], (s) => ({ ...s, environment: 'staging' }));
     await expect(read(foreign)).rejects.toThrow('another environment');
   });
+});
 
-  it('is too old when the service cannot have gone without it for so long', async () => {
-    const { last } = await read(history([1]));
-    const after = (minutes: number) => new Date(new Date(last.at).getTime() + minutes * 60_000);
-    expect(() => requireFresh(last, after(15), 15)).not.toThrow();
-    expect(() => requireFresh(last, after(17), 15)).toThrow('something is missing');
+describe('a checkpoint', () => {
+  const MINUTE = 60_000;
+  const keeper = generateKeyPairSync('ed25519');
+  const keyPair = ({ privateKey: own, publicKey: other }: typeof keeper) => ({
+    checkpointSigningKey: own.export({ format: 'der', type: 'pkcs8' }).toString('base64'),
+    checkpointKeys: [other.export({ format: 'der', type: 'spki' }).toString('base64')],
+  });
+  const keys = keyPair(keeper);
+
+  /** The keeper's view of a store with a clock of its own. */
+  function store(sizes: readonly number[]) {
+    const files = new Map<string, { text: string; storedAt: Date; versions: number }>();
+    for (const [name, text] of history(sizes)) {
+      files.set(name, { text, storedAt: new Date(0), versions: 1 });
+    }
+    const clock = { now: 0 };
+    const archive = {
+      read: async (name: string) => files.get(name)?.text ?? null,
+      list: async (prefix: string): Promise<ArchivedItem[]> =>
+        [...files]
+          .filter(([name]) => name.startsWith(prefix))
+          .map(([name, { storedAt, versions }]) => ({ name, versions, storedAt }))
+          .sort((a, b) => (a.name < b.name ? -1 : 1)),
+      shortcomings: async () => [],
+      create: async (name: string, text: string) => {
+        files.set(name, { text, storedAt: new Date(clock.now), versions: 1 });
+        return 'created' as const;
+      },
+    };
+    const check = async (minutes: number, by = keys) => {
+      clock.now = minutes * MINUTE;
+      return inspectArchive(archive, { ...config, ...by }, 90);
+    };
+    const accept = async (checkpointKeys = keys.checkpointKeys) =>
+      requireCheckpoint(
+        archive,
+        { environment, checkpointKeys },
+        await readEvidence(archive, config, null),
+      );
+    return { files, check, accept };
+  }
+
+  it('is needed, of the very last segment, from when the service had to have closed', async () => {
+    const { files, check, accept } = store([1, 1]);
+    await expect(accept()).rejects.toThrow('has no checkpoint');
+    // By the store's clock it could have answered until then.
+    await check(15);
+    await expect(accept()).rejects.toThrow('could still have been answering');
+    const { checkpoint } = await check(16);
+    expect(await accept()).toMatchObject({ name: checkpoint });
+    // As many segments, and not the ones that were checked.
+    for (const [name, text] of history([1, 1])) {
+      files.set(name, { text, storedAt: new Date(0), versions: 1 });
+    }
+    await expect(accept()).rejects.toThrow('another history');
+  });
+
+  it('shows that the archive went on after it, or has lost its end', async () => {
+    const { files, check, accept } = store([1, 1, 1]);
+    const third = nameOf(environment, 3);
+    const kept = files.get(third)!;
+    files.delete(third);
+    await check(16);
+    files.set(third, kept);
+    await expect(accept()).rejects.toThrow('went on to segment 3');
+    await check(32);
+    expect(await accept()).toBeTruthy();
+    files.delete(third);
+    // Whole in itself, and signed: only the checkpoint knows of the third.
+    await expect(accept()).rejects.toThrow('Something is missing');
+    await expect(check(48)).rejects.toThrow('missing');
+  });
+
+  it('is worth nothing from another key, altered, renamed or written over', async () => {
+    const { files, check, accept } = store([1]);
+    const { checkpoint } = await check(16, keyPair(generateKeyPairSync('ed25519')));
+    await expect(accept()).rejects.toThrow('not signed by a trusted checkpoint key');
+    // Not from the service's own key either, whatever it is said to be trusted for.
+    files.delete(checkpoint!);
+    const { checkpoint: own } = await check(16);
+    const good = files.get(own!)!;
+    files.set(own!, { ...good, text: good.text.replace('production', 'elsewhere') });
+    await expect(accept()).rejects.toThrow('damaged');
+    files.set(own!, { ...good, versions: 2 });
+    await expect(accept()).rejects.toThrow('written over');
+    files.delete(own!);
+    files.set(own!.replace(/-\d+/u, '-9999999999999'), good);
+    await expect(accept()).rejects.toThrow('about something else');
+  });
+
+  it('tells its keeper that the service has gone quiet, though it is whole', async () => {
+    const { files, check } = store([1]);
+    expect(await check(16)).toMatchObject({ serviceSilent: true, lastSegment: 1 });
+    const name = nameOf(environment, 1);
+    files.set(name, { ...files.get(name)!, storedAt: new Date() });
+    expect(await check(17)).toMatchObject({ serviceSilent: false });
+  });
+});
+
+describe('a role after a restoration', () => {
+  const scopes = ['organisation', 'workspace', 'platform'];
+  const pairs = scopes.flatMap((scope) =>
+    WITNESS_ROLES.flatMap((had) => WITNESS_ROLES.map((has) => [scope, had, has] as const)),
+  );
+
+  it.each(pairs)('in %s, from %s to %s, never permits more than either', (scope, had, has) => {
+    const left = lesserRole(had, has, scope);
+    const [before, after] = [permissionsOf(had, scope)!, permissionsOf(has, scope)!];
+    const permitted = left === null ? new Set<string>() : permissionsOf(left, scope)!;
+    for (const permission of permitted) {
+      expect(before.has(permission) && after.has(permission), permission).toBe(true);
+    }
+    // Withheld only where neither is the lesser.
+    const within = (one: ReadonlySet<string>, other: ReadonlySet<string>) =>
+      [...one].every((permission) => other.has(permission));
+    expect(left === null).toBe(!within(before, after) && !within(after, before));
+  });
+
+  it('is withheld between two that a number would have called equal', () => {
+    expect(lesserRole('contributor', 'reviewer', 'workspace')).toBeNull();
+    expect(lesserRole('facilitator', 'billing_manager', 'organisation')).toBeNull();
+    expect(lesserRole('contributor', 'reader', 'workspace')).toBe('reader');
+    expect(lesserRole('reader', 'admin', 'workspace')).toBe('reader');
+  });
+
+  it('is withheld when nobody knows what it permits', () => {
+    expect(lesserRole('admin', 'something', 'workspace')).toBeNull();
+    expect(lesserRole('something', 'reader', 'workspace')).toBeNull();
+    // Otherwise a tier that is left out of the table would permit nothing, and be the lesser.
+    expect(Object.keys(ROLE_GRANTS)).toContain('steward');
   });
 });
 

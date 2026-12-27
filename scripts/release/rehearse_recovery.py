@@ -23,7 +23,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,8 +34,8 @@ SHA = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True)
 IMAGES = {kind: f'witness-artifact-{kind}:{SHA}' for kind in ('api', 'web')}
 GRAPH_IMAGE = f'witness-artifact-graph:{SHA}'
 STORE_IMAGE = os.environ.get('WITNESS_REHEARSAL_STORE_IMAGE', 'witness-rehearsal-store')
-# The least that is accepted, so that an outage can be waited for.
-MAX_LAG_MINUTES = 2
+# The least that is accepted, and only for a rehearsal: it is waited for several times.
+MAX_LAG_MINUTES = 1
 RETENTION_DAYS = 35
 
 
@@ -100,7 +99,7 @@ class Place:
         self.checkout = folder / 'checkout'
         self.env_file = folder / 'env'
         self.certificates = folder / 'certificates'
-        self.secrets = {name: secrets.token_hex(16) for name in ('writer', 'recovery', 'root', 'database', 'graph')}
+        self.secrets = {name: secrets.token_hex(16) for name in ('writer', 'recovery', 'keeper', 'root', 'database', 'graph')}
         self.docker = shutil.which('docker')
         self.environment = {
             **os.environ,
@@ -112,8 +111,16 @@ class Place:
             'REHEARSAL_IMAGES': json.dumps(IMAGES),
         }
 
+    @staticmethod
+    def key_pair():
+        private = run(['openssl', 'genpkey', '-algorithm', 'ed25519', '-outform', 'DER'], text=False).stdout
+        public = run(['openssl', 'pkey', '-inform', 'DER', '-pubout', '-outform', 'DER'], text=False, input=private).stdout
+        return base64.b64encode(private).decode(), base64.b64encode(public).decode()
+
     def settings(self):
-        key = run(['openssl', 'genpkey', '-algorithm', 'ed25519', '-outform', 'DER'], text=False).stdout
+        signing, self.trusted = self.key_pair()
+        # Stays with whoever looks after the archive.
+        self.keepers_key, checkpoints = self.key_pair()
         password = self.secrets['database']
         return {
             'POSTGRES_USER': 'witness', 'POSTGRES_DB': 'witness', 'POSTGRES_PASSWORD': password,
@@ -135,7 +142,9 @@ class Place:
             'NEO4J_PASSWORD': self.secrets['graph'], 'NEO4J_URI': 'bolt://neo4j:7687',
             'NEO4J_READONLY_USER': 'neo4j', 'NEO4J_READONLY_PASSWORD': self.secrets['graph'], 'NEO4J_HEAP': '512m',
             'WITNESS_ENVIRONMENT_ID': ENVIRONMENT,
-            'WITNESS_SECURITY_ARCHIVE_SIGNING_KEY': base64.b64encode(key).decode(),
+            'WITNESS_OPERATOR_ALERT_EMAIL': 'operator@witness.invalid',
+            'WITNESS_SECURITY_ARCHIVE_SIGNING_KEY': signing,
+            'WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS': checkpoints,
             'WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES': MAX_LAG_MINUTES,
             'WITNESS_SECURITY_ARCHIVE_ENDPOINT': 'https://archive:9000', 'WITNESS_SECURITY_ARCHIVE_REGION': 'us-east-1',
             'WITNESS_SECURITY_ARCHIVE_BUCKET': 'security', 'WITNESS_SECURITY_ARCHIVE_FORCE_PATH_STYLE': 'true',
@@ -276,6 +285,12 @@ def make_archive():
             (['s3:ListBucket', 's3:ListBucketVersions', 's3:GetBucketVersioning',
               's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'security*'),
         ],
+        'keeper': [
+            (['s3:GetObject'], 'security/*'),
+            (['s3:PutObject'], f'security/_checkpoints/{ENVIRONMENT}/*'),
+            (['s3:ListBucket', 's3:ListBucketVersions', 's3:GetBucketVersioning',
+              's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'security'),
+        ],
         # For the damaged copies further down, which only the rehearsal writes to.
         'copies': [(['s3:PutObject', 's3:GetObject'], 'security-*/*')],
     }
@@ -311,6 +326,26 @@ def for_recovery(bucket='security'):
         'WITNESS_SECURITY_ARCHIVE_RECOVERY_ACCESS_KEY_ID': 'recovery',
         'WITNESS_SECURITY_ARCHIVE_RECOVERY_SECRET_ACCESS_KEY': place.secrets['recovery'],
     }
+
+
+def keeper(*args, ok=True, days=RETENTION_DAYS):
+    """Whoever looks after the archive, with their own key and rights and none of the service's."""
+    return operation('checkpoint-archive', '--retention-days', str(days), *args, ok=ok, env={
+        'WITNESS_SECURITY_ARCHIVE_SIGNING_KEY': '', 'WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID': '',
+        'WITNESS_SECURITY_ARCHIVE_SECRET_ACCESS_KEY': '', 'WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS': place.trusted,
+        'WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY': place.keepers_key,
+        'WITNESS_SECURITY_ARCHIVE_INSPECTOR_ACCESS_KEY_ID': 'keeper',
+        'WITNESS_SECURITY_ARCHIVE_INSPECTOR_SECRET_ACCESS_KEY': place.secrets['keeper'],
+    })
+
+
+def last_checkpoint(how):
+    """Nobody says when the service stopped. The archive's clock has to show it."""
+    early = operation('recover-database', env=for_recovery(), ok=False)
+    check(f'{how}: it cannot be recovered before the archive shows that the service has closed',
+          early.returncode != 0 and 'last checkpoint' in early.said, early.said)
+    until('the archive shows that the service has closed',
+          lambda: keeper('--service-stopped', ok=False).returncode == 0, 60 * MAX_LAG_MINUTES + 90)
 
 
 # ── The rehearsal ────────────────────────────────────────────────────────────
@@ -390,8 +425,6 @@ def everything_that_must_last():
     done(ask('PUT', f'/api/v1/workspaces/{WORKSPACE}/memberships/{uuid("2a2")}/role', 'admin-session', {'role': 'reader'}))
     done(ask('POST', f'/api/v1/organisations/{ORGANISATION}/memberships/{uuid("1a3")}/status', 'admin-session',
              {'action': 'revoke'}))
-    done(ask('POST', f'/api/v1/workspaces/{WORKSPACE}/sessions/{KEPT}/participants/{uuid("401")}/consent/withdraw',
-             'admin-session', {'expectedVersion': 1}))
     done(ask('PUT', f'/api/v1/workspaces/{WORKSPACE}/retention', 'admin-session', {'months': 12}))
     erasure = f'/api/v1/workspaces/{WORKSPACE}/retention/co_design_session/{ERASED}/erasure'
     plan = done(ask('GET', erasure, 'admin-session'))['plan']
@@ -407,12 +440,21 @@ def archive_outage():
     log(f'The archive cannot be reached for {MAX_LAG_MINUTES} minutes')
     check('until then people are served', ask('GET', '/api/v1/me', 'admin-session')[0] == 200)
     services('stop', 'archive')
+    withdrawal = ('POST', f'/api/v1/workspaces/{WORKSPACE}/sessions/{KEPT}/participants/{uuid("401")}/consent/withdraw',
+                  'admin-session', {'expectedVersion': 1})
+    status, body = ask(*withdrawal)
+    check('a withdrawal is in force at once', sql(
+        f"SELECT withdrawn_at IS NOT NULL FROM participant_consent_record WHERE id = '{uuid('601')}'") == 't')
+    check('and nobody is told that it is final', (status, body['error']['code']) == (
+        503, 'SECURITY_CHANGE_NOT_CONFIRMED'), body)
     until('the API closes', lambda: ask('GET', '/api/v1/me', 'admin-session')[0] == 503, 60 * MAX_LAG_MINUTES + 60)
     status, body = ask('GET', '/api/v1/me', 'admin-session')
     check('without the archive every request is refused', (status, body['error']['code']) == (503, 'ACCESS_RESTRICTED'))
     start('archive')
     until('the API opens again', lambda: ask('GET', '/api/v1/me', 'admin-session')[0] == 200)
     check('it opens again by itself once the archive answers', ready())
+    status, body = ask(*withdrawal)
+    check('and answers about the withdrawal again', status not in (0, 503), body)
 
 
 def rights_in_the_archive():
@@ -426,9 +468,18 @@ def rights_in_the_archive():
     check('it cannot shorten how long it is kept', shorter.returncode != 0)
     forced = store('rm', '--version-id', version, '--bypass', f'local/{first}', ok=False)
     check('not even the administrator can delete a version before its time', forced.returncode != 0, forced.stdout)
-    whole = operation('verify-archive', '--retention-days', str(RETENTION_DAYS), env=for_recovery())
-    check('verify-archive finds it whole and protected', json.loads(whole.stdout)['shortcomings'] == [], whole.said)
-    longer = operation('verify-archive', '--retention-days', str(RETENTION_DAYS + 1), env=for_recovery(), ok=False)
+    vouched = f'security/_checkpoints/{ENVIRONMENT}/{"9" * 12}-0.json'
+    for who, what in (('writer', 'the service'), ('recovery', 'whoever recovers it')):
+        refused = store('pipe', f'{who}/{vouched}', input='{}', ok=False)
+        check(f'{what} cannot make a checkpoint', refused.returncode != 0, refused.stdout)
+    refused = store('pipe', f'keeper/security/{ENVIRONMENT}/{"9" * 12}.json', input='{}', ok=False)
+    check('its keeper can add nothing but checkpoints', refused.returncode != 0, refused.stdout)
+    refused = store('rm', '--version-id', version, f'keeper/{first}', ok=False)
+    check('and can delete nothing either', refused.returncode != 0, refused.stdout)
+    whole = keeper()
+    check('its keeper finds it whole and protected, and hears from the service',
+          json.loads(whole.stdout)['shortcomings'] == [], whole.said)
+    longer = keeper(ok=False, days=RETENTION_DAYS + 1)
     check('and says so when backups are kept longer than it', 'has to be at least' in longer.said, longer.said)
 
 
@@ -442,13 +493,13 @@ def restore_dump(backup):
     in_image('api', 'node', 'node_modules/prisma/build/index.js', 'migrate', 'deploy')
 
 
-def refused_without_all_of_it(stopped):
+def refused_without_all_of_it():
     """Each of these must leave the restored database closed, and as it was."""
     [first, *_, last] = names = segments()
     before = sql('SELECT count(*) FROM identity_link')
 
     def refuses(what, why, env):
-        result = operation('recover-database', '--stopped-at', stopped, env=env, ok=False)
+        result = operation('recover-database', env=env, ok=False)
         check(what, result.returncode != 0 and why in result.said, result.said)
         closed = operation('check-database', ok=False)
         check('and the database stays closed and as it was',
@@ -466,12 +517,12 @@ def refused_without_all_of_it(stopped):
     known = int(sql('SELECT segment FROM security_journal_state'))
     for name in names[known:]:
         store('rm', '--versions', '--force', f'local/{cut}/{ENVIRONMENT}/{name}')
-    refuses('nor one that ends too early', 'stopped', for_recovery(cut))
+    refuses('nor one that ends too early', 'Something is missing', for_recovery(cut))
 
     changed = damaged_copy('changed')
     path = f'local/{changed}/{ENVIRONMENT}/{taken}'
     signed = store('cat', path).stdout
-    content = signed.replace(stopped[:4], '1999', 1)
+    content = signed.replace(ENVIRONMENT, 'rehearsal-other', 1)
     assert content != signed
     store('rm', '--versions', '--force', path)
     store('pipe', path, input=content)
@@ -511,8 +562,8 @@ def nothing_came_back(how):
     check(f'{how}: nobody is signed in', one('NOT EXISTS (SELECT 1 FROM auth_session)'))
 
 
-def recover(how, stopped):
-    said = json.loads(operation('recover-database', '--stopped-at', stopped, env=for_recovery()).stdout)
+def recover(how):
+    said = json.loads(operation('recover-database', env=for_recovery()).stdout)
     log(f'recovered: {json.dumps(said)}')
     nothing_came_back(how)
     start_api()
@@ -537,6 +588,53 @@ def graph_after(how):
     status, body = search_graph()
     check(f'{how}: and the API reads it again', status == 200, body)
     start('graph-projector')
+
+
+def host_lost_at_once():
+    log('The host is lost the moment somebody was told that it is done')
+    third = uuid('303')
+    sql(f"""INSERT INTO co_design_session SELECT (r).* FROM (SELECT jsonb_populate_record(s, jsonb_build_object('id', '{third}')) r
+              FROM co_design_session s WHERE id = '{KEPT}') x;
+            INSERT INTO session_participant SELECT (r).* FROM (SELECT jsonb_populate_record(s, jsonb_build_object(
+              'id', '{uuid("403")}', 'session_id', '{third}', 'withdrawn_at', NULL, 'consent_status_summary', 'granted')) r
+              FROM session_participant s WHERE id = '{uuid("401")}') x;
+            INSERT INTO participant_consent_record SELECT (r).* FROM (SELECT jsonb_populate_record(s, jsonb_build_object(
+              'id', '{uuid("603")}', 'session_id', '{third}', 'participant_id', '{uuid("403")}', 'withdrawn_at', NULL,
+              'withdrawal_reason', NULL, 'version', 1)) r FROM participant_consent_record s WHERE id = '{uuid("601")}') x""")
+    backup = place.folder / 'before-the-loss.dump'
+    backup.write_bytes(services('exec', '-T', 'postgres', 'pg_dump', '-Fc', '-U', 'witness', '-d', 'witness',
+                                stdin=subprocess.DEVNULL, text=False).stdout)
+    done(ask('PUT', f'/api/v1/workspaces/{WORKSPACE}/retention', 'fresh-session', {'months': 12}))
+    erasure = f'/api/v1/workspaces/{WORKSPACE}/retention/co_design_session/{KEPT}/erasure'
+    plan = done(ask('GET', erasure, 'fresh-session'))['plan']
+    containers = [services('ps', '-q', name).stdout.strip() for name in ('api', 'postgres')]
+
+    answers = [
+        ask('POST', f'/api/v1/organisations/{ORGANISATION}/memberships/{uuid("1a2")}/status', 'fresh-session',
+            {'action': 'revoke'}),
+        ask('POST', f'/api/v1/workspaces/{WORKSPACE}/sessions/{third}/participants/{uuid("403")}/consent/withdraw',
+            'fresh-session', {'expectedVersion': 1}),
+        ask('POST', erasure, 'fresh-session', {'plan': plan}),
+    ]
+    run([place.docker, 'kill', '--signal', 'KILL', *containers])
+    check('a revocation, a withdrawal and an erasure were each said to be done',
+          all(status == 200 for status, _ in answers), answers)
+    services('rm', '-f', '-s', 'api', 'postgres', 'graph-projector')
+    run([place.docker, 'volume', 'rm', f'{PROJECT}_postgres-data'])
+    check('nothing is left of that database', run(
+        [place.docker, 'volume', 'inspect', f'{PROJECT}_postgres-data'], ok=False).returncode != 0)
+
+    start_database()
+    restore_dump(backup)
+    last_checkpoint('lost host')
+    operation('recover-database', env=for_recovery())
+    for what, statement in (
+        ('the revocation', f"(SELECT state FROM organisation_membership WHERE id = '{uuid('1a2')}') = 'revoked'"),
+        ('the withdrawal', f"(SELECT withdrawn_at IS NOT NULL FROM participant_consent_record WHERE id = '{uuid('603')}')"),
+        ('the erasure', f"NOT EXISTS (SELECT 1 FROM co_design_session WHERE id = '{KEPT}')"),
+    ):
+        check(f'lost host: {what} is in force', sql(f'SELECT {statement}') == 't')
+    start_api()
 
 
 def main():
@@ -565,7 +663,6 @@ def main():
 
     log('The backup from before all that is restored')
     services('stop', 'api')
-    stopped = datetime.now(timezone.utc).isoformat()
     restore_dump(backup)
     refused, said = refuses_to_start('not settled')
     check('the API does not start on a restored backup', refused, said)
@@ -573,13 +670,13 @@ def main():
     check('it cannot be enrolled as if it were new', 'enrolled before' in again.said, again.said)
     stuck = in_image('graph-projector', 'node', 'dist/rebuild.js', ok=False)
     check('the graph is not rebuilt from it', stuck.returncode != 0 and 'refused' in stuck.stderr, stuck.stderr)
-    refused_without_all_of_it(stopped)
-    recover('restored backup', stopped)
+    last_checkpoint('restored backup')
+    refused_without_all_of_it()
+    recover('restored backup')
     graph_after('restored backup')
 
     log('The disk is put back as it was, seal and all')
     services('stop', 'api', 'graph-projector')
-    stopped = datetime.now(timezone.utc).isoformat()
     snapshot(f'{PROJECT}_snapshot', f'{PROJECT}_postgres-data')
     start_database()
     check('it has the removed sign-in again, and looks settled', sql(
@@ -591,10 +688,12 @@ def main():
     check('the API asks the archive, finds that it is old, and does not start', refused, said)
     closed = operation('check-database', ok=False)
     check('and it stays closed', closed.returncode != 0, closed.said)
-    recover('old disk', stopped)
+    last_checkpoint('old disk')
+    recover('old disk')
 
-    whole = operation('verify-archive', '--retention-days', str(RETENTION_DAYS), env=for_recovery())
-    check('after both, the archive is still one whole history', json.loads(whole.stdout)['shortcomings'] == [], whole.said)
+    host_lost_at_once()
+    whole = keeper()
+    check('after all three, the archive is still one whole history', json.loads(whole.stdout)['shortcomings'] == [], whole.said)
 
 
 if __name__ == '__main__':

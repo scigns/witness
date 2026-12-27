@@ -4,7 +4,7 @@ export const SESSION_ID = '99999999-9999-4999-8999-999999999999';
 export const ONE_SIGN_IN = {
   authSession: {
     findFirst: async ({ where }: { where: { id: string } }) =>
-      where.id === SESSION_ID ? { identityLink: null } : null,
+      where.id === SESSION_ID ? { identityLink: null, user: { personalSignInLostAt: null } } : null,
   },
   identityLink: { count: async () => 0, findMany: async () => [] },
   accountAddress: { findUnique: async () => null },

@@ -4,7 +4,9 @@
  *
  * Only that. Where the journal ends with somebody having more than the backup
  * gives them, the backup stands and they are given it again by a person. Where
- * a restriction can only be told in part, the stricter reading is taken.
+ * a restriction can only be told in part, the stricter reading is taken, and
+ * where neither the backup nor the journal is the lesser, what it was about is
+ * withheld until somebody with the authority to has looked at it.
  */
 
 import type { Prisma } from '@prisma/client';
@@ -22,6 +24,7 @@ import {
 } from '@witness/domain';
 
 import { settleAddresses } from '../infrastructure/addresses.helper.js';
+import { permissionsOf } from '../authz/role-resolution.service.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
 import { planErasure } from '../retention/erasure-plan.js';
@@ -50,9 +53,24 @@ export const DETAIL = {
     domain_hash: maybe,
     recorded_at: at,
   }),
+  sign_in: z.object({
+    user_id: text,
+    provider: text,
+    provider_subject: text,
+    personal: z.boolean(),
+    institutional: z.boolean(),
+    email_confirmed: z.boolean(),
+  }),
   account: z.object({ account_state: text }),
-  organisation_membership: z.object({ state: text }),
-  workspace_membership: z.object({ state: text, expires_at: maybeAt }),
+  organisation_membership: z.object({ state: text, identity_link_id: maybe }),
+  workspace_membership: z.object({
+    workspace_id: text,
+    user_id: text,
+    affiliation_type: maybe,
+    state: text,
+    expires_at: maybeAt,
+    identity_link_id: maybe,
+  }),
   role: z.object({ role: text }),
   workspace: z.object({ status: text }),
   session_hold: z.object({ retention_hold_reason: z.boolean() }),
@@ -245,6 +263,77 @@ export async function removeSignIns(
   return count;
 }
 
+/** Accounts with a personal sign-in, before any is taken off again. */
+export async function withPersonalSignIn(tx: Tx): Promise<string[]> {
+  const links = await tx.identityLink.findMany({
+    where: { personal: true },
+    distinct: ['userId'],
+    select: { userId: true },
+  });
+  return links.map(({ userId }) => userId);
+}
+
+/**
+ * What the remaining sign-ins are, as it was written down: provided by an
+ * organisation, or with an address nobody vouches for now. Neither is undone.
+ *
+ * Which one is personal decides what all the others reach, so that has to be as
+ * it was too. A sign-in the backup has is personal again if it was. One added
+ * after the backup is gone, and then the account is marked: the rest stay as
+ * limited as they were beside it, and none of them can take its place.
+ */
+export async function reclassifySignIns(
+  tx: Tx,
+  changes: Changes,
+  hadPersonal: readonly string[],
+  actor: Actor,
+  now: Date,
+): Promise<{ readonly changed: number; readonly personalLost: number }> {
+  const note = noting(tx, actor, now);
+  for (const { subject: id, detail } of changes.last('sign_in')) {
+    if (detail === null) continue;
+    const row = await tx.identityLink.findUnique({ where: { id } });
+    if (row === null || row.userId !== detail.user_id) continue;
+    const institutional = row.institutional || detail.institutional;
+    const data = {
+      institutional,
+      personal: detail.personal && (row.personal || !institutional),
+      emailConfirmed: row.emailConfirmed && detail.email_confirmed,
+    };
+    if (
+      data.institutional === row.institutional &&
+      data.personal === row.personal &&
+      data.emailConfirmed === row.emailConfirmed
+    ) {
+      continue;
+    }
+    await tx.identityLink.update({ where: { id }, data });
+    await note('user', row.userId, {
+      signIn: id,
+      personal: String(data.personal),
+      institutional: String(data.institutional),
+      addressWithheld: String(!data.emailConfirmed),
+    });
+  }
+  const everPersonal = new Set([
+    ...hadPersonal,
+    ...changes.all('sign_in').flatMap((one) => (one.personal ? [one.user_id] : [])),
+  ]);
+  const lost = await tx.user.findMany({
+    where: {
+      id: { in: [...everPersonal] },
+      personalSignInLostAt: null,
+      identityLinks: { none: { personal: true } },
+    },
+    select: { id: true },
+  });
+  for (const { id } of lost) {
+    await tx.user.update({ where: { id }, data: { personalSignInLostAt: now } });
+    await note('user', id, { personalSignIn: 'lost' });
+  }
+  return { changed: note.count() - lost.length, personalLost: lost.length };
+}
+
 /** Carried out again, by nobody's decision but the one that was made then. */
 export async function repeatErasures(
   tx: Tx,
@@ -278,16 +367,19 @@ export async function repeatErasures(
   return count;
 }
 
-const ROLE_RANK: Readonly<Record<string, number>> = {
-  reader: 0,
-  participant: 0,
-  contributor: 1,
-  reviewer: 1,
-  facilitator: 2,
-  steward: 2,
-  billing_manager: 2,
-  admin: 3,
-};
+/**
+ * Which of two roles a person is left with: the one that permits nothing the
+ * other does not. `null` when each permits something of its own.
+ */
+export function lesserRole(restored: string, recorded: string, scopeType: string): string | null {
+  const [had, has] = [permissionsOf(restored, scopeType), permissionsOf(recorded, scopeType)];
+  if (had === null || has === null) return null;
+  const within = (one: ReadonlySet<string>, other: ReadonlySet<string>) =>
+    [...one].every((permission) => other.has(permission));
+  if (within(has, had)) return recorded;
+  return within(had, has) ? restored : null;
+}
+
 const ATTRIBUTION = ['attributed', 'pseudonymous', 'anonymous'];
 const stricter = (order: readonly string[], one: string, other: string): string =>
   order.indexOf(one) > order.indexOf(other) ? one : other;
@@ -297,13 +389,27 @@ const earliest = (one: Date | null, other: string | null): Date | null => {
   return one === null || then < one ? then : one;
 };
 
-/** Accounts, memberships and roles. Returns how many lost something. */
+/**
+ * Which sign-in a membership was given to last, if the account still has it.
+ * Otherwise none: a sign-in that reaches only what it was given does not reach
+ * that, so this never opens anything.
+ */
+async function bindingOf(tx: Tx, userId: string, signInId: string | null): Promise<string | null> {
+  if (signInId === null) return null;
+  const link = await tx.identityLink.findFirst({
+    where: { id: signInId, userId },
+    select: { id: true },
+  });
+  return link?.id ?? null;
+}
+
+/** Accounts, memberships and roles. */
 export async function reduceAccess(
   tx: Tx,
   changes: Changes,
   actor: Actor,
   now: Date,
-): Promise<number> {
+): Promise<{ readonly reduced: number; readonly rolesWithheld: number }> {
   const note = noting(tx, actor, now);
   for (const { subject: id, detail } of changes.last('account')) {
     const state = detail?.account_state ?? '';
@@ -315,42 +421,99 @@ export async function reduceAccess(
     if (count > 0) await note('user', id, { accountState: state });
   }
   for (const { subject: id, detail } of changes.last('organisation_membership')) {
-    const state = detail?.state ?? 'revoked';
-    if (!NOT_USABLE.includes(state)) continue;
-    const { count } = await tx.organisationMembership.updateMany({
-      where: { id, state: { notIn: [state, 'revoked'] } },
-      data: { state, updatedAt: now },
-    });
-    if (count > 0) await note('organisation_membership', id, { state });
-  }
-  for (const { subject: id, detail } of changes.last('workspace_membership')) {
-    const row = await tx.workspaceMembership.findUnique({ where: { id } });
+    const row = await tx.organisationMembership.findUnique({ where: { id } });
     if (row === null) continue;
     const said = detail?.state ?? 'revoked';
     const state = NOT_USABLE.includes(said) && row.state !== 'revoked' ? said : row.state;
+    const identityLinkId =
+      detail === null
+        ? row.identityLinkId
+        : await bindingOf(tx, row.userId, detail.identity_link_id);
+    if (state === row.state && identityLinkId === row.identityLinkId) continue;
+    await tx.organisationMembership.update({
+      where: { id },
+      data: { state, identityLinkId, updatedAt: now },
+    });
+    await note('organisation_membership', id, { state, signIn: identityLinkId ?? 'none' });
+  }
+  for (const { subject: id, detail } of changes.last('workspace_membership')) {
+    const row = await tx.workspaceMembership.findUnique({ where: { id } });
+    if (row === null) {
+      if (detail !== null) await closeWorkspace(tx, id, detail, note, now);
+      continue;
+    }
+    const said = detail?.state ?? 'revoked';
+    const state = NOT_USABLE.includes(said) && row.state !== 'revoked' ? said : row.state;
     const expiresAt = earliest(row.expiresAt, detail?.expires_at ?? null);
-    if (state === row.state && expiresAt?.getTime() === row.expiresAt?.getTime()) continue;
+    const identityLinkId =
+      detail === null
+        ? row.identityLinkId
+        : await bindingOf(tx, row.userId, detail.identity_link_id);
+    if (
+      state === row.state &&
+      expiresAt?.getTime() === row.expiresAt?.getTime() &&
+      identityLinkId === row.identityLinkId
+    ) {
+      continue;
+    }
     await tx.workspaceMembership.update({
       where: { id },
-      data: { state, expiresAt, updatedAt: now },
+      data: { state, expiresAt, identityLinkId, updatedAt: now },
     });
-    await note('workspace_membership', id, { state });
+    await note('workspace_membership', id, { state, signIn: identityLinkId ?? 'none' });
   }
+  let rolesWithheld = 0;
   for (const { subject: id, detail } of changes.last('role')) {
     const row = await tx.roleAssignment.findUnique({ where: { id } });
     if (row === null || row.role === detail?.role) continue;
-    if (detail === null) {
-      await tx.roleAssignment.delete({ where: { id } });
-      await note('role_assignment', id, { role: 'none' });
-    } else if ((ROLE_RANK[detail.role] ?? 0) <= (ROLE_RANK[row.role] ?? 0)) {
-      await tx.roleAssignment.update({
-        where: { id },
-        data: { role: detail.role, updatedAt: now },
-      });
-      await note('role_assignment', id, { role: detail.role });
+    const role = detail === null ? null : lesserRole(row.role, detail.role, row.scopeType);
+    if (role === row.role) continue;
+    if (role !== null) {
+      await tx.roleAssignment.update({ where: { id }, data: { role, updatedAt: now } });
+      await note('role_assignment', id, { role });
+      continue;
     }
+    await tx.roleAssignment.delete({ where: { id } });
+    if (detail !== null) rolesWithheld += 1;
+    await note('role_assignment', id, {
+      role: 'none',
+      userId: row.userId,
+      // Both, for whoever decides which of them it should be.
+      ...(detail === null ? {} : { withheld: 'review', restored: row.role, recorded: detail.role }),
+    });
   }
-  return note.count();
+  return { reduced: note.count(), rolesWithheld };
+}
+
+/**
+ * A membership made after the backup that ended, or was to end. Without it, a
+ * colleague would have again what they inherit from the organisation. Suspended
+ * also where it had not ended yet: an administrator can lift that.
+ */
+async function closeWorkspace(
+  tx: Tx,
+  id: string,
+  detail: Detail<'workspace_membership'>,
+  note: Note,
+  now: Date,
+): Promise<void> {
+  const { workspace_id: workspaceId, user_id: userId } = detail;
+  if (!NOT_USABLE.includes(detail.state) && detail.expires_at === null) return;
+  const inherits = await tx.workspace.count({
+    where: { id: workspaceId, organisation: { memberships: { some: { userId } } } },
+  });
+  const other = await tx.workspaceMembership.count({ where: { workspaceId, userId } });
+  if (inherits === 0 || other > 0) return;
+  const state = NOT_USABLE.includes(detail.state) ? detail.state : 'suspended';
+  await tx.workspaceMembership.create({
+    data: {
+      ...{ id, workspaceId, userId, state, createdAt: now, updatedAt: now },
+      affiliationType: detail.affiliation_type,
+      expiresAt: earliest(null, detail.expires_at),
+      identityLinkId: await bindingOf(tx, userId, detail.identity_link_id),
+    },
+  });
+  await note('workspace_membership', id, { state, made: 'after_the_backup' });
 }
 
 /** Programs, holds, consent and knowledge. Returns how many were restricted again. */

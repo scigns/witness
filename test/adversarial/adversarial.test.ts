@@ -130,6 +130,10 @@ describe('ATTACK — smuggle an external model provider past the sovereign profi
     WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: generateKeyPairSync('ed25519')
       .privateKey.export({ format: 'der', type: 'pkcs8' })
       .toString('base64'),
+    WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: generateKeyPairSync('ed25519')
+      .publicKey.export({ format: 'der', type: 'spki' })
+      .toString('base64'),
+    WITNESS_OPERATOR_ALERT_EMAIL: 'operator@witness.invalid',
   };
 
   it('cannot use the base URL alone as a side channel', () => {

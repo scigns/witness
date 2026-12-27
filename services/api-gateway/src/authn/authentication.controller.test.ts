@@ -8,6 +8,7 @@
 import { ForbiddenException, UnauthorizedException, BadRequestException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { SecurityJournalService } from '../security-journal/security-journal.service.js';
 import type { WitnessConfig } from '@witness/config';
 
 import { AuthenticationController, CurrentUserController } from './authentication.controller.js';
@@ -31,6 +32,9 @@ function fakeSessions(result: SessionLookupResult) {
     resolveSession: vi.fn().mockResolvedValue(result),
   } as unknown as SessionService;
 }
+
+/** As in development, where there is no archive to wait for. */
+const NO_JOURNAL = { position: async () => null } as unknown as SecurityJournalService;
 
 describe('CurrentUserController — error mapping', () => {
   it('UNAUTHENTICATED when no Authorization header is present', async () => {
@@ -189,6 +193,7 @@ describe('AuthenticationController — dev-idp/authorize redirect_uri validation
       {} as AuthenticationService,
       identityProvider as unknown as IdentityProviderPort,
       config,
+      NO_JOURNAL,
     );
   }
 
@@ -237,6 +242,32 @@ describe('AuthenticationController — dev-idp/authorize redirect_uri validation
 });
 
 describe('AuthenticationController — independent application callback', () => {
+  it.each([
+    ['is told that it is added once the archive has that', true, 'added'],
+    ['is not told that before', false, 'not_final'],
+  ])('somebody who added a sign-in %s', async (_, confirmed, result) => {
+    const journal = {
+      position: vi.fn().mockResolvedValueOnce(4n).mockResolvedValue(6n),
+      confirm: vi.fn().mockResolvedValue(confirmed),
+    };
+    const returnPath = '/profile?signIn=added';
+    const controller = new AuthenticationController(
+      {
+        handleCallback: async () => ({ token: null, returnPath }),
+      } as unknown as AuthenticationService,
+      {} as IdentityProviderPort,
+      { webBaseUrl: 'https://app.buildwithwitness.com/', profile: 'hybrid' } as WitnessConfig,
+      journal as unknown as SecurityJournalService,
+    );
+    const response = { redirect: vi.fn() } as never;
+    await controller.callback('code', 'state', fakeRequest(undefined), response);
+    expect(journal.confirm).toHaveBeenCalledWith(6n);
+    expect(response.redirect).toHaveBeenCalledWith(
+      302,
+      `https://app.buildwithwitness.com/profile?signIn=${result}`,
+    );
+  });
+
   it('returns a successful OIDC callback to the configured root-host application', async () => {
     const authentication = {
       handleCallback: vi.fn().mockResolvedValue({
@@ -252,6 +283,7 @@ describe('AuthenticationController — independent application callback', () => 
         webBaseUrl: 'https://app.buildwithwitness.com/',
         profile: 'hybrid',
       } as WitnessConfig,
+      NO_JOURNAL,
     );
 
     await controller.callback('oidc-code', 'oidc-state', fakeRequest(undefined), response);
@@ -276,6 +308,7 @@ describe('AuthenticationController — independent application callback', () => 
       { signOut } as unknown as AuthenticationService,
       {} as IdentityProviderPort,
       { profile: 'hybrid' } as WitnessConfig,
+      NO_JOURNAL,
     );
     const response = { clearCookie: vi.fn() } as never;
 

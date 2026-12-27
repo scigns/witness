@@ -107,6 +107,7 @@ const schema = z.object({
   KEYCLOAK_SMTP_REPLY_TO: z.string().optional().default('support@buildwithwitness.com'),
   KEYCLOAK_SMTP_USER: z.string().optional().default(''),
   KEYCLOAK_SMTP_PASSWORD: z.string().optional().default(''),
+  WITNESS_OPERATOR_ALERT_EMAIL: z.string().optional().default(''),
   KEYCLOAK_SMTP_STARTTLS: booleanishDefault('true'),
   KEYCLOAK_SMTP_SSL: booleanishDefault('false'),
 
@@ -220,6 +221,8 @@ export interface WitnessConfig {
     readonly starttls: boolean;
     readonly ssl: boolean;
   };
+  /** Who is told when Witness closes itself. Null only in the development profile. */
+  readonly operatorAlertEmail: string | null;
   readonly maxEvidenceAttachmentMb: number;
   readonly localLlmUrl: string;
   readonly localLlmModel: string;
@@ -527,6 +530,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WitnessConfig 
       ? { config: null, problems: [] }
       : readSecurityArchive(env, value.WITNESS_DEPLOYMENT_PROFILE);
   problems.push(...archive.problems);
+  const alertEmail = value.WITNESS_OPERATOR_ALERT_EMAIL.trim();
+  if (value.WITNESS_DEPLOYMENT_PROFILE !== 'development' && alertEmail === '') {
+    problems.push(
+      'WITNESS_OPERATOR_ALERT_EMAIL must be set outside development: Witness closes itself when ' +
+        'it cannot vouch for its database, and somebody has to hear of it.',
+    );
+  } else if (alertEmail !== '' && !/^[^\s@,;]+@[^\s@,;]+$/u.test(alertEmail)) {
+    problems.push('WITNESS_OPERATOR_ALERT_EMAIL is not one email address.');
+  }
   if (recoveryCredentials(env) !== null) {
     problems.push(
       'WITNESS_SECURITY_ARCHIVE_RECOVERY_… is set for the running service. Those credentials are ' +
@@ -665,6 +677,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WitnessConfig 
       forcePathStyle: value.S3_FORCE_PATH_STYLE,
       serverSideEncryption: value.S3_SERVER_SIDE_ENCRYPTION,
     },
+    operatorAlertEmail: alertEmail === '' ? null : alertEmail,
     securityArchive: archive.config,
     billingProfile:
       value.BILLING_LEGAL_NAME.trim() === '' && !billingConfigured

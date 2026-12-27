@@ -819,9 +819,11 @@ export class AuthenticationService {
           ? 'open'
           : reach.lapsed
             ? 'verify_personal_address'
-            : reach.limited
-              ? 'use_personal_sign_in'
-              : 'set_up_personal_sign_in',
+            : reach.lost
+              ? 'personal_sign_in_lost'
+              : reach.limited
+                ? 'use_personal_sign_in'
+                : 'set_up_personal_sign_in',
         addresses,
         bio: user.bio,
         accountState: user.accountState as AccountState,

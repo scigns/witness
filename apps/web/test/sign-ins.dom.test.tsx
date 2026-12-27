@@ -31,10 +31,11 @@ const work = {
 };
 
 const show = (
-  given: Omit<SignInsView, 'mayConfirmPersonal' | 'mayAddWork'> & Partial<SignInsView>,
+  given: Omit<SignInsView, 'mayConfirmPersonal' | 'mayAddWork' | 'personalLost'> &
+    Partial<SignInsView>,
   search = '',
 ) => {
-  const view = { mayConfirmPersonal: false, mayAddWork: true, ...given };
+  const view = { mayConfirmPersonal: false, mayAddWork: true, personalLost: false, ...given };
   window.history.replaceState(null, '', `/profile${search}`);
   vi.spyOn(authApi, 'signIns').mockResolvedValue(view);
   render(<SignIns />);
@@ -91,6 +92,13 @@ describe('sign-ins', () => {
     ];
     show({ signIns, confirmed: true, readOnly: true });
     await screen.findByText(/sign in with your personal sign-in/u);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('says so when the personal one was lost in a restoration, and offers nothing instead', async () => {
+    const signIns = [{ ...work, current: true }];
+    show({ signIns, confirmed: true, readOnly: true, personalLost: true });
+    await screen.findByText(/was lost when Witness was restored/u);
     expect(screen.queryByRole('button')).toBeNull();
   });
 

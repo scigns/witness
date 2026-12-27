@@ -99,22 +99,51 @@ CREATE CONSTRAINT TRIGGER "journal_former_work_address" AFTER INSERT ON "former_
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
   EXECUTE FUNCTION "journal_change"('work_address', 'user_id', 'mailbox_hash', 'domain_hash', 'recorded_at');
 
--- Accounts, memberships and roles.
+-- What each sign-in is: an owner's own, an organisation's, or neither yet, and
+-- whether its address is vouched for. Its identity at the provider goes with it,
+-- or nobody could tell later which one was lost with the database.
+CREATE CONSTRAINT TRIGGER "journal_sign_in_added" AFTER INSERT ON "identity_link"
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+  EXECUTE FUNCTION "journal_change"('sign_in', 'user_id', 'provider', 'provider_subject', 'personal', 'institutional', 'email_confirmed');
+CREATE CONSTRAINT TRIGGER "journal_sign_in" AFTER UPDATE ON "identity_link"
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+  WHEN (OLD."user_id" IS DISTINCT FROM NEW."user_id"
+     OR OLD."personal" IS DISTINCT FROM NEW."personal"
+     OR OLD."institutional" IS DISTINCT FROM NEW."institutional"
+     OR OLD."email_confirmed" IS DISTINCT FROM NEW."email_confirmed")
+  EXECUTE FUNCTION "journal_change"('sign_in', 'user_id', 'provider', 'provider_subject', 'personal', 'institutional', 'email_confirmed');
+CREATE CONSTRAINT TRIGGER "journal_sign_in_gone" AFTER DELETE ON "identity_link"
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+  EXECUTE FUNCTION "journal_change"('sign_in');
+
+-- Set by a recovery, for an account whose own personal sign-in was lost with the
+-- database. Its other sign-ins reach no more than they did beside that one.
+ALTER TABLE "witness_user" ADD COLUMN "personal_sign_in_lost_at" TIMESTAMPTZ(6);
+
+-- Accounts, memberships and roles, and which sign-in a membership was given to.
 CREATE CONSTRAINT TRIGGER "journal_account" AFTER UPDATE ON "witness_user"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
   WHEN (OLD."account_state" IS DISTINCT FROM NEW."account_state")
   EXECUTE FUNCTION "journal_change"('account', 'account_state');
 CREATE CONSTRAINT TRIGGER "journal_organisation_membership" AFTER UPDATE ON "organisation_membership"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-  WHEN (OLD."state" IS DISTINCT FROM NEW."state")
-  EXECUTE FUNCTION "journal_change"('organisation_membership', 'state');
+  WHEN (OLD."state" IS DISTINCT FROM NEW."state"
+     OR OLD."identity_link_id" IS DISTINCT FROM NEW."identity_link_id")
+  EXECUTE FUNCTION "journal_change"('organisation_membership', 'state', 'identity_link_id');
 CREATE CONSTRAINT TRIGGER "journal_organisation_membership_gone" AFTER DELETE ON "organisation_membership"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
   EXECUTE FUNCTION "journal_change"('organisation_membership');
+-- One that restricts somebody closes the workspace to what they inherit from the
+-- organisation, so it has to be known even where the backup has none of it.
+CREATE CONSTRAINT TRIGGER "journal_workspace_membership_added" AFTER INSERT ON "workspace_membership"
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+  WHEN (NEW."expires_at" IS NOT NULL OR NEW."state" IN ('suspended', 'revoked'))
+  EXECUTE FUNCTION "journal_change"('workspace_membership', 'workspace_id', 'user_id', 'affiliation_type', 'state', 'expires_at', 'identity_link_id');
 CREATE CONSTRAINT TRIGGER "journal_workspace_membership" AFTER UPDATE ON "workspace_membership"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-  WHEN (OLD."state" IS DISTINCT FROM NEW."state" OR OLD."expires_at" IS DISTINCT FROM NEW."expires_at")
-  EXECUTE FUNCTION "journal_change"('workspace_membership', 'state', 'expires_at');
+  WHEN (OLD."state" IS DISTINCT FROM NEW."state" OR OLD."expires_at" IS DISTINCT FROM NEW."expires_at"
+     OR OLD."identity_link_id" IS DISTINCT FROM NEW."identity_link_id")
+  EXECUTE FUNCTION "journal_change"('workspace_membership', 'workspace_id', 'user_id', 'affiliation_type', 'state', 'expires_at', 'identity_link_id');
 CREATE CONSTRAINT TRIGGER "journal_workspace_membership_gone" AFTER DELETE ON "workspace_membership"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
   EXECUTE FUNCTION "journal_change"('workspace_membership');

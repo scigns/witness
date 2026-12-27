@@ -10,8 +10,6 @@
 import type { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 
-import type { SecurityArchiveConfig } from '@witness/config';
-
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import {
@@ -21,7 +19,7 @@ import {
 } from '../infrastructure/database-checks.js';
 import type { ArchiveWriter } from '../security-journal/archive.port.js';
 import { EvidenceRefusedError } from '../security-journal/segment.js';
-import { lockJournal, shipAll } from '../security-journal/ship.js';
+import { lockJournal, shipAll, type ShipConfig } from '../security-journal/ship.js';
 
 export interface Enrolment {
   readonly accounts: number;
@@ -41,7 +39,7 @@ export async function describeForEnrolment(db: PrismaClient): Promise<Enrolment>
 export async function enrolDatabase(
   db: PrismaClient,
   archive: ArchiveWriter,
-  config: Pick<SecurityArchiveConfig, 'environment' | 'signingKey'>,
+  config: ShipConfig,
   confirmed: string,
 ): Promise<Enrolment> {
   const problems = await migrationProblems(db);

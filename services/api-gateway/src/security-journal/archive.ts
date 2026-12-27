@@ -1,4 +1,4 @@
-import type { SecurityArchiveConfig } from '@witness/config';
+import type { ArchiveInspectionConfig, SecurityArchiveConfig } from '@witness/config';
 import { recoveryCredentials } from '@witness/config';
 
 import type { ArchiveReader, ArchiveWriter } from './archive.port.js';
@@ -7,6 +7,11 @@ import { S3Archive } from './s3-archive.js';
 import { EvidenceRefusedError } from './segment.js';
 
 export function archiveWriter({ target }: SecurityArchiveConfig): ArchiveWriter {
+  return target.kind === 's3' ? new S3Archive(target) : new DirectoryArchive(target.path);
+}
+
+/** For whoever looks after the archive. They may add checkpoints, and no segment. */
+export function archiveInspector({ target }: ArchiveInspectionConfig) {
   return target.kind === 's3' ? new S3Archive(target) : new DirectoryArchive(target.path);
 }
 

@@ -17,6 +17,8 @@ export interface ArchivedItem {
   readonly name: string;
   /** More than one means that something was written over, or marked as deleted. */
   readonly versions: number;
+  /** When it was last written, by the store's own clock. */
+  readonly storedAt: Date;
 }
 
 /** What only a recovery or an inspection may do, with its own credentials. */

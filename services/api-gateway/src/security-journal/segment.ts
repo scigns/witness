@@ -26,6 +26,8 @@ const segmentSchema = z
     number: count.min(1),
     previous: hash,
     at: z.string().datetime(),
+    /** How long the service that sent this goes on answering without sending another. */
+    maxLagMinutes: count.min(1),
     /** The last entry there was, whether or not it is in here. */
     head: z.object({ sequence: count, hash }).strict(),
     entries: z.array(entrySchema),
@@ -53,13 +55,16 @@ export const hashOfEntry = (sequence: number, previous: string, body: string) =>
 export const hashOfSegment = (text: string) =>
   sha256(envelopeSchema.parse(JSON.parse(text)).payload);
 
-export function signSegment(segment: Segment, signingKey: string): string {
+export const signSegment = (segment: Segment, signingKey: string) => signed(segment, signingKey);
+
+/** An envelope around exactly the text that was signed. */
+export function signed(content: object, signingKey: string): string {
   const key = createPrivateKey({
     key: Buffer.from(signingKey, 'base64'),
     format: 'der',
     type: 'pkcs8',
   });
-  const payload = JSON.stringify(segment);
+  const payload = JSON.stringify(content);
   const signature = sign(null, Buffer.from(payload), key).toString('base64');
   return JSON.stringify({ payload, signature });
 }
@@ -68,6 +73,16 @@ function trusted(keys: readonly string[]): KeyObject[] {
   return keys.map((key) =>
     createPublicKey({ key: Buffer.from(key, 'base64'), format: 'der', type: 'spki' }),
   );
+}
+
+/** What is in it, if one of these keys signed it. Throws otherwise, saying nothing of use. */
+export function openSigned(text: string, trustedKeys: readonly string[]): unknown {
+  const { payload, signature } = envelopeSchema.parse(JSON.parse(text));
+  const genuine = trusted(trustedKeys).some((key) =>
+    verify(null, Buffer.from(payload), key, Buffer.from(signature, 'base64')),
+  );
+  if (!genuine) throw new Error('unsigned');
+  return JSON.parse(payload);
 }
 
 /** Throws unless it is whole, signed by a trusted key, and the one that was asked for. */
@@ -79,12 +94,7 @@ export function openSegment(
   const which = `Segment ${expected.number} of the archive`;
   let segment: Segment;
   try {
-    const { payload, signature } = envelopeSchema.parse(JSON.parse(text));
-    const signed = trusted(trustedKeys).some((key) =>
-      verify(null, Buffer.from(payload), key, Buffer.from(signature, 'base64')),
-    );
-    if (!signed) throw new Error('unsigned');
-    segment = segmentSchema.parse(JSON.parse(payload));
+    segment = segmentSchema.parse(openSigned(text, trustedKeys));
   } catch {
     throw new EvidenceRefusedError(`${which} is damaged, or is not signed by a trusted key.`);
   }

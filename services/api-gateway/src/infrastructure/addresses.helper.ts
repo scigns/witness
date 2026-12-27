@@ -43,7 +43,12 @@ async function addressesOf(tx: Tx, where: Prisma.IdentityLinkWhereInput): Promis
 export async function notificationAddress(tx: Tx, userId: string): Promise<string | null> {
   const user = await tx.user.findUnique({
     where: { id: userId },
-    select: { email: true, notificationEmail: true, accountState: true },
+    select: {
+      email: true,
+      notificationEmail: true,
+      accountState: true,
+      personalSignInLostAt: true,
+    },
   });
   if (user === null) return null;
   // Invited and never signed in: an administrator gave this address for them.
@@ -51,6 +56,7 @@ export async function notificationAddress(tx: Tx, userId: string): Promise<strin
   const current = await verifiedAddresses(tx, userId);
   if (user.notificationEmail === null) {
     // It went with a personal sign-in's address, and work is not to stand in.
+    if (user.personalSignInLostAt != null) return null;
     const lapsed = { userId, personal: true, email: null };
     if ((await tx.identityLink.count({ where: lapsed })) > 0) return null;
   }

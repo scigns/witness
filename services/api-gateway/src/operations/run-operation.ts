@@ -2,7 +2,12 @@
 
 import { PrismaClient } from '@prisma/client';
 
-import { readSecurityArchive, type SecurityArchiveConfig } from '@witness/config';
+import {
+  readArchiveInspection,
+  readSecurityArchive,
+  type ArchiveInspectionConfig,
+  type SecurityArchiveConfig,
+} from '@witness/config';
 
 import { DatabaseNotUsableError } from '../infrastructure/database-checks.js';
 import { describeFailure } from '../observability/safe-error.js';
@@ -31,6 +36,14 @@ export function archiveSettings(): SecurityArchiveConfig {
   return config;
 }
 
+/** Those of whoever looks after the archive. */
+export function inspectionSettings(): ArchiveInspectionConfig {
+  const profile = process.env['WITNESS_DEPLOYMENT_PROFILE'] ?? 'sovereign';
+  const { config, problems } = readArchiveInspection(process.env, profile);
+  if (config === null) throw new EvidenceRefusedError(problems.join('\n'));
+  return config;
+}
+
 export function quarantineDays(): number {
   const days = Number(process.env['WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS'] ?? 90);
   if (!Number.isInteger(days) || days < 1) {
@@ -44,12 +57,4 @@ export function quarantineDays(): number {
 export function option(args: readonly string[], name: string): string | null {
   const index = args.indexOf(name);
   return index === -1 ? null : (args[index + 1] ?? '');
-}
-
-export function timeOption(args: readonly string[], name: string, why: string): Date {
-  const time = new Date(option(args, name) ?? '');
-  if (Number.isNaN(time.getTime()) || time.getTime() > Date.now() + 60_000) {
-    throw new EvidenceRefusedError(`${name} <time> is needed: ${why}.`);
-  }
-  return time;
 }

@@ -42,7 +42,8 @@ export default function ProfilePage() {
   }
 
   const lapsed = currentUser.personalAccess === 'verify_personal_address';
-  const limited = lapsed || currentUser.personalAccess === 'use_personal_sign_in';
+  const lost = currentUser.personalAccess === 'personal_sign_in_lost';
+  const limited = lapsed || lost || currentUser.personalAccess === 'use_personal_sign_in';
   const hasPersonalWorkspace = currentUser.workspaces.some((w) => w.personal);
 
   const save = async () => {
@@ -110,7 +111,9 @@ export default function ProfilePage() {
             <span className="text-sm">
               {lapsed
                 ? 'Give your personal sign-in a separate, verified address to change this.'
-                : 'Sign in with your personal sign-in to change this.'}
+                : lost
+                  ? 'You can change this again once your sign-ins have been reviewed.'
+                  : 'Sign in with your personal sign-in to change this.'}
             </span>
           )}
           {saved && <span className="text-sm text-emerald-700 dark:text-emerald-400">Saved.</span>}
@@ -132,9 +135,11 @@ export default function ProfilePage() {
             <p>
               {lapsed
                 ? 'This is closed because your personal sign-in has no verified address separate from your work. Give it one where you manage that sign-in, verify it, then sign in again. Nothing has been deleted.'
-                : limited
-                  ? 'Sign in with your personal sign-in to open your personal workspace, or to download or delete what is yours.'
-                  : 'Set up a personal sign-in above to open or create a personal workspace, or to download or delete what is yours. Anything already there is kept.'}
+                : lost
+                  ? 'This is closed because your personal sign-in was lost when Witness was restored from a backup. It stays closed, also to your work sign-ins, until that has been reviewed. Nothing has been deleted. Contact support@buildwithwitness.com.'
+                  : limited
+                    ? 'Sign in with your personal sign-in to open your personal workspace, or to download or delete what is yours.'
+                    : 'Set up a personal sign-in above to open or create a personal workspace, or to download or delete what is yours. Anything already there is kept.'}
             </p>
           </Card>
         </section>

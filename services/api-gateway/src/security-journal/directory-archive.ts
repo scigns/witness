@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { link, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type { ArchivedItem, ArchiveReader, ArchiveWriter } from './archive.port.js';
@@ -44,10 +44,15 @@ export class DirectoryArchive implements ArchiveWriter, ArchiveReader {
   async list(prefix: string): Promise<ArchivedItem[]> {
     try {
       const names = await readdir(join(this.root, prefix));
-      return names
-        .filter((name) => !name.endsWith('.partial'))
-        .sort()
-        .map((name) => ({ name: `${prefix}${name}`, versions: 1 }));
+      return await Promise.all(
+        names
+          .filter((name) => !name.endsWith('.partial'))
+          .sort()
+          .map(async (name) => {
+            const { mtime } = await stat(join(this.root, prefix, name));
+            return { name: `${prefix}${name}`, versions: 1, storedAt: mtime };
+          }),
+      );
     } catch (error) {
       if (failedWith(error, 'ENOENT')) return [];
       throw error;
