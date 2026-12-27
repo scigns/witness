@@ -230,8 +230,8 @@ no option to go on without. If it fails half way, run it again.
   removed anywhere, and their mailbox is now another person's, that person can choose a new
   password, as they can without any recovery (R-23).
 - **Realm settings are as in the backup**, apart from those listed above. For themes, languages,
-  events and the mail server nothing says that they differ. If they were changed since, compare them with what
-  `scripts/pilot/export-keycloak-config.sh` wrote then.
+  events and the mail server nothing says that they differ. If they were changed since, compare them
+  with what `scripts/pilot/export-keycloak-config.sh` wrote then.
 - **A second factor means codes from an authenticator app.** A security key is kept, but
   Keycloak's own pages do not ask for one as they are set up here. **Whoever lost their authenticator
   needs an administrator of Keycloak**, also when they know their password.
