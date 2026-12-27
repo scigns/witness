@@ -56,6 +56,8 @@ own subsection, regardless of size — those changes carry obligations for opera
   older dumps are refused. An older release cannot recover a database once this one's scripts have
   backed it up. No store is provisioned. Migration `20261227180000_database_backups` is additive
   ([runbook](docs/operations/BACKUP_LIFECYCLE.md)).
+- Uploading a recording, document or image to evidence works again. The limit on the parts of a form
+  refused every one with "Too many parts", and refused a resource when all of its fields were filled in.
 - Backup and recovery of stored files. Files in an S3-compatible file store are copied every night,
   encrypted, to a store that production can only add to. Each copy has a key of its own, which goes
   with the file's record, so a file that was erased does not come back and its copy cannot be opened
