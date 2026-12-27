@@ -320,6 +320,24 @@ describe.skipIf(!process.env.DATABASE_URL)('durable reservations (live PostgreSQ
       discrepancies: [{ code: 'ORPHAN_OBJECT', reference: key }],
       repairsPerformed: 0,
     });
+    // Once it is in quarantine, nobody is told its name any more.
+    const { id } = await db.quarantinedFile.create({
+      data: {
+        ...{
+          id: randomUUID(),
+          bucket: 'files',
+          storageKey: key,
+          sizeBytes: 7n,
+          organisationId: org,
+        },
+        ...{ organisationKnown: true, foundAt: new Date(), lastSeenAt: new Date() },
+      },
+    });
+    const later = await new StorageReconciliationService(db, storage, quota).inspect(
+      org,
+      principal,
+    );
+    expect(later.discrepancies).toEqual([{ code: 'QUARANTINED_OBJECT', reference: id }]);
     expect(deletes).toBe(0);
     expect(
       await db.auditEvent.count({

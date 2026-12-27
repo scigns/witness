@@ -120,9 +120,12 @@ const GUARDS: Trigger[] = [
   ...RULES('announce_rules', 'announces'),
 ];
 
-const STATEMENTS = [
+const SCHEMA = [
   `CREATE SCHEMA IF NOT EXISTS witness_identity`,
   `REVOKE ALL ON SCHEMA witness_identity FROM PUBLIC`,
+];
+const STATEMENTS = [
+  ...SCHEMA,
   `CREATE TABLE IF NOT EXISTS witness_identity.state (
     "id" smallint PRIMARY KEY DEFAULT 1 CHECK ("id" = 1),
     "environment" text NOT NULL,
@@ -400,6 +403,10 @@ const FOR_THE_SERVICE = [
   'set_announced(text, text)',
 ];
 
+export async function makeSchema(tx: ProviderDb): Promise<void> {
+  for (const statement of SCHEMA) await tx.$executeRawUnsafe(statement);
+}
+
 /** Without what makes Keycloak wait or refuses it, which is only for one in use: see `guard`. */
 export async function installSchema(tx: ProviderDb): Promise<void> {
   for (const statement of STATEMENTS) await tx.$executeRawUnsafe(statement);
@@ -415,6 +422,47 @@ export async function guard(tx: ProviderDb): Promise<void> {
   for (const [table, name, when, what] of GUARDS) {
     await tx.$executeRawUnsafe(trigger(table, name, `BEFORE ${when}`, what));
   }
+}
+
+/** Whether all that follows and guards what happens there is in place and switched on. */
+export async function isGuarded(db: ProviderDb): Promise<boolean> {
+  const wanted = [...NOTES, ...GUARDS].map(([table, name]) => `${table} witness_identity_${name}`);
+  const [{ count }] = await db.$queryRaw<[{ count: number }]>`
+    SELECT count(*)::int AS "count" FROM pg_trigger t
+    JOIN pg_class c ON c."oid" = t."tgrelid" AND c."relnamespace" = 'public'::regnamespace
+    WHERE t."tgenabled" IN ('O', 'A') AND c."relname" || ' ' || t."tgname" = ANY (${wanted})`;
+  return count === wanted.length;
+}
+
+/** What there is to know of an identity, as `witness_identity.changes` says it. */
+export interface IdentityNow {
+  readonly id: string;
+  readonly enabled: boolean;
+  readonly addressHash: string | null;
+  readonly secondFactors: string[];
+  readonly secondFactorRequired: boolean;
+}
+
+/** All of them at once, whatever Witness was told. */
+export async function identitiesNow(
+  db: ProviderDb,
+  realmId: string,
+): Promise<{ readonly identities: IdentityNow[]; readonly rules: string }> {
+  const identities = await db.$queryRawUnsafe<IdentityNow[]>(
+    `SELECT u."id", u."enabled" AND NOT EXISTS (
+              SELECT 1 FROM witness_identity.closed x WHERE x."id" = u."id") AS "enabled",
+            witness_identity.address_hash(u."id", u."email") AS "addressHash",
+            ARRAY(SELECT witness_identity.factor(f."type", f."id", f."secret_data") FROM public.credential f
+                  WHERE f."user_id" = u."id" AND f."type" IN (${SECOND_FACTORS}) ORDER BY 1) AS "secondFactors",
+            EXISTS (SELECT 1 FROM public.user_required_action q
+                    WHERE q."user_id" = u."id" AND q."required_action" IN (${SECOND_FACTOR_ACTIONS}))
+              AS "secondFactorRequired"
+     FROM public.user_entity u WHERE u."realm_id" = $1`,
+    realmId,
+  );
+  const [{ rules }] = await db.$queryRaw<[{ rules: string }]>`
+    SELECT witness_identity.rules() AS "rules"`;
+  return { identities, rules };
 }
 
 /** Everybody and the rules, as if all had changed: from then on Witness knows each. */

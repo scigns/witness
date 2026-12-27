@@ -33,11 +33,15 @@ ARCHIVE="${DESTINATION}/keycloak-$(date -u +%Y%m%dT%H%M%SZ).dump.cms"
 trap 'rm -f -- "${ARCHIVE}.tmp"' EXIT
 
 ID="$(ask WITNESS <<<'SELECT gen_random_uuid()')"
-ENROLLED="$(ask PROVIDER <<<"SELECT to_regclass('witness_identity.state') IS NOT NULL")"
-if [[ "$ENROLLED" == t ]]; then
-  # In the copy itself, so that it says later which one it is.
-  ask PROVIDER id="$ID" <<<"UPDATE witness_identity.state SET backup_id = :'id'"
-fi
+# In the copy itself, so that it says later which one it is. One from before the
+# enrolment can only say so where the provider was held (hold-identity.js).
+KIND=""
+for one in hold state; do
+  if [[ "$(ask PROVIDER <<<"SELECT to_regclass('witness_identity.${one}') IS NOT NULL")" == t ]]; then
+    marked="$(ask PROVIDER id="$ID" <<<"UPDATE witness_identity.${one} SET backup_id = :'id' RETURNING 1")"
+    [[ -z "$marked" ]] || KIND="$one"
+  fi
+done
 
 "${PG[@]}" pg_dump "${PROVIDER[@]}" --format=custom --no-privileges </dev/null |
   openssl cms -encrypt -binary -stream -aes-256-gcm -outform DER -recip "$CERTIFICATE" \
@@ -54,6 +58,10 @@ echo "Wrote ${ARCHIVE} ($(du -h "$ARCHIVE" | cut -f1)), encrypted"
 echo "Checksum ${ARCHIVE}.sha256"
 echo "Encrypted for certificate ${CERTIFICATE_ID}"
 warn_unless_recorded "$RECORDED"
-if [[ "$ENROLLED" != t ]]; then
-  echo "WARNING: the identity provider is not enrolled yet. Once it is, this one can no longer be recovered." >&2
-fi
+case "$KIND" in
+  state) ;;
+  hold)
+    echo "The identity provider is held, and not enrolled yet. This one can be recovered if it is enrolled now, and not if the hold is given up." ;;
+  *)
+    echo "WARNING: the identity provider is not enrolled yet. Once it is, this one can no longer be recovered." >&2 ;;
+esac

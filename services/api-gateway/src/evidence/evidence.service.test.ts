@@ -87,6 +87,7 @@ function fakePrisma(sessionStatus = 'open') {
   const auditEvents: Record<string, unknown>[] = [];
 
   const prisma = {
+    fileRecovery: { findUnique: async () => null },
     coDesignSession: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = sessions.find((s) => s['id'] === where.id);
@@ -118,7 +119,7 @@ function fakePrisma(sessionStatus = 'open') {
     evidence: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = evidenceRows.find((e) => e['id'] === where.id);
-        return row === undefined ? null : { ...row };
+        return row === undefined ? null : { attachment: null, ...row };
       },
       findFirst: async ({
         where,
@@ -143,7 +144,7 @@ function fakePrisma(sessionStatus = 'open') {
               (where.reviewStatus === undefined || e['reviewStatus'] === where.reviewStatus) &&
               (where.evidenceType === undefined || e['evidenceType'] === where.evidenceType),
           )
-          .map((e) => ({ ...e })),
+          .map((e) => ({ attachment: null, ...e })),
       create: async ({ data }: { data: Record<string, unknown> }) => {
         evidenceRows.push({ ...data });
         return { ...data };
@@ -560,7 +561,7 @@ describe('EvidenceService.get / list', () => {
     );
 
     const row = evidenceRows.find((r) => r['id'] === withAttachment.id)!;
-    row['attachment'] = { kind: 'audio' };
+    row['attachment'] = { kind: 'audio', fileProblem: null };
     row['transcript'] = { status: 'completed' };
 
     const list = await evidenceService.list(WORKSPACE_1, SESSION_1);

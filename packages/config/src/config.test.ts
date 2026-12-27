@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ConfigurationError,
   fileRecopyDays,
+  fileVerification,
   loadConfig,
   publicConfig,
   readArchiveInspection,
@@ -869,6 +870,18 @@ describe('where copies of stored files go', () => {
     expect(fileRecopyDays({ WITNESS_FILE_RECOPY_DAYS: '180' })).toBe(180);
     for (const days of ['0', '29', '1.5', 'x', '3651']) {
       expect(fileRecopyDays({ WITNESS_FILE_RECOPY_DAYS: days })).toBeNull();
+    }
+  });
+
+  it('reads every stored file again within a month, and no more than a limit a night', () => {
+    expect(fileVerification({})).toEqual({ days: 30, limitBytes: 10_240 * 1024 * 1024 });
+    const set = { WITNESS_FILE_VERIFY_DAYS: '7', WITNESS_FILE_VERIFY_LIMIT_MB: '512' };
+    expect(fileVerification(set)).toEqual({ days: 7, limitBytes: 512 * 1024 * 1024 });
+    for (const wrong of ['0', '-1', '1.5', '181', 'never']) {
+      expect(fileVerification({ WITNESS_FILE_VERIFY_DAYS: wrong })).toBeNull();
+    }
+    for (const wrong of ['0', 'all', '1e9']) {
+      expect(fileVerification({ WITNESS_FILE_VERIFY_LIMIT_MB: wrong })).toBeNull();
     }
   });
 });

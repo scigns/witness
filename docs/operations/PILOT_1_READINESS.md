@@ -285,11 +285,14 @@ Before real data:
 - [ ] Backup failure is visible to the operator.
 - [ ] A restore drill has been completed against an isolated/non-production target.
 - [ ] Recovery owner knows the RPO/RTO expectations.
-- [ ] Off-node encrypted backup strategy is agreed where required by the client.
+- [ ] Encrypted backups of both databases leave the host every night, and somebody outside production
+      verifies them.
+- [ ] The identity provider was enrolled and released, and recovering it was part of the drill.
+- [ ] Retention periods were approved after legal and data governance review.
 
 A successful database dump alone does not protect R2 evidence attachments.
 
-Reference: `docs/operations/PILOT_OPERATIONS.md`.
+References: `docs/operations/PILOT_OPERATIONS.md`, `docs/operations/DATABASE_RELEASE_GATES.md`.
 
 ---
 
@@ -307,7 +310,11 @@ Before GO:
 - [ ] Protection against accidental or malicious object deletion is enabled or an equivalent
       recoverable object-backup mechanism is implemented.
 - [ ] The chosen protection mechanism is verified against current Cloudflare R2 capabilities.
-- [ ] Evidence recovery procedure is documented and tested using synthetic content.
+- [ ] Evidence recovery procedure is documented and tested using synthetic content, on this
+      deployment, and ended with `"complete": true`
+      ([how](STORED_FILE_RECOVERY.md#when-a-recovery-is-finished)).
+- [ ] Stored files are compared to their checksums within the agreed time, and nothing is overdue.
+- [ ] Somebody is named who decides about files that a recovery puts in quarantine.
 - [ ] Retention/protection configuration does not prevent lawful withdrawal/deletion requirements
       from being fulfilled.
 - [ ] Operator credentials used for object storage have been reviewed for least privilege.

@@ -6,6 +6,9 @@
  * checks that it is gone, and notes it, so a crash or a failure at any point
  * loses nothing and doing it twice does no harm. The erasure is complete only
  * when every file is gone and the graph's worker has cleared its copy.
+ *
+ * After a restoration it does the same for files of erasures that this database
+ * knows only from the security journal.
  */
 
 import {
@@ -65,6 +68,7 @@ export class ErasureCleanupService implements OnApplicationBootstrap, OnModuleDe
         select: { id: true },
       });
       for (const { id } of due) await this.attempt(id);
+      await this.removeOthers();
     } catch (error) {
       this.logger.error(`Could not look for unfinished deletions: ${describeFailure(error)}`);
     } finally {
@@ -112,6 +116,34 @@ export class ErasureCleanupService implements OnApplicationBootstrap, OnModuleDe
       }
     }
     return left;
+  }
+
+  /** What was erased after the backup that this database was restored from. */
+  private async removeOthers(): Promise<void> {
+    const { storage } = this;
+    if (storage === null) return;
+    const files = await this.prisma.erasedFile.findMany({
+      where: { removedAt: null },
+      orderBy: { storageKey: 'asc' },
+      take: AT_ONCE,
+    });
+    for (const { storageKey, erasureId } of files) {
+      const where = { storageKey };
+      const recorded =
+        (await this.prisma.evidenceAttachment.count({ where })) +
+        (await this.prisma.resource.count({ where }));
+      try {
+        // It was erased, and then its record would have been too. For a person to look at.
+        if (recorded > 0) throw new Error('A record still has this file.');
+        await storage.delete(storageKey);
+        if ((await storage.head(storageKey)) !== null) {
+          throw new Error('The file is still there after it was deleted.');
+        }
+        await this.prisma.erasedFile.update({ where, data: { removedAt: new Date() } });
+      } catch (error) {
+        this.logger.warn(`Deletion ${erasureId} left a file: ${describeFailure(error)}`);
+      }
+    }
   }
 
   private async graphState(

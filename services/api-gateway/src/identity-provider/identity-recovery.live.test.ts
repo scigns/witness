@@ -18,6 +18,7 @@ import {
   X509Certificate,
 } from 'node:crypto';
 import {
+  cpSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -33,6 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { signReceipt } from '../backups/receipt.js';
 import {
   freePort,
   inWords,
@@ -106,7 +108,9 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     `witness_id_b_${run}`,
     `witness_id_c_${run}`,
   ];
-  const [signingKey, keepersKey] = [newKey(), newKey()];
+  /** What it becomes when this host is lost during its enrolment. */
+  const lost = ['cut', 'lost', 'kept'].map((name) => `witness_id_${name}_${run}`);
+  const [signingKey, keepersKey, verifiersKey] = [newKey(), newKey(), newKey()];
   const [certificate, privateKey] = [join(folder, 'backup.crt'), join(folder, 'backup.key')];
   const mailbox = new Mailbox();
   const clients: PrismaClient[] = [];
@@ -165,10 +169,16 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: signingKey,
     WITNESS_SECURITY_ARCHIVE_CHECKPOINT_KEYS: publicOf(keepersKey),
     WITNESS_IDENTITY_DATABASE_URL: at(provider, serviceRole),
+    WITNESS_BACKUP_VERIFIER_KEYS: publicOf(verifiersKey),
     NODE_EXTRA_CA_CERTS: keycloak.certificate,
   });
 
-  function command(file: string, args: string[] = [], env: Record<string, string> = {}): Said {
+  function command(
+    file: string,
+    args: string[] = [],
+    env: Record<string, string> = {},
+    input = '',
+  ): Said {
     const script = file.endsWith('.sh');
     const result = spawnSync(
       script ? 'bash' : process.execPath,
@@ -176,6 +186,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
       {
         cwd: PACKAGE,
         encoding: 'utf8',
+        input,
         env: {
           ...process.env,
           ...settings(),
@@ -302,13 +313,19 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     browser.submit(page, { 'password-new': password, 'password-confirm': password });
   const choose = async (link: string, password: string, browser: Browser) =>
     setPassword(await follow(link, browser), password, browser);
-  /** From before it was enrolled. */
-  const earlyBackup = () =>
+  /** The only one of that system there. */
+  const backupIn = (where: string, system = 'keycloak') =>
     join(
       folder,
-      'early',
-      readdirSync(join(folder, 'early')).find((n) => n.endsWith('.cms'))!,
+      where,
+      readdirSync(join(folder, where)).find((n) => n.startsWith(system) && n.endsWith('.cms'))!,
     );
+  /** From before it was held, let alone enrolled. */
+  const earlyBackup = () => backupIn('early');
+  function takeBoth(where: string): void {
+    succeeded(command('backup.sh', [join(folder, where)]));
+    succeeded(command('identity-backup.sh', [join(folder, where)]));
+  }
   const latestBackup = () =>
     join(
       backups,
@@ -368,7 +385,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
   }
 
   /** Witness's own database, from its backup and the archive. The service is stopped. */
-  function recoverWitness(name: string): void {
+  function recoverWitness(name: string, dump = witnessDump): void {
     live = name;
     const then = new Date(Date.now() - 30 * 60_000);
     for (const file of readdirSync(join(archive, ENVIRONMENT))) {
@@ -379,7 +396,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
       WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: publicOf(signingKey),
       WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY: keepersKey,
     });
-    succeeded(command('restore.sh', [witnessDump, privateKey]));
+    succeeded(command('restore.sh', [dump, privateKey]));
     // Recovered itself first, or nothing can be said of the other.
     expect(command('recover-identity.js').ok).toBe(false);
     succeeded(command('recover-database.js'));
@@ -408,7 +425,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
   beforeAll(async () => {
     await onServer(`CREATE ROLE "${keycloakRole}" LOGIN PASSWORD 'only-for-tests'`);
     await onServer(`CREATE DATABASE "${provider}" OWNER "${keycloakRole}"`);
-    for (const name of [first, second, third]) await onServer(`CREATE DATABASE "${name}"`);
+    for (const name of [first, second, third, ...lost]) await onServer(`CREATE DATABASE "${name}"`);
     for (const [name, days] of [
       ['backup', '30'],
       ['other', '30'],
@@ -460,7 +477,54 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     rmSync(folder, { recursive: true, force: true });
   }, 60_000);
 
-  it('lets nobody sign in before it is enrolled, and enrols only what is confirmed', async () => {
+  const enrol = (env: Record<string, string> = {}) => {
+    const { out } = command('enrol-identity.js', ['--describe']);
+    const { lastActivity } = JSON.parse(out) as { lastActivity: string };
+    return command('enrol-identity.js', ['--in-use', lastActivity], env);
+  };
+  /** Straight at Keycloak, whatever Witness would say. */
+  async function letsIn(name: string, password = `${name}-Password-1`): Promise<boolean> {
+    const to = new URL(`${keycloak.issuer}/protocol/openid-connect/auth`);
+    to.search = new URLSearchParams({
+      ...{ response_type: 'code', client_id: 'witness-api', redirect_uri: CALLBACK },
+      ...{ scope: 'openid', state: 's', code_challenge_method: 'S256' },
+      code_challenge: createHash('sha256').update('v'.repeat(43)).digest('base64url'),
+    }).toString();
+    const browser = keycloak.browser();
+    const back = await browser.submit(await browser.open(to), { username: mail(name), password });
+    return back.left?.searchParams.has('code') === true;
+  }
+  const HELD = /Nothing may change at the identity provider/u;
+  /** By its own administrator, by people, and by whoever has the database. */
+  async function expectHeld(): Promise<void> {
+    const attempts = [
+      admin('POST', '/users', { username: `new-${randomUUID()}`, enabled: true }),
+      change('zoe', { enabled: false }),
+      change('zoe', { email: mail('zoe', 'new.example') }),
+      change('zoe', { firstName: 'Another' }),
+      addFactor('zoe', 'zoes-secret'),
+      admin('PUT', `/users/${ids['zoe']}/reset-password`, {
+        ...{ type: 'password', value: newPassword(), temporary: false },
+      }),
+      admin('DELETE', `/users/${ids['zoe']}`),
+      admin('PUT', '', { passwordPolicy: 'length(8)' }),
+      admin('POST', '/clients', { clientId: 'another' }),
+    ];
+    for (const one of await Promise.allSettled(attempts)) {
+      expect(one).toMatchObject({ status: 'rejected' });
+      expect(String((one as PromiseRejectedResult).reason)).toMatch(REFUSED);
+    }
+    for (const statement of [
+      `UPDATE user_entity SET enabled = false WHERE id = '${ids['zoe']}' RETURNING 1`,
+      `DELETE FROM credential WHERE user_id = '${ids['zoe']}' RETURNING 1`,
+      `UPDATE credential SET credential_data = '{}' WHERE user_id = '${ids['zoe']}' RETURNING 1`,
+      'TRUNCATE user_attribute',
+    ]) {
+      await expect(sql(provider, statement)).rejects.toThrow(HELD);
+    }
+  }
+
+  it('lets nobody sign in before it is enrolled, and holds only what may be enrolled', async () => {
     for (const path of ['login', 'register', 'forgot-password']) {
       expect(reasonAt(await begin(path))).toBe('sign_in_closed');
     }
@@ -469,39 +533,226 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     succeeded(early);
     expect(early.said).toMatch(/not enrolled yet/u);
 
-    expect(command('enrol-identity.js', ['--in-use', '?']).said).toMatch(/last used at/u);
+    // While anything could still change, nobody could tell what a backup lacks.
+    expect(enrol().said).toMatch(/Run hold-identity.js first/u);
     // Not with accounts that anybody could know the password of.
     await admin('POST', '/users', { username: 'witness-dev-tester', enabled: true });
     const [tester] = (await admin('GET', '/users?exact=true&username=witness-dev-tester')) as {
       id: string;
     }[];
-    const enrol = () => {
-      const { out } = command('enrol-identity.js', ['--describe']);
-      const { lastActivity } = JSON.parse(out) as { lastActivity: string };
-      return command('enrol-identity.js', ['--in-use', lastActivity]);
-    };
-    expect(enrol().said).toMatch(/only for testing \(witness-dev-tester\)/u);
+    expect(command('hold-identity.js').said).toMatch(/only for testing \(witness-dev-tester\)/u);
     await admin('DELETE', `/users/${tester!.id}`);
     // Nor with Keycloak's own rules for a reset link.
     await useForReset('reset-otp');
-    expect(enrol().said).toMatch(/past a second factor/u);
+    expect(command('hold-identity.js').said).toMatch(/past a second factor/u);
     await useForReset('auth-otp-form');
+    await register('zoe');
+    await invite('zoe');
+  }, 60_000);
 
-    // The host is lost in the middle of the release that would enrol it. Until then
-    // the backup from before that release is what there is, and it can be put back.
+  it('changes nothing at Keycloak from then on, and still signs people in there', async () => {
+    const held = command('hold-identity.js');
+    succeeded(held);
+    await expectHeld();
+    expect(await letsIn('zoe')).toBe(true);
+
+    // The release is given up, and is tried again on another day.
+    succeeded(command('hold-identity.js', ['--abandon']));
+    await change('zoe', { firstName: 'Zoë' });
+    succeeded(command('hold-identity.js'));
+    const again = command('hold-identity.js');
+    succeeded(again);
+    expect(JSON.parse(again.out)).not.toEqual(JSON.parse(held.out));
+
+    // A part of it is taken away by hand, and is put back.
+    await sql(
+      provider,
+      `DO $$ BEGIN ALTER TABLE user_entity DISABLE TRIGGER witness_identity__held; END $$`,
+    );
+    expect(enrol().said).toMatch(/Run hold-identity.js first/u);
+    const whole = command('hold-identity.js');
+    succeeded(whole);
+    expect(JSON.parse(whole.out)).toEqual(JSON.parse(again.out));
+
+    // Nothing that changes nobody is refused: Keycloak itself can be started again.
+    await keycloak.stop();
+    await keycloak.start(jdbc(provider));
+    admin = await keycloak.admin(ADMIN.username, ADMIN.password);
+    await expectHeld();
+    expect(await letsIn('zoe')).toBe(true);
+  }, 120_000);
+
+  it('is enrolled only with a backup from under the hold, which can stand in for it', async () => {
+    expect(enrol().said).toMatch(/no backup on record from after/u);
+    takeBoth('held');
+    expect(command('enrol-identity.js', ['--in-use', '?']).said).toMatch(/last used at/u);
+    // The host is lost before the archive has heard of any enrolment. Both backups are
+    // put back, and the release goes on with them.
     await api.stop();
     await keycloak.stop();
-    succeeded(command('identity-restore.sh', [earlyBackup(), privateKey]));
+    succeeded(command('identity-restore.sh', [backupIn('held'), privateKey]));
     await expect(sql(provider, 'SELECT 1', keycloakRole)).rejects.toThrow();
+  }, 60_000);
 
-    const { out } = command('enrol-identity.js', ['--describe']);
-    const { lastActivity } = JSON.parse(out) as { lastActivity: string };
-    succeeded(command('enrol-identity.js', ['--in-use', lastActivity]));
-    expect(command('enrol-identity.js', ['--in-use', lastActivity]).said).toMatch(/before/u);
+  /** Both databases and the server, and what is left is the archive and the backups. */
+  async function loseHostDuringEnrolment(name: string): Promise<void> {
+    const [main, away] = [live, `${archive}-main`];
+    cpSync(archive, away, { recursive: true, preserveTimestamps: true });
+    // Not the state from before the hold, although that is on record as well.
+    recoverWitness(name, backupIn('held', 'witness'));
+    expect(command('identity-restore.sh', [earlyBackup(), privateKey])).toMatchObject({
+      ...{ ok: false, said: expect.stringMatching(/it was not held then/u) },
+    });
+    succeeded(command('identity-restore.sh', [backupIn('held'), privateKey]));
+    const recovered = command('recover-identity.js');
+    succeeded(recovered);
+    expect(JSON.parse(recovered.out)).toMatchObject({
+      ...{ copy: 'restored', identities: 1, retired: 0, revoked: 0, addressesInDoubt: 0 },
+      ...{ unheard: 0, unsettled: 0, secondFactorsMissing: 0, signInRulesDiffer: false },
+    });
+    // It is in use again, so it is held no longer, and what happens is in the archive.
+    keycloak.makeAdministrator(jdbc(provider), SECOND.username, SECOND.password);
+    await keycloak.start(jdbc(provider));
+    await startApi();
+    expect(await isClosed()).toBe(false);
+    expect(await letsIn('zoe')).toBe(false);
+    const browser = keycloak.browser();
+    const page = await choose(await askForLink(mail('zoe'), browser), 'Newer-Password-2', browser);
+    expect((await comeBack(page)).refused).toBeNull();
+    admin = await keycloak.admin(SECOND.username, SECOND.password);
+    await change('zoe', { enabled: false });
+    expect(await heardOf('zoe')).toMatchObject({ enabled: false });
+    await api.stop();
+    await keycloak.stop();
+
+    // Only for these tests: it never happened, and the release goes on.
+    const [{ datname: before }] = (await onServer(
+      `SELECT datname FROM pg_database WHERE datname LIKE '${provider}_before_%' ORDER BY 1 DESC LIMIT 1`,
+    )) as [{ datname: string }];
+    await onServer(`DROP DATABASE "${provider}" WITH (FORCE)`);
+    await onServer(`ALTER DATABASE "${before}" RENAME TO "${provider}"`);
+    await onServer(`ALTER DATABASE "${provider}" ALLOW_CONNECTIONS true`);
+    rmSync(archive, { recursive: true });
+    renameSync(away, archive);
+    live = main;
+  }
+
+  it('can be recovered when this host is lost halfway through the enrolment', async () => {
+    // It breaks off once the archive has that it began, and nothing else.
+    const cut = enrol({ WITNESS_IDENTITY_DATABASE_URL: at(provider, 'witness') });
+    expect(cut).toMatchObject({
+      ok: false,
+      said: expect.stringMatching(/more than Witness needs/u),
+    });
+    succeeded(command('ship-journal.js'));
+    expect(await sql(live, 'SELECT 1 FROM provider_identity')).toEqual([]);
+    // From here there is no way back to where changes were lost.
+    expect(command('hold-identity.js', ['--abandon']).said).toMatch(/enrolment has begun/u);
+    // Nobody vouches for the archive's word yet, so nothing is restored by it.
+    live = lost[0]!;
+    const unvouched = command('restore.sh', [backupIn('held', 'witness'), privateKey]);
+    expect(unvouched).toMatchObject({ ok: false, said: expect.stringMatching(/no checkpoint/u) });
+    live = first;
+    await loseHostDuringEnrolment(lost[0]!);
+  }, 180_000);
+
+  it('can be recovered when this host is lost before there is another backup', async () => {
+    succeeded(enrol());
+    expect(enrol().said).toMatch(/enrolled before/u);
+    await loseHostDuringEnrolment(lost[1]!);
+  }, 180_000);
+
+  /** As somebody outside production signs it for a backup that they read to its end. */
+  function receiptFor(file: string, about: object = {}): string {
+    const sha256 = createHash('sha256').update(readFileSync(file)).digest('hex');
+    const [system, stamp] = /([a-z]+)-(\w+)\.dump\.cms$/u.exec(file)!.slice(1);
+    const name = `${system}-${stamp}-${sha256}.dump.cms`;
+    const now = Date.now();
+    const receipt = signReceipt(
+      {
+        ...{ version: 1, environment: ENVIRONMENT, period: 'daily', name, sha256, bytes: 1 },
+        ...{ versionId: null, lockedUntil: new Date(now + 86_400_000).toISOString() },
+        ...{ verifiedAt: new Date(now).toISOString(), ...about },
+      },
+      verifiersKey,
+    );
+    return `${JSON.stringify({ period: 'daily', name, receipt })}\n`;
+  }
+  const release = (...receipts: string[]) =>
+    command('release-identity.js', [], {}, receipts.join(''));
+
+  it('stays held, also where only Witness’s own database is lost meanwhile', async () => {
     await keycloak.start(jdbc(provider));
     admin = await keycloak.admin(ADMIN.username, ADMIN.password);
     await startApi();
+    expect((await signIn('zoe')).refused).toBeNull();
+    await expectHeld();
+    await api.stop();
+    await keycloak.stop();
+    recoverWitness(lost[2]!, backupIn('held', 'witness'));
+    const recovered = command('recover-identity.js');
+    succeeded(recovered);
+    expect(JSON.parse(recovered.out)).toMatchObject({ copy: 'current', credentialsSetAside: 0 });
+    await keycloak.start(jdbc(provider));
+    admin = await keycloak.admin(ADMIN.username, ADMIN.password);
+    await startApi();
+    expect((await signIn('zoe')).refused).toBeNull();
+    await expectHeld();
+  }, 120_000);
 
+  it('is let go only when backups of both from after its enrolment were verified', async () => {
+    takeBoth('after');
+    const old = ['witness', 'keycloak'].map((system) => receiptFor(backupIn('held', system)));
+    const [witness, own] = ['witness', 'keycloak'].map((system) => backupIn('after', system));
+    for (const [receipts, why] of [
+      [[], /verified a backup of Witness/u],
+      [old, /verified a backup of Witness/u],
+      [[receiptFor(witness!), old[1]!], /verified a backup of Keycloak/u],
+      [[receiptFor(own!)], /verified a backup of Witness/u],
+      // Not about this one, no longer locked, and signed by somebody else.
+      [[receiptFor(witness!), receiptFor(own!, { environment: 'x' })], /backup of Keycloak/u],
+      [
+        [receiptFor(witness!), receiptFor(own!, { lockedUntil: '2020-01-01T00:00:00Z' })],
+        /of Keyc/u,
+      ],
+      [[receiptFor(witness!), receiptFor(own!).replace(/"signature[^,}]*/u, '')], /./u],
+    ] as const) {
+      expect(release(...receipts)).toMatchObject({ ok: false, said: expect.stringMatching(why) });
+    }
+    const both = [receiptFor(witness!), receiptFor(own!)] as const;
+    // Somebody with all rights there goes around the hold, and around what tells Witness.
+    const goAround = (enabled: boolean) =>
+      sql(
+        provider,
+        `DO $$ BEGIN SET LOCAL session_replication_role = 'replica';
+           UPDATE user_entity SET enabled = ${enabled} WHERE id = '${ids['zoe']}'; END $$`,
+      );
+    await goAround(false);
+    expect(release(...both).said).toMatch(/1 identities differ/u);
+    await goAround(true);
+    await sql(
+      provider,
+      `DO $$ BEGIN ALTER TABLE realm DISABLE TRIGGER witness_identity__held_update; END $$`,
+    );
+    expect(release(...both).said).toMatch(/taken away by hand/u);
+    succeeded(command('hold-identity.js'));
+    await expectHeld();
+
+    const released = release(...both);
+    succeeded(released);
+    expect(JSON.parse(released.out)).toMatchObject({ identities: 1 });
+    await change('zoe', { enabled: false });
+    expect(await heardOf('zoe')).toMatchObject({ enabled: false });
+    expect(release(...both).said).toMatch(/released before/u);
+    expect(command('hold-identity.js').said).toMatch(/enrolled before/u);
+    expect(
+      await sql(live, `SELECT 1 FROM audit_event WHERE action = 'identity_provider.released'`),
+    ).toHaveLength(1);
+    // Not one of those that the rest is about.
+    await admin('DELETE', `/users/${ids['zoe']}`);
+  }, 120_000);
+
+  it('signs people in once it is enrolled', async () => {
     for (const name of [
       ...['ana', 'bea', 'cara', 'dev', 'finn', 'gus'],
       ...['hana', 'ivan', 'jo', 'kim'],
@@ -760,10 +1011,10 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     await api.stop();
     // Nobody hears of it now.
     await expect(change('ana', { enabled: false })).rejects.toThrow(REFUSED);
-    // Nobody vouches for the archive's word yet, so nothing is restored by it.
+    // Nobody vouches for what the archive says of this one yet, so it is not restored.
     live = second;
     const unvouched = command('restore.sh', [witnessDump, privateKey]);
-    expect(unvouched).toMatchObject({ ok: false, said: expect.stringMatching(/no checkpoint/u) });
+    expect(unvouched).toMatchObject({ ok: false, said: expect.stringMatching(/no such backup/u) });
     recoverWitness(second);
     await startApi();
     expect(await isClosed()).toBe(true);
@@ -779,8 +1030,8 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     const recovered = command('recover-identity.js');
     succeeded(recovered);
     expect(JSON.parse(recovered.out)).toMatchObject({
-      // Only Gus's, which was deleted there.
-      ...{ copy: 'current', retired: 1, credentialsSetAside: 0, signInsMissing: 1 },
+      // Only Gus's, which was deleted there. Zoe's was before that, and is missing too.
+      ...{ copy: 'current', retired: 1, credentialsSetAside: 0, signInsMissing: 2 },
     });
 
     await keycloak.start(jdbc(provider));
@@ -811,13 +1062,8 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     const bytes = readFileSync(file);
     bytes[bytes.length - 5000]! ^= 1;
     writeFileSync(changed, bytes);
-    for (const [other, why] of [
-      [changed, /no such backup/u],
-      [earlyBackup(), /from before the identity provider was enrolled/u],
-    ] as const) {
-      const refused = command('identity-restore.sh', [other, privateKey]);
-      expect(refused).toMatchObject({ ok: false, said: expect.stringMatching(why) });
-    }
+    const unknown = command('identity-restore.sh', [changed, privateKey]);
+    expect(unknown).toMatchObject({ ok: false, said: expect.stringMatching(/no such backup/u) });
     // Keycloak and the API still use the one that is there.
     const inUse = command('identity-restore.sh', [file, privateKey]);
     expect(inUse).toMatchObject({ ok: false, said: expect.stringMatching(/Stop Keycloak/u) });
@@ -825,6 +1071,10 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     await api.stop();
     await keycloak.stop();
     const undone = /as it was/u;
+    // Only the copy itself says whether it is from under the hold.
+    const early = command('identity-restore.sh', [earlyBackup(), privateKey]);
+    expect(early).toMatchObject({ ok: false, said: expect.stringMatching(undone) });
+    expect(early.said).toMatch(/it was not held then/u);
     const wrongKey = command('identity-restore.sh', [file, join(folder, 'other.key')]);
     expect(wrongKey).toMatchObject({ ok: false, said: expect.stringMatching(undone) });
     // Even one that is on record, by whoever could write there.
@@ -900,8 +1150,8 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
       unsettled: 0,
       signInRulesDiffer: false,
       credentialsSetAside: expect.any(Number),
-      // Eve's.
-      signInsMissing: 1,
+      // Eve's, and Zoe's, who was deleted before.
+      signInsMissing: 2,
       canSendEmail: true,
     });
     // Making a new administrator needs the host, as the first one did.

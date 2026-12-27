@@ -21,6 +21,10 @@ function setUp(
     /** Of each database, the last that left the host. */
     left: { witness: new Date(8.64e15), keycloak: new Date(8.64e15) },
     allCopiedAt: null as Date | null,
+    /** What the last recovery of this database left to do, and which files are not right. */
+    recovery: null as { comparedAt: Date | null; completedAt: Date | null } | null,
+    problems: 0,
+    heldSince: null as Date | null,
     /** And the last that somebody outside production verified. */
     verified: { witness: new Date(8.64e15), keycloak: new Date(8.64e15) },
   };
@@ -30,6 +34,9 @@ function setUp(
       findUnique: async () =>
         service.allCopiedAt === null ? null : { allCopiedAt: service.allCopiedAt },
     },
+    fileRecovery: { findUnique: async () => service.recovery },
+    fileProblem: { count: async () => service.problems },
+    identityProviderState: { findUnique: async () => ({ heldSince: service.heldSince }) },
     storedBackup: {
       findMany: async ({ where }: { where: { takenAt: { gt: Date }; verifiedAt?: object } }) =>
         Object.values(where.verifiedAt === undefined ? service.left : service.verified).filter(
@@ -112,6 +119,40 @@ describe('operator alerts', () => {
     await alerts.look(28 * HOUR);
     await alerts.look(54 * HOUR);
     expect(told()).toEqual(['files_not_copied', 'files_copied', 'files_not_copied']);
+  });
+
+  it('say that a recovery is not finished until every file is there, in every profile', async () => {
+    for (const objectStorageEnabled of [true, false]) {
+      const { service, alerts, told } = setUp(undefined, objectStorageEnabled);
+      service.allCopiedAt = new Date(8.64e15);
+      service.recovery = { comparedAt: null, completedAt: null };
+      await alerts.look(0);
+      service.recovery = { comparedAt: new Date(1), completedAt: null };
+      await alerts.look(MINUTE);
+      await alerts.look(2 * MINUTE);
+      service.recovery.completedAt = new Date(2);
+      await alerts.look(3 * MINUTE);
+      // And one that is damaged later, without any recovery.
+      service.problems = 1;
+      await alerts.look(4 * MINUTE);
+      service.problems = 0;
+      await alerts.look(5 * MINUTE);
+      expect(told()).toEqual([
+        ...['recovery_unfinished', 'recovery_incomplete', 'recovery_finished'],
+        ...['recovery_incomplete', 'recovery_finished'],
+      ]);
+    }
+  });
+
+  it('say when the identity provider refuses changes for longer than a release takes', async () => {
+    const { service, alerts, told } = setUp();
+    service.heldSince = new Date(0);
+    await alerts.look(4 * 60 * MINUTE);
+    expect(told()).toEqual([]);
+    await alerts.look(5 * 60 * MINUTE);
+    service.heldSince = null;
+    await alerts.look(6 * 60 * MINUTE);
+    expect(told()).toEqual(['identity_held', 'identity_free']);
   });
 
   it('say when backups leave the host and nobody has verified one for two days', async () => {

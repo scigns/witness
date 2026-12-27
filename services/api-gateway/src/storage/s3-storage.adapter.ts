@@ -20,6 +20,7 @@ import {
   HeadObjectCommand,
   HeadBucketCommand,
   ListObjectsV2Command,
+  type ListObjectsV2CommandOutput,
   NoSuchKey,
   NotFound,
   PutObjectCommand,
@@ -32,6 +33,7 @@ import {
   type StoredObject,
   type StoredObjectMetadata,
   type StorageInventoryPage,
+  type InventoriedFile,
 } from './storage.port.js';
 
 export interface S3StorageConfig {
@@ -181,6 +183,39 @@ export class S3StorageAdapter extends StoragePort {
       objects,
       cursor: next === null ? null : Buffer.from(JSON.stringify(next)).toString('base64url'),
     };
+  }
+
+  override async *everything(): AsyncGenerator<InventoriedFile> {
+    for (const bucket of new Set([this.config.bucketMedia, this.config.bucketDocuments])) {
+      let token: string | undefined;
+      do {
+        const page: ListObjectsV2CommandOutput = await this.client.send(
+          new ListObjectsV2Command({
+            ...{ Bucket: bucket, MaxKeys: 1000 },
+            ...(token === undefined ? {} : { ContinuationToken: token }),
+          }),
+        );
+        for (const { Key: key, Size: sizeBytes } of page.Contents ?? []) {
+          if (key === undefined || sizeBytes === undefined)
+            throw new Error('Storage returned an invalid inventory item.');
+          yield { bucket, key, sizeBytes, atHome: bucket === this.bucketFor(key) };
+        }
+        token = page.IsTruncated === true ? page.NextContinuationToken : undefined;
+        if (page.IsTruncated === true && token === undefined)
+          throw new Error('Storage inventory was truncated without a continuation token.');
+      } while (token !== undefined);
+    }
+  }
+
+  override async discard({ bucket, key }: InventoriedFile): Promise<void> {
+    await this.client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    try {
+      await this.client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+    } catch (error) {
+      if (error instanceof NoSuchKey || error instanceof NotFound) return;
+      throw error;
+    }
+    throw new Error('The file is still there after it was deleted.');
   }
 
   async delete(key: string): Promise<void> {

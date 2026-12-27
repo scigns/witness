@@ -792,6 +792,31 @@ describe.skipIf(prisma === null)('erasure (live PostgreSQL)', () => {
     expect((await erasureOf(id)).completedAt).not.toBeNull();
   });
 
+  it('deletes what a recovery says was erased, also without a record, and nothing else', async () => {
+    const name = () => `${randomUUID()}/evidence-attachment/${randomUUID()}`;
+    const [erased, unclaimed, failing] = [name(), name(), name()];
+    const recorded = await upload(await session());
+    for (const key of [erased, unclaimed, failing]) files.add(key);
+    stuck.add(failing);
+    const keys = [erased, failing, recorded];
+    await db.erasedFile.createMany({
+      data: keys.map((storageKey) => ({ storageKey, erasureId: randomUUID() })),
+    });
+    await cleanup.runDue();
+    // One is not gone, and a record speaks of the other: neither passes for done.
+    expect([...files].sort()).toEqual([unclaimed, failing, recorded].sort());
+    const left = async () =>
+      (await db.erasedFile.findMany({ where: { storageKey: { in: keys }, removedAt: null } })).map(
+        ({ storageKey }) => storageKey,
+      );
+    expect((await left()).sort()).toEqual([failing, recorded].sort());
+    stuck.clear();
+    await cleanup.runDue();
+    expect(await left()).toEqual([recorded]);
+    expect([...files].sort()).toEqual([unclaimed, recorded].sort());
+    await db.erasedFile.deleteMany({ where: { storageKey: { in: keys } } });
+  });
+
   it('touches no file unless the database has committed', async () => {
     const id = await session();
     const key = await upload(id);

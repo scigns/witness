@@ -53,7 +53,12 @@ import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { ConsentPolicyService } from '../consent/consent-policy.service.js';
 import { validateUploadMetadata } from '../storage/upload-metadata.js';
 import { StoragePort } from '../storage/storage.port.js';
-import { resolveStoredContent } from '../storage/storage.service.js';
+import {
+  asStoredFileResponse,
+  filesAwaitComparison,
+  fileStateOf,
+  resolveStoredContent,
+} from '../storage/storage.service.js';
 import { StorageQuotaService } from '../organisations/storage-quota.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 import type { Principal } from '../authz/authorization.port.js';
@@ -139,7 +144,10 @@ export class EvidenceAttachmentService {
 
     const evidenceRow = await this.requireEvidenceRow(workspaceId, sessionId, evidenceId);
 
-    const existing = await this.prisma.evidenceAttachment.findUnique({ where: { evidenceId } });
+    const existing = await this.prisma.evidenceAttachment.findUnique({
+      where: { evidenceId },
+      include: { fileProblem: true },
+    });
     if (existing !== null && requestKey === undefined) {
       throw new ConflictException({
         error: {
@@ -221,6 +229,7 @@ export class EvidenceAttachmentService {
         contentType: existing.contentType,
         sizeBytes: existing.sizeBytes,
         checksumSha256: existing.checksumSha256,
+        fileState: fileStateOf(existing, await filesAwaitComparison(this.prisma)),
         createdAt: existing.createdAt.toISOString(),
       };
     }
@@ -307,6 +316,7 @@ export class EvidenceAttachmentService {
       contentType: outcome.attachment.contentType,
       sizeBytes: outcome.attachment.sizeBytes,
       checksumSha256: outcome.attachment.checksumSha256,
+      fileState: 'available',
       createdAt: outcome.attachment.createdAt.toISOString(),
     };
   }
@@ -336,17 +346,7 @@ export class EvidenceAttachmentService {
         id: row.id,
       });
     } catch (error) {
-      // Data-integrity states (object storage disabled/missing an object
-      // that a record still points at), not "no attachment exists" — but
-      // surfaced as 404 either way, since there is no content to return
-      // regardless of which is true, and the distinction is an operator
-      // concern, not a caller one.
-      throw new NotFoundException({
-        error: {
-          code: 'ATTACHMENT_NOT_FOUND',
-          message: error instanceof Error ? error.message : String(error),
-        },
-      });
+      throw asStoredFileResponse(error, 'ATTACHMENT_NOT_FOUND');
     }
 
     return { filename: row.originalFilename, contentType: row.contentType, content };

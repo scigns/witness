@@ -38,17 +38,15 @@ if [[ -z "$KNOWN" ]]; then
   echo "database has to be recovered first (recover-database.js)." >&2
   exit 1
 fi
-# Before that, nothing followed what happened there. Until it is enrolled, such a
-# one is all there is, and can still be put back and then enrolled.
+# Before its enrolment, nothing followed what happened there. Until then such a one
+# is all there is, and can still be put back and then enrolled. Afterwards only one
+# from while the provider was held for that enrolment will do, as nothing changed in
+# between. That is written in the copy itself, so it is looked at once it is there.
 LATE="$(ask WITNESS sha256="$SHA256" <<<"
   SELECT coalesce(b.taken_at < (SELECT min((body::jsonb ->> 'at')::timestamptz) FROM security_journal
     WHERE body::jsonb ->> 'kind' = 'identity_provider' AND body::jsonb -> 'detail' ->> 'binding' IS NOT NULL), false)
   FROM identity_backup b WHERE sha256 = :'sha256' LIMIT 1")"
-if [[ "$LATE" != f ]]; then
-  echo "This one is from before the identity provider was enrolled, so nothing can tell what is" >&2
-  echo "missing from it. Use one from after." >&2
-  exit 1
-fi
+[[ -n "$LATE" ]] || { echo "Witness's own database could not be asked about this backup." >&2; exit 1; }
 echo "On record. It is encrypted for certificate ${KNOWN}."
 
 BEFORE="${PROVIDER_NAME}_before_$(date -u +%Y%m%d%H%M%S)"
@@ -89,6 +87,23 @@ decrypt_backup "$KEY" "$WORK/backup" |
   "${PG[@]}" pg_restore --file=- |
   sed '1,40{/^SET transaction_timeout = 0;$/d}' |
   "${PG[@]}" psql -Xq -o /dev/null -v ON_ERROR_STOP=1 --single-transaction "${PROVIDER[@]}"
+
+if [[ "$LATE" == t ]]; then
+  HOLD=""
+  if [[ "$(ask PROVIDER <<<"SELECT to_regclass('witness_identity.hold') IS NOT NULL")" == t ]]; then
+    HOLD="$(ask PROVIDER <<<"SELECT hold || ' ' || coalesce(backup_id::text, '') FROM witness_identity.hold")"
+  fi
+  # That very backup, from under the hold that the enrolment was done under.
+  HELD="$(ask WITNESS sha256="$SHA256" hold="${HOLD% *}" id="${HOLD#* }" <<<"
+    SELECT EXISTS (SELECT 1 FROM identity_backup WHERE sha256 = :'sha256' AND id::text = :'id')
+      AND EXISTS (SELECT 1 FROM security_journal WHERE body::jsonb ->> 'kind' = 'identity_provider'
+                  AND body::jsonb -> 'detail' ->> 'binding' = :'hold')")"
+  if [[ "$HELD" != t ]]; then
+    echo "This one is from before the identity provider was enrolled, and it was not held then, so" >&2
+    echo "nothing can tell what is missing from it. Use one from after." >&2
+    exit 1
+  fi
+fi
 
 echo "Restored, and closed. Now run recover-identity.js, before Keycloak is started."
 [[ -z "$MOVED" ]] || echo "What was there before is kept, closed, as ${BEFORE}."

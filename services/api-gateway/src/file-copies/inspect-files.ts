@@ -3,10 +3,17 @@
  * files: that each one the host relies on is there and whole, that nobody can
  * remove it before its time, and that it lasts longer than every database backup
  * that could still need it.
+ *
+ * And not only for the backup of today. Each backup of the database that is still
+ * kept, for whatever period, opens the copies that the host relied on when it was
+ * taken. So those are looked for as well, for each such backup.
  */
 
+import { BACKUP_PERIODS } from '@witness/config';
+
 import { GRACE_DAYS } from '../backups/inspection.js';
-import type { FileCopyStore } from './file-copy-store.js';
+import type { BackupStore } from '../backups/backup-store.js';
+import type { CopyList, FileCopyStore, StoredList } from './file-copy-store.js';
 
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -23,14 +30,19 @@ export interface FileInspection {
   readonly relied: number;
   /** Read to their end just now, and found to be what was sent. */
   readonly verified: number;
+  /** Backups of the database whose files were all looked for. */
+  readonly backups: number;
+  /** Those from before the host first said what it relies on. They have no copies to look for. */
+  readonly backupsBefore: number;
   readonly problems: readonly string[];
 }
 
 export async function inspectFiles(
   store: Pick<
     FileCopyStore,
-    'copies' | 'newestList' | 'readList' | 'read' | 'lockedUntil' | 'shortcomings' | 'expiry'
+    'copies' | 'lists' | 'readList' | 'read' | 'lockedUntil' | 'shortcomings' | 'expiry'
   >,
+  databases: Pick<BackupStore, 'list'>,
   agreed: {
     /** How long a copy is kept. */
     readonly days: number;
@@ -49,9 +61,42 @@ export async function inspectFiles(
     say(`What is in it ends after ${expiry.days} days, and should after ${days}.`);
   }
 
-  // First, so that everything on it was there before the copies are listed.
-  const newest = await store.newestList();
-  const list = newest === null ? null : await store.readList(newest);
+  // First, so that everything on them was there before the copies are listed.
+  const lists = await store.lists();
+  const newest = lists.at(-1) ?? null;
+  const readOnce = new Map<string, CopyList | null>();
+  const read = async (list: StoredList | null): Promise<CopyList | null> => {
+    if (list === null) return null;
+    if (!readOnce.has(list.name)) {
+      const content = await store.readList(list).catch(() => null);
+      if (content === null) say(`The list ${list.name} cannot be read.`);
+      readOnce.set(list.name, content);
+    }
+    return readOnce.get(list.name) ?? null;
+  };
+  const list = await read(newest);
+  // Every copy that something still kept needs, with the last day on which it may.
+  const needed = new Set(list?.copies);
+  let [backups, backupsBefore] = [0, 0];
+  const each: { name: string; until: number; copies: readonly string[] }[] = [];
+  for (const period of BACKUP_PERIODS) {
+    for (const backup of await databases.list(period)) {
+      if (backup.system !== 'witness') continue;
+      const from = lists.findLast(
+        ({ storedAt }) => storedAt.getTime() <= backup.takenAt.getTime() + MARGIN_MS,
+      );
+      if (from === undefined) {
+        backupsBefore += 1;
+        continue;
+      }
+      const relied = (await read(from))?.copies;
+      if (relied === undefined) continue;
+      backups += 1;
+      relied.forEach((sha256) => needed.add(sha256));
+      const until = backup.storedAt.getTime() + backupDays * DAY_MS;
+      each.push({ name: `${period}/${backup.name}`, until, copies: relied });
+    }
+  }
   const copies = await store.copies();
   if (newest === null || now.getTime() - newest.storedAt.getTime() > LONGEST_GAP_HOURS * HOUR_MS) {
     say(`The host has not listed its files in the last ${LONGEST_GAP_HOURS} hours.`);
@@ -73,17 +118,32 @@ export async function inspectFiles(
     }
   }
 
+  const endOf = (copy: { readonly storedAt: Date }) => copy.storedAt.getTime() + days * DAY_MS;
+  for (const { name, until, copies: relied } of each) {
+    const gone = relied.filter((sha256) => (copies.get(sha256)?.deletedAt ?? null) !== null);
+    const missing = relied.filter((sha256) => !copies.has(sha256));
+    const short = relied.filter((sha256) => {
+      const copy = copies.get(sha256);
+      return copy !== undefined && endOf(copy) < until;
+    });
+    if (missing.length + gone.length > 0) {
+      say(`${name} needs ${missing.length + gone.length} copies of files that are not there.`);
+    }
+    if (short.length > 0) say(`${name} needs ${short.length} copies of files that end before it.`);
+  }
+
   let verified = 0;
+  const current = new Set(list?.copies);
   const today = Math.floor(now.getTime() / DAY_MS) % READ_AGAIN_DAYS;
-  for (const sha256 of list?.copies ?? []) {
+  for (const sha256 of needed) {
     const copy = copies.get(sha256);
     if (copy === undefined) {
-      say(`${sha256} is relied on, and is not there.`);
+      if (current.has(sha256)) say(`${sha256} is relied on, and is not there.`);
       continue;
     }
+    const ends = endOf(copy);
     // A database backup taken today may be the one that is recovered on its last day.
-    const ends = copy.storedAt.getTime() + days * DAY_MS;
-    if (ends < now.getTime() + (backupDays + GRACE_DAYS) * DAY_MS) {
+    if (current.has(sha256) && ends < now.getTime() + (backupDays + GRACE_DAYS) * DAY_MS) {
       say(`${sha256} ends before the database backups that need it. It has to be copied again.`);
     }
     const isNew = now.getTime() - copy.storedAt.getTime() < LONGEST_GAP_HOURS * HOUR_MS;
@@ -100,6 +160,7 @@ export async function inspectFiles(
   }
   return {
     ...{ copies: copies.size, listedAt: newest?.storedAt.toISOString() ?? null },
-    ...{ relied: list?.copies.length ?? 0, verified, problems },
+    ...{ relied: list?.copies.length ?? 0, verified, backups, backupsBefore },
+    problems,
   };
 }

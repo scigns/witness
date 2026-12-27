@@ -252,7 +252,10 @@ export class ExportsService {
   }
 
   private async read(file: ExportFile, organisationId: string): Promise<Buffer | null> {
-    const query = { where: { id: file.id }, select: { content: true, storageKey: true } };
+    const query = {
+      where: { id: file.id },
+      select: { content: true, storageKey: true, sizeBytes: true, checksumSha256: true },
+    };
     try {
       const row =
         file.kind === 'resource'

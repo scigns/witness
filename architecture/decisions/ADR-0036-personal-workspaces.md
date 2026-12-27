@@ -248,8 +248,8 @@ say nothing about them:
 
 These concern infrastructure access and are required before commercial release:
 
-- **Backup encryption:** Witness's backup scripts write unencrypted files. Encrypting them is left to
-  the operator today.
+- **Backup encryption:** built since, for the databases and for copies of stored files
+  ([ADR-0037](ADR-0037-recovery-from-copies-outside-production.md)). Not in use: no key or store exists.
 - **Key management:** who holds the keys, kept apart from the backups, with tested rotation.
 - **Access auditing:** a record of who reaches the database, storage, server or backups directly.
 - **Backup retention:** how long a backup is kept, and how deleted content leaves it.

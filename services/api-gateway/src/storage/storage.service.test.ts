@@ -6,10 +6,18 @@
  * evidence-attachment.service.test.ts and resources.service.ts's callers.
  */
 
+import { createHash } from 'node:crypto';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import type { StoragePort } from './storage.port.js';
-import { objectKey, resolveStoredContent } from './storage.service.js';
+import {
+  asStoredFileResponse,
+  fileStateOf,
+  objectKey,
+  resolveStoredContent,
+  StoredFileError,
+} from './storage.service.js';
 
 const ORG_1 = '11111111-1111-4111-8111-111111111111';
 const ORG_2 = '22222222-2222-4222-8222-222222222222';
@@ -36,12 +44,23 @@ function fakeStorage(objects: Record<string, { content: Buffer; contentType: str
   } as unknown as StoragePort;
 }
 
+/** What its record says of a file. */
+const recordOf = (content: Buffer) => ({
+  sizeBytes: content.length,
+  checksumSha256: createHash('sha256').update(content).digest('hex'),
+});
+const UNKNOWN = { sizeBytes: null, checksumSha256: null };
+
 const OWNER = { organisationId: 'org', kind: 'resource' as const, id: 'id' };
 
 describe('resolveStoredContent', () => {
   it('returns the inline content column when storageKey is null', async () => {
     const content = Buffer.from('inline bytes');
-    const result = await resolveStoredContent(null, { content, storageKey: null }, OWNER);
+    const result = await resolveStoredContent(
+      null,
+      { content, storageKey: null, ...recordOf(content) },
+      OWNER,
+    );
     expect(result).toBe(content);
   });
 
@@ -53,6 +72,7 @@ describe('resolveStoredContent', () => {
       {
         content: null,
         storageKey: 'org/resource/id',
+        ...recordOf(content),
       },
       OWNER,
     );
@@ -61,21 +81,49 @@ describe('resolveStoredContent', () => {
 
   it('throws when storageKey is set but StoragePort is not configured', async () => {
     await expect(
-      resolveStoredContent(null, { content: null, storageKey: 'org/resource/id' }, OWNER),
+      resolveStoredContent(
+        null,
+        { content: null, storageKey: 'org/resource/id', ...UNKNOWN },
+        OWNER,
+      ),
     ).rejects.toThrow(/not configured/i);
   });
 
   it('throws when storageKey is set but the object is missing from the store', async () => {
     const storage = fakeStorage({});
     await expect(
-      resolveStoredContent(storage, { content: null, storageKey: 'org/resource/id' }, OWNER),
+      resolveStoredContent(
+        storage,
+        { content: null, storageKey: 'org/resource/id', ...UNKNOWN },
+        OWNER,
+      ),
     ).rejects.toThrow(/missing from storage/i);
   });
 
   it('throws when neither content nor storageKey is set — a row that should never exist', async () => {
     await expect(
-      resolveStoredContent(null, { content: null, storageKey: null }, OWNER),
+      resolveStoredContent(null, { content: null, storageKey: null, ...UNKNOWN }, OWNER),
     ).rejects.toThrow(/no content in either storage/i);
+  });
+
+  it('never returns a file that is not what was stored, also when it has the same size', async () => {
+    const stored = Buffer.from('what was stored');
+    for (const found of ['what was sTored', 'what was', '']) {
+      const content = Buffer.from(found);
+      const record = { ...recordOf(stored), storageKey: 'org/resource/id' };
+      const inStore = resolveStoredContent(
+        fakeStorage({ 'org/resource/id': { content, contentType: 'x' } }),
+        { content: null, ...record },
+        OWNER,
+      );
+      await expect(inStore).rejects.toMatchObject({ problem: 'altered' });
+      const inDatabase = resolveStoredContent(
+        null,
+        { content, ...record, storageKey: null },
+        OWNER,
+      );
+      await expect(inDatabase).rejects.toMatchObject({ problem: 'altered' });
+    }
   });
 });
 
@@ -83,7 +131,33 @@ it('rejects a foreign object pointer before contacting storage', async () => {
   const get = vi.fn();
   const storage = { get } as unknown as StoragePort;
   await expect(
-    resolveStoredContent(storage, { content: null, storageKey: 'foreign/resource/id' }, OWNER),
+    resolveStoredContent(
+      storage,
+      { content: null, storageKey: 'foreign/resource/id', ...UNKNOWN },
+      OWNER,
+    ),
   ).rejects.toThrow(/ownership/);
   expect(get).not.toHaveBeenCalled();
+});
+
+describe('what people are told of a file', () => {
+  it('tells one that is gone from one that is damaged and from a store out of reach', () => {
+    const said = (error: unknown) => {
+      const answer = asStoredFileResponse(error, 'OTHER');
+      return [answer.getStatus(), (answer.getResponse() as { error: { code: string } }).error.code];
+    };
+    expect(said(new StoredFileError('missing', ''))).toEqual([404, 'STORED_FILE_MISSING']);
+    expect(said(new StoredFileError('altered', ''))).toEqual([409, 'STORED_FILE_ALTERED']);
+    expect(said(new StoredFileError('unavailable', ''))).toEqual([503, 'FILE_STORAGE_UNAVAILABLE']);
+    expect(said(new Error('ownership'))).toEqual([404, 'OTHER']);
+  });
+
+  it('takes none for recovered before it was compared to its record', () => {
+    expect(fileStateOf({ fileProblem: null }, true)).toBe('unverified');
+    expect(fileStateOf({ fileProblem: null }, false)).toBe('available');
+    for (const problem of ['missing', 'altered', 'unverified']) {
+      expect(fileStateOf({ fileProblem: { problem } }, false)).toBe(problem);
+      expect(fileStateOf({ fileProblem: { problem } }, true)).toBe(problem);
+    }
+  });
 });

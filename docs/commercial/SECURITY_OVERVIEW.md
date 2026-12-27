@@ -13,7 +13,14 @@ operator documentation.
 
 - database row-level security remains planned defence-in-depth;
 - GA hardening and independent certification are not claimed;
-- complete database-plus-object-store recovery requires deployment-specific proof;
+- recovery of the databases, the identity provider and stored files together is built and tested on
+  disposable machines only. Complete database-plus-object-store recovery still requires
+  deployment-specific proof;
+- no backup store, security archive or key custody is provisioned, all retention periods are
+  provisional until legal and data governance review, and nothing was tried against a cloud provider;
+- erased content stays recoverable, encrypted, through older backups for
+  [up to about 12 months](../operations/STORED_FILE_RECOVERY.md#erased-content-in-older-backups);
+- staff cannot help somebody back into an account that they lost (`NOT IMPLEMENTED`);
 - commercial invoice/reconciliation attack surfaces do not exist until C3 and therefore are not yet
   proven;
 - target-state documents must not be presented as implementation evidence.

@@ -85,6 +85,7 @@ function fakePrisma(sessionStatus = 'open') {
   }
 
   const prisma = {
+    fileRecovery: { findUnique: async () => null },
     coDesignSession: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = sessions.find((s) => s['id'] === where.id);
@@ -106,7 +107,7 @@ function fakePrisma(sessionStatus = 'open') {
     evidence: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const row = evidenceRows.find((e) => e['id'] === where.id);
-        return row === undefined ? null : { ...row };
+        return row === undefined ? null : { attachment: null, ...row };
       },
       updateMany: async ({
         where,

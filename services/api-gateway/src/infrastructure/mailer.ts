@@ -61,12 +61,36 @@ const OPERATOR_ALERTS: Readonly<Record<OperatorAlert, readonly [string, ...strin
   ],
   files_not_copied: [
     'Not every stored file of Witness has a copy off its host',
-    'Witness still answers. A recording or document may be gone from the file store already, or',
-    'would be lost with it. Look at what scripts/pilot/backup.sh said when it last ran.',
+    'Witness still answers. A recording or document may be gone from the file store already, would be',
+    'lost with it, or was not read again in the time agreed. Look at what scripts/pilot/backup.sh said when it last ran.',
   ],
   files_copied: [
     'Every stored file of Witness has a copy off its host again',
     'Each was seen in the file store in the last day, and has an encrypted copy elsewhere.',
+  ],
+  recovery_unfinished: [
+    'A recovery of Witness is not finished: its stored files were not compared yet',
+    'Its database was recovered. Until scripts/ops/recover-files.sh has read every file, nobody',
+    'knows which are missing, and none is shown as verified.',
+  ],
+  recovery_incomplete: [
+    'Stored files of Witness are missing, or are not what was stored',
+    'Witness still answers. Those files are not served, and people see that they are not there.',
+    'The recovery of the files is not complete until scripts/ops/recover-files.sh says that it is.',
+  ],
+  recovery_finished: [
+    'Every stored file of Witness is whole again',
+    'Each was read to its end and is what was stored, or its record is gone.',
+  ],
+  identity_held: [
+    'The identity provider of Witness still refuses changes',
+    'People can sign in. Nobody can register, choose a new password or be disabled there until a',
+    'backup from after its enrolment was verified. See docs/operations/IDENTITY_PROVIDER_RECOVERY.md,',
+    '"The hold".',
+  ],
+  identity_free: [
+    'The identity provider of Witness accepts changes again',
+    'It is enrolled, and backups from after that were verified.',
   ],
   open: ['Witness is open again', 'Its database is vouched for, and the archive has everything.'],
 };
@@ -168,7 +192,9 @@ export class MailerService {
         '',
         state.startsWith('backups_')
           ? 'See docs/operations/BACKUP_LIFECYCLE.md, "When it fails".'
-          : 'See docs/operations/DATABASE_RELEASE_GATES.md, "When it closes".',
+          : state.startsWith('recovery_')
+            ? 'See docs/operations/STORED_FILE_RECOVERY.md, "When a recovery is finished".'
+            : 'See docs/operations/DATABASE_RELEASE_GATES.md, "When it closes".',
       ].join('\n'),
     });
   }
