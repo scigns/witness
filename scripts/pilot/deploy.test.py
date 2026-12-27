@@ -94,10 +94,16 @@ elif name == 'docker':
                 sys.exit(1 if os.environ.get('FAIL_MIGRATION') == '1' else 0)
             if 'sh' not in args:
                 sys.exit(1 if os.environ.get('FAIL_CHECK') == '1' else 0)
-            if 'enrol-database' in args[-5]:
-                assert args[-3:] == ['fixture-environment', 'keycloak', os.environ['NOT_ENROLLED']]
-                assert 'enrol-identity' in args[-5]
-                sys.exit(1 if os.environ.get('FAIL_ENROLMENT') == '1' else 0)
+            script, given = args[args.index('-euc') + 1], args[args.index('-euc') + 3:]
+            identity = [one for one in ('hold-identity', 'enrol-identity') if one in script]
+            if identity or 'enrol-database' in script:
+                # Always the one that is named, and with this release's image.
+                assert ('sha256:' + '3' * 64) in image
+                assert given[:1] == ['keycloak'] if identity else True
+                if '--abandon' not in script: assert given[-1] == 'fixture-environment' and '"$WITNESS_ENVIRONMENT_ID"' in script
+                flag = 'FAIL_HOLD' if 'hold-identity' in script else 'FAIL_ENROLMENT'
+                if '--abandon' in script: flag = 'FAIL_ABANDON'
+                sys.exit(1 if os.environ.get(flag) == '1' else 0)
             assert args[-1] == 'witness_rehearsal' and 'DATABASE_URL=' in args[-3]
             candidate = ('sha256:' + '3' * 64) in image
             assert candidate == ('rehearse-recovery' in args[-3])
@@ -359,7 +365,9 @@ class DeploySafety(unittest.TestCase):
         result, calls, root = self.run_deploy(WITNESS_FIRST_ENROLMENT="fixture-environment", NOT_ENROLLED="identity")
         self.assertEqual(result.returncode, 0, result.stderr)
         flat = [" ".join(args) for _, args in calls]
-        enrolled = next(i for i, call in enumerate(flat) if "enrol-database" in call)
+        # Only what is missing.
+        self.assertFalse(any("enrol-database" in call for call in flat))
+        enrolled = next(i for i, call in enumerate(flat) if "enrol-identity" in call)
         self.assertGreater(enrolled, next(i for i, (_, args) in enumerate(calls) if "migrate" in args))
         # Before anybody is served, and only once.
         served = max(i for i, call in enumerate(flat) if " up " in call)
@@ -367,6 +375,55 @@ class DeploySafety(unittest.TestCase):
         self.assertEqual(sum("pg_dump" in call for call in flat[served:]), 0)
         self.assertTrue(list((root / "evidence/migrated").glob("witness-*.dump.cms")))
         self.assertTrue(list((root / "evidence/migrated").glob("keycloak-*.dump.cms")))
+
+    def holds(self, calls):
+        return ["abandon" if "--abandon" in " ".join(args) else "hold"
+                for _, args in calls if "hold-identity" in " ".join(args)]
+
+    FIRST = dict(WITNESS_FIRST_ENROLMENT="fixture-environment", NOT_ENROLLED="identity")
+
+    def test_the_identity_provider_is_held_from_before_the_backup_until_somebody_releases_it(self):
+        result, calls, root = self.run_deploy(**self.FIRST)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        flat = [" ".join(args) for _, args in calls]
+        steps = [next(i for i, call in enumerate(flat) if text in call)
+                 for text in ("hold-identity", "pg_dump", " migrate ", "enrol-identity")]
+        self.assertEqual(steps, sorted(steps))
+        self.assertEqual(self.holds(calls), ["hold"])
+        self.assertIn("release-identity.sh", result.stdout)
+        self.assertIn("NOBODY CAN REGISTER", result.stdout)
+        # And one that was enrolled before is never held.
+        result, calls, root = self.run_deploy()
+        self.assertEqual(self.holds(calls), [])
+        self.assertNotIn("release-identity.sh", result.stdout)
+
+    def test_a_release_that_ends_before_the_migration_holds_nobody_up(self):
+        for flag, outcome in (("FAIL_BACKUP", "backup_failed"), ("FAIL_STORE", "backup_failed"), ("FAIL_REHEARSAL", "rehearsal_failed"),
+                              ("OLD_RECOVERY", "rehearsal_failed"), ("FAIL_HOLD", "hold_failed")):
+            with self.subTest(flag=flag):
+                result, calls, root = self.run_deploy(**self.FIRST, **{flag: "1"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(any("migrate" in args or "stop" in args for _, args in calls))
+                self.assertEqual(self.holds(calls), ["hold", "abandon"])
+                self.assertIn(outcome, (root / "deployments/cloud-managed/.deploy-history.log").read_text())
+        result, calls, root = self.run_deploy(**self.FIRST, FAIL_BACKUP="1", FAIL_ABANDON="1")
+        self.assertIn("STILL REFUSES EVERY CHANGE", result.stderr)
+
+    def test_a_release_that_ends_after_the_migration_leaves_it_held(self):
+        for flag in ("FAIL_MIGRATION", "FAIL_ENROLMENT", "FAIL_CHECK", "WRONG_BUILD"):
+            with self.subTest(flag=flag):
+                result, calls, root = self.run_deploy(**self.FIRST, **{flag: "1"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.holds(calls), ["hold"])
+
+    def test_where_nothing_was_on_record_before_there_is_a_backup_between_the_enrolments(self):
+        result, calls, root = self.run_deploy(WITNESS_FIRST_ENROLMENT="fixture-environment", NOT_ENROLLED="database\nidentity")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        flat = [" ".join(args) for _, args in calls]
+        first = next(i for i, call in enumerate(flat) if "enrol-database" in call)
+        second = next(i for i, call in enumerate(flat) if "enrol-identity" in call)
+        self.assertEqual(sum("pg_dump" in call for call in flat[first:second]), 2)
+        self.assertTrue(list((root / "evidence/held").glob("keycloak-*.dump.cms")))
 
     def test_backups_are_only_ever_encrypted_and_leave_the_host(self):
         result, calls, root = self.run_deploy()

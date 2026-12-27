@@ -64,9 +64,11 @@ import type {
   EvidenceTransitionRequest,
   TranscriptStatus,
   UpdateEvidenceDraftRequest,
+  StoredFileState,
 } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { filesAwaitComparison, fileStateOf } from '../storage/storage.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { visibleDetail } from '../infrastructure/audit-detail.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
@@ -527,7 +529,7 @@ export class EvidenceService {
   ): Promise<EvidenceRow> {
     const row = await this.prisma.evidence.findUnique({
       where: { id: evidenceId },
-      include: { attachment: true, transcript: true },
+      include: EVIDENCE_WITH_FILE,
     });
 
     if (row === null || row.workspaceId !== workspaceId || row.sessionId !== sessionId) {
@@ -539,8 +541,28 @@ export class EvidenceService {
       });
     }
 
-    return row;
+    return withFileState(this.prisma, row);
   }
+}
+
+/** What `withFileState` needs. */
+export const EVIDENCE_WITH_FILE = {
+  attachment: { include: { fileProblem: { select: { problem: true } } } },
+  transcript: true,
+} as const;
+
+/** With what is known of the attached file, so that nobody is shown one that is not there. */
+export async function withFileState<
+  Row extends { readonly attachment: Parameters<typeof fileStateOf>[0] | null },
+>(
+  prisma: PrismaService,
+  row: Row,
+): Promise<
+  Row & { attachment: (NonNullable<Row['attachment']> & { fileState: StoredFileState }) | null }
+> {
+  if (row.attachment === null) return { ...row, attachment: null };
+  const fileState = fileStateOf(row.attachment, await filesAwaitComparison(prisma));
+  return { ...row, attachment: { ...row.attachment, fileState } };
 }
 
 export type EvidenceRow = Awaited<ReturnType<PrismaService['evidence']['findUniqueOrThrow']>> & {
@@ -559,6 +581,7 @@ export type EvidenceRow = Awaited<ReturnType<PrismaService['evidence']['findUniq
     contentType: string;
     sizeBytes: number;
     checksumSha256: string;
+    fileState: StoredFileState;
     createdAt: Date;
   } | null;
   transcript?: {
@@ -759,6 +782,7 @@ export function toDetail(
             contentType: row.attachment.contentType,
             sizeBytes: row.attachment.sizeBytes,
             checksumSha256: row.attachment.checksumSha256,
+            fileState: row.attachment.fileState,
             createdAt: row.attachment.createdAt.toISOString(),
           },
     transcript:

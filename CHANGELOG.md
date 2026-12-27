@@ -66,6 +66,19 @@ own subsection, regardless of size — those changes carry obligations for opera
   backup store needs a fourth bucket, `<bucket>-files`, and the nightly backup fails until every file
   has a copy. Migration `20261227210000_file_copies` adds two tables and a column
   ([runbook](docs/operations/STORED_FILE_RECOVERY.md)).
+- Corrections to recovery after its review. While the identity provider is enrolled for the first time,
+  it refuses every change until backups from after that were verified, so the host can be lost at any
+  moment of the upgrade. Stored files are compared to their checksums again within 30 days, also those
+  with a good copy, and one that is missing or altered is shown as that and served to nobody. After a
+  recovery the whole file store is listed: what was erased is removed, also where the backup never knew
+  of it, and whatever else has no record is put in quarantine and kept. Every database backup is
+  checked together with the copies of files that it needs. A recovery of files is said to be complete
+  only when all of it is. **Operators:** people cannot register or change a password at Keycloak from
+  the start of the first upgrade until `scripts/ops/release-identity.sh` succeeds, which needs somebody
+  outside production to verify the backups first. `recover-files.sh` now fails until every file is back.
+  `WITNESS_FILE_VERIFY_DAYS` and `WITNESS_FILE_VERIFY_LIMIT_MB` are new and optional. An older release
+  cannot recover a database once this one has run. Migration `20261228090000_recovery_corrections` is
+  additive ([ADR-0037](architecture/decisions/ADR-0037-recovery-from-copies-outside-production.md)).
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).
   Help from Witness staff for someone who has lost every sign-in is required and not yet built.

@@ -82,14 +82,15 @@ export class FileCopyStore {
     );
   }
 
-  async newestList(): Promise<StoredList | null> {
+  /** The oldest first, by the store's own clock, and not by what the host said. */
+  async lists(): Promise<StoredList[]> {
     const listed = await listStored(this.client, this.config.bucket, this.keyOf('lists/'));
-    const names = listed.flatMap((one) => {
-      const sha256 = LIST.exec(one.name)?.[1];
-      return sha256 === undefined ? [] : [{ ...one, sha256 }];
-    });
-    // By the store's own clock, and not by what the host said.
-    return names.sort((a, b) => a.storedAt.getTime() - b.storedAt.getTime()).at(-1) ?? null;
+    return listed
+      .flatMap((one) => {
+        const sha256 = LIST.exec(one.name)?.[1];
+        return sha256 === undefined ? [] : [{ ...one, sha256 }];
+      })
+      .sort((a, b) => a.storedAt.getTime() - b.storedAt.getTime());
   }
 
   async readList(list: StoredList): Promise<CopyList> {

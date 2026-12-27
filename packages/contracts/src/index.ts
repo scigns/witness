@@ -2678,6 +2678,13 @@ export const EVIDENCE_ATTACHMENT_KINDS = ['audio', 'document', 'image'] as const
 export type EvidenceAttachmentKind = (typeof EVIDENCE_ATTACHMENT_KINDS)[number];
 
 /**
+ * What is known of a stored file. `missing` and `altered` ones are not served.
+ * `unverified` is after a recovery, until the file was compared to its record.
+ */
+export const STORED_FILE_STATES = ['available', 'missing', 'altered', 'unverified'] as const;
+export type StoredFileState = (typeof STORED_FILE_STATES)[number];
+
+/**
  * The source file backing one piece of evidence — metadata only. The bytes
  * themselves are fetched separately, from
  * `GET .../evidence/:evidenceId/attachment/content`.
@@ -2690,6 +2697,7 @@ export interface EvidenceAttachmentView {
   contentType: string;
   sizeBytes: number;
   checksumSha256: string;
+  fileState: StoredFileState;
   createdAt: string;
 }
 
@@ -3225,6 +3233,8 @@ export interface ResourceView {
   originalFilename: string | null;
   contentType: string | null;
   sizeBytes: number | null;
+  /** Null for a link. */
+  fileState: StoredFileState | null;
   externalUrl: string | null;
   uploadedById: string;
   uploadedByName: string;

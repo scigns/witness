@@ -1,8 +1,12 @@
 /**
  * Makes the stored files match a database: every file that it has a record of
  * is there and is what it was. It goes by those records and nothing else, so
- * after a recovery it brings back nothing that was erased, and it deletes
- * nothing at all.
+ * after a recovery it brings back nothing that was erased. Of what no record
+ * speaks of it deletes only what a confirmed erasure was to (`inventory.ts`).
+ *
+ * What it finds is kept in the database. A file that is not whole is not served
+ * and is shown as such, and a recovery is finished only once every file was
+ * read and none is.
  */
 
 import { createPrivateKey, randomUUID, type KeyObject } from 'node:crypto';
@@ -15,7 +19,8 @@ import { resolveActor } from '../infrastructure/actor.helper.js';
 import type { StoragePort } from '../storage/storage.port.js';
 import type { FileCopyStore } from './file-copy-store.js';
 import { open, sha256Of, unwrap } from './sealed-file.js';
-import { storedFiles, type StoredFile } from './stored-files.js';
+import { erasedKeys, takeInventory } from './inventory.js';
+import { FileProblems, filesInDatabase, storedFiles, type StoredFile } from './stored-files.js';
 
 /** For one file, while its record is held. */
 const TRANSACTION = { timeout: 30 * 60_000, maxWait: 60_000 } as const;
@@ -33,12 +38,19 @@ export interface FileRecovery {
   readonly unverified: readonly string[];
   /** There, and something else than was stored. */
   readonly altered: readonly string[];
-  /** Gone, or altered, with no copy that could be read. */
+  /** Gone, with no copy that could be read. */
   readonly lost: readonly string[];
   /** The certificates whose private keys would have opened a copy of one of those. */
   readonly keysNeeded: readonly string[];
-  /** In the file store, and of no record. They are left where they are. */
-  readonly unclaimed: readonly string[];
+  /** In the file store, and of no record, wherever they are. They are left where they are. */
+  readonly quarantined: readonly string[];
+  readonly ofUnknownOrganisations: number;
+  /** What an erasure was to remove, and was still there. Deleted, unless this only looked. */
+  readonly erased: readonly string[];
+  /** Erased by the security journal, and still with a record here. Never brought back. */
+  readonly erasedButRecorded: readonly string[];
+  /** Whether nothing is left to do. Until then no recovery is finished. */
+  readonly complete: boolean;
 }
 
 /** Every private key in a PEM text. After a rotation an older backup may need an older one. */
@@ -53,21 +65,25 @@ export function readPrivateKeys(pem: string): KeyObject[] {
   throw new BackupRefusedError('That is not a private key, or it still needs its password.');
 }
 
-/** Without `copies` it only looks. */
+/** Without `copies` it only looks, and writes down what it saw. */
 export async function recoverFiles(
   db: PrismaClient,
   originals: StoragePort | null,
   copies: Copies | null,
   options: { readonly replaceAltered: boolean } = { replaceAltered: false },
 ): Promise<FileRecovery> {
+  const known = await FileProblems.of(db);
   const inDatabase = await filesInDatabase(db);
-  let { whole } = inDatabase;
+  for (const name of inDatabase.whole) await known.set(name, null);
+  let whole = inDatabase.whole.length;
   let broughtBack = 0;
   const unverified: string[] = [];
   const altered = [...inDatabase.altered];
   const lost = [...inDatabase.lost];
+  const erasedButRecorded: string[] = [];
   const keysNeeded = new Set<string>();
   const claimed = new Set<string>();
+  const erasable = await erasedKeys(db);
 
   for await (const file of storedFiles(db)) {
     if (originals === null) {
@@ -81,6 +97,10 @@ export async function recoverFiles(
       continue;
     }
     claimed.add(file.storageKey);
+    if (erasable.has(file.storageKey)) {
+      erasedButRecorded.push(name);
+      continue;
+    }
     const found = await originals.get(file.storageKey);
     if (found !== null) {
       const same =
@@ -88,7 +108,10 @@ export async function recoverFiles(
         (file.checksumSha256 === null || sha256Of(found.content) === file.checksumSha256);
       if (same) {
         if (file.checksumSha256 === null) unverified.push(name);
-        else whole += 1;
+        else {
+          whole += 1;
+          await known.set(name, null);
+        }
         continue;
       }
       if (copies === null || !options.replaceAltered) {
@@ -97,29 +120,51 @@ export async function recoverFiles(
       }
     }
     const content = copies === null ? null : await contentOf(file, copies, keysNeeded);
-    if (content === null) lost.push(name);
-    else if (await putBack(db, originals, file, content)) broughtBack += 1;
+    if (content === null) (found === null ? lost : altered).push(name);
+    else if (await putBack(db, originals, file, content)) {
+      broughtBack += 1;
+      await known.set(name, null);
+    }
   }
-  const unclaimed = originals === null ? [] : await unclaimedIn(db, originals, claimed);
-  if (copies !== null) {
-    await note(db, { broughtBack, altered: altered.length, lost: lost.length });
-  }
+  for (const name of lost) await known.set(name, 'missing');
+  for (const name of altered) await known.set(name, 'altered');
+  for (const name of [...unverified, ...erasedButRecorded]) await known.set(name, 'unverified');
+
+  const { quarantined, ofUnknownOrganisations, erased } =
+    originals === null
+      ? { quarantined: [], ofUnknownOrganisations: 0, erased: [] }
+      : await takeInventory(db, originals, claimed, { deleteErased: copies !== null });
+  const complete =
+    [lost, altered, unverified, erasedButRecorded].every(({ length }) => length === 0) &&
+    (copies !== null || erased.length === 0);
+  await note(db, complete, {
+    ...{ onlyLooked: String(copies === null), complete: String(complete) },
+    ...{ whole, broughtBack, altered: altered.length, lost: lost.length },
+    ...{ unverified: unverified.length, quarantined: quarantined.length, erased: erased.length },
+  });
   return {
-    ...{ whole, broughtBack, unverified, altered, lost, unclaimed },
-    keysNeeded: [...keysNeeded],
+    ...{ whole, broughtBack, unverified, altered, lost, quarantined, ofUnknownOrganisations },
+    ...{ erased, erasedButRecorded, complete, keysNeeded: [...keysNeeded] },
   };
 }
 
-async function note(db: PrismaClient, counts: Readonly<Record<string, number>>): Promise<void> {
+/** What came of it, and whether the recovery that this database is from is finished now. */
+async function note(
+  db: PrismaClient,
+  complete: boolean,
+  found: Readonly<Record<string, string | number>>,
+): Promise<void> {
   const now = new Date();
   await db.$transaction(async (tx) => {
+    const compared = { comparedAt: now, completedAt: complete ? now : null };
+    await tx.fileRecovery.upsert({ where: { id: 1 }, create: compared, update: compared });
     const actor = await resolveActor(tx, {
       subject: 'system:restoration',
       displayName: 'Witness Restoration',
       kind: 'system',
       roles: [],
     });
-    const metadata = Object.fromEntries(Object.entries(counts).map(([key, n]) => [key, String(n)]));
+    const metadata = Object.fromEntries(Object.entries(found).map(([key, n]) => [key, String(n)]));
     const event = { action: 'stored_files.recovered', actor, metadata } as const;
     await appendAuditEvent(tx, 'database', randomUUID(), event, now);
   });
@@ -173,58 +218,4 @@ async function putBack(
     }
     return true;
   }, TRANSACTION);
-}
-
-/** Those that came back with the database itself. */
-async function filesInDatabase(
-  db: PrismaClient,
-): Promise<{ whole: number; altered: string[]; lost: string[] }> {
-  const rows = await db.$queryRaw<{ file: string; state: string }[]>`
-    SELECT "kind" || ' ' || "id" AS "file",
-      CASE WHEN "content" IS NULL THEN 'lost'
-        WHEN "size_bytes" = octet_length("content")
-          AND "checksum_sha256" = encode(sha256("content"), 'hex') THEN 'whole'
-        ELSE 'altered' END AS "state"
-    FROM (
-      SELECT 'evidence-attachment' AS "kind", "id", "content", "size_bytes", "checksum_sha256"
-        FROM "evidence_attachment" WHERE "storage_key" IS NULL
-      UNION ALL
-      SELECT 'resource', "id", "content", "size_bytes", "checksum_sha256"
-        FROM "resource" WHERE "storage_key" IS NULL AND "resource_type" = 'file'
-    ) "files"`;
-  const of = (state: string) => rows.filter((row) => row.state === state).map(({ file }) => file);
-  return { whole: of('whole').length, altered: of('altered'), lost: of('lost') };
-}
-
-/** Only below the organisations that this database knows, which is as far as it can ask. */
-async function unclaimedIn(
-  db: PrismaClient,
-  originals: StoragePort,
-  claimed: ReadonlySet<string>,
-): Promise<string[]> {
-  const unclaimed: string[] = [];
-  for (const { id } of await db.organisation.findMany({ select: { id: true } })) {
-    let cursor: string | undefined;
-    do {
-      const page = await originals.list(`${id}/`, cursor);
-      unclaimed.push(...page.objects.map(({ key }) => key).filter((key) => !claimed.has(key)));
-      cursor = page.cursor ?? undefined;
-    } while (cursor !== undefined);
-  }
-  if (unclaimed.length === 0) return [];
-  const where = { storageKey: { in: unclaimed } };
-  const select = { storageKey: true } as const;
-  // One that was uploaded meanwhile or is just now, or that an erasure is about
-  // to remove, is accounted for.
-  const known = await Promise.all([
-    db.evidenceAttachment.findMany({ where, select }),
-    db.resource.findMany({ where, select }),
-    db.storageReservation.findMany({
-      where: { ...where, state: { in: ['RESERVED', 'WRITING'] } },
-      select,
-    }),
-    db.erasureFile.findMany({ where: { ...where, removedAt: null }, select }),
-  ]);
-  const accounted = new Set(known.flat().map(({ storageKey }) => storageKey));
-  return unclaimed.filter((key) => !accounted.has(key));
 }

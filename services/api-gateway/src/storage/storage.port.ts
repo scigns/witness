@@ -43,7 +43,26 @@ export interface StorageInventoryPage {
   readonly cursor: string | null;
 }
 
+/** Something in the store, wherever it is and whatever it is called. */
+export interface InventoriedFile extends StoredObjectMetadata {
+  readonly bucket: string;
+  /** Whether that bucket is where a file of this name is read from. */
+  readonly atHome: boolean;
+}
+
 export abstract class StoragePort {
+  /**
+   * All there is, of any organisation and of none, for the commands that compare
+   * the store to a database. The service never asks. Unsupported adapters must fail closed.
+   */
+  // eslint-disable-next-line require-yield
+  async *everything(): AsyncGenerator<InventoriedFile> {
+    throw new Error('This storage provider cannot list all that it has.');
+  }
+  /** Deletes that one, and fails unless it is gone. */
+  async discard(_file: InventoriedFile): Promise<void> {
+    throw new Error('This storage provider cannot delete what an inventory found.');
+  }
   /** Read-only provider verification. Unsupported adapters must fail closed. */
   async verifyNamespace(_prefix: string): Promise<void> {
     throw new Error('This storage provider cannot verify namespace allocation.');

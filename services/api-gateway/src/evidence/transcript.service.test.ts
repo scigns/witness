@@ -87,6 +87,7 @@ function fakePrisma() {
       evidenceId: EVIDENCE_UNATTRIBUTED,
       content: Buffer.from('x'),
       storageKey: null,
+      ...{ sizeBytes: 1, checksumSha256: null },
       contentType: 'audio/wav',
     },
     {
@@ -94,6 +95,7 @@ function fakePrisma() {
       evidenceId: EVIDENCE_ATTRIBUTED,
       content: Buffer.from('x'),
       storageKey: null,
+      ...{ sizeBytes: 1, checksumSha256: null },
       contentType: 'audio/wav',
     },
   ];

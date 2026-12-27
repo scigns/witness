@@ -227,34 +227,38 @@ opens them.
 
 `deploy.sh` leaves no moment without a backup that can be recovered:
 
-1. Before it changes anything it backs up both databases, encrypted, and sends them. The API that is
+1. If Keycloak was never enrolled, it first makes sure that nothing changes there from now on:
+   [the hold](IDENTITY_PROVIDER_RECOVERY.md#the-hold). People go on signing in, and cannot register
+   or change a password.
+2. Before it changes anything it backs up both databases, encrypted, and sends them. The API that is
    still running puts Witness's on record in the archive, also the older ones: they journal what
    this release's scripts write, although they do not know it. The restoration is
    [rehearsed](#at-every-deployment).
-2. It migrates, and enrols what was not enrolled. What was journalled about earlier backups is taken
+3. It migrates, and enrols what was not enrolled. What was journalled about earlier backups is taken
    into the new tables.
-3. It backs up both again, into `migrated` in the same evidence folder, and rehearses the
+4. It backs up both again, into `migrated` in the same evidence folder, and rehearses the
    restoration of that one too. If something was enrolled, this happens before anybody is served,
    and a failure leaves the API stopped. Otherwise it happens afterwards, and a failure is recorded
    as `success_without_backup` while the release goes on serving.
-4. Those are uploaded, and not yet verified. **Keep them and everything from before** until
+5. Those are uploaded, and not yet verified. **Keep them and everything from before** until
 
    ```bash
-   WITNESS_COMPOSE=1 bash scripts/ops/confirm-backups.sh <evidence folder>
+   WITNESS_COMPOSE=1 bash scripts/ops/release-identity.sh <evidence folder>
    ```
 
-   succeeds, which needs [somebody outside production](BACKUP_LIFECYCLE.md#uploaded-is-not-verified)
-   to have read them.
+   succeeds, or `confirm-backups.sh` if Keycloak had been enrolled before. It ends the hold,
+   and needs [somebody outside production](BACKUP_LIFECYCLE.md#uploaded-is-not-verified) to have
+   read them.
 
 A backup of Witness from before the upgrade is recovered with **this** release: `restore.sh`,
 `prisma migrate deploy`, `recover-database.js`. The release of PR 310 or 311 refuses that archive,
 because it holds entries of a kind that it does not know. That is another reason not to go back to
 it.
 
-A Keycloak backup from before Keycloak was enrolled can be restored only until that enrolment, which
-is what a failed upgrade needs. Afterwards it is refused. If Keycloak alone is lost between the
-first backup and the enrolment, somebody disabled in those minutes would be enabled again, because
-PR 310 did not record that.
+**Whenever the host is lost in between**, the newest backup of each that the archive knows is
+enough. A Keycloak backup from under the hold can be restored before the enrolment and after it, because
+nothing had changed since. One from before the hold can be restored only until the enrolment, which
+is what an upgrade that failed needs.
 
 ## Recovering: after any restoration
 
@@ -396,7 +400,9 @@ release to come from. The images are pulled from the machine's own store, not fr
 - **Ordinary deletions are not repeated**, such as an agenda item someone removed. Confirmed
   erasures are.
 - **Stored files are checked by [a command of their own](STORED_FILE_RECOVERY.md#bringing-files-back).**
-  An erasure that is repeated asks again for its files to be removed.
+  An erasure that is repeated asks again for its files to be removed, and the recovery of the files
+  removes them also where the backup had neither. **Until that command succeeds the recovery is not
+  finished**, and Witness says so of each file.
 - **The identity provider is restored separately**, and signing in stays closed until it was
   [reconciled](IDENTITY_PROVIDER_RECOVERY.md) with what is recovered here.
 - **Time comes from the servers.** The gate trusts the database server's clock, and a recovery

@@ -345,6 +345,8 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     randomUUID(),
     randomUUID(),
   ];
+  /** Of an item that no backup has: it was made after this one, and erased since. */
+  const [laterId, laterFile] = [randomUUID(), `${organisationId}/resource/${randomUUID()}`];
   let joinedAtWork: string;
   const subjects: Record<string, string> = {};
 
@@ -444,17 +446,32 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       where: { id: sessionId },
       data: { retentionHoldReason: 'Private reason' },
     });
-    await db.$transaction(async (tx) => {
-      const actor = await resolveActor(tx, {
-        subject: `user:${ben}`,
-        displayName: 'ben',
-        kind: 'human',
-        roles: [],
-      });
-      const type = 'co_design_session';
-      const plan = await planErasure(tx, workspaceId, type, erasedId, `user:${ben}`, true);
-      await carryOut(tx, randomUUID(), type, erasedId, plan, actor, new Date());
+    await db.coDesignSession.create({
+      data: {
+        ...{ organisationId, workspaceId, id: laterId, title: 'Later', purpose: 'Test' },
+        ...{ sessionType: 'workshop', deliveryMode: 'online', primaryFacilitatorId: ben },
+        ...{ status: 'closed', participantVisibility: 'facilitators_only' },
+      },
     });
+    await db.resource.create({
+      data: {
+        ...{ id: laterFile.split('/')[2]!, workspaceId, sessionId: laterId, title: 'Later' },
+        ...{ resourceType: 'file', storageKey: laterFile, uploadedById: ben },
+      },
+    });
+    for (const itemId of [erasedId, laterId]) {
+      await db.$transaction(async (tx) => {
+        const actor = await resolveActor(tx, {
+          subject: `user:${ben}`,
+          displayName: 'ben',
+          kind: 'human',
+          roles: [],
+        });
+        const type = 'co_design_session';
+        const plan = await planErasure(tx, workspaceId, type, itemId, `user:${ben}`, true);
+        await carryOut(tx, randomUUID(), type, itemId, plan, actor, new Date());
+      });
+    }
     // As the API does while it runs.
     succeeded(command('ship-journal.js', [], live));
   }, 180_000);
@@ -564,6 +581,8 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       // Both of the workspace's, and the organisation's own.
       invitationsRevoked: 3,
       erasuresRepeated: 1,
+      // Of what this database never had.
+      erasedFiles: 1,
       // Consent, evidence, a community's restriction and a hold.
       restrictionsApplied: 4,
       accountsWithoutSignIn: 0,
@@ -620,6 +639,13 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     expect(erased).toMatchObject({
       actor: { subject: 'system:restoration' },
       metadata: { repeatsPlanDigest: expect.any(String), firstConfirmedAt: expect.any(String) },
+    });
+    expect(await db.erasedFile.findMany()).toMatchObject([
+      { storageKey: laterFile, removedAt: null },
+    ]);
+    // And no file is taken for recovered before it was compared.
+    expect(await db.fileRecovery.findUnique({ where: { id: 1 } })).toMatchObject({
+      ...{ comparedAt: null, completedAt: null },
     });
     const [event] = await db.auditEvent.findMany({ where: { action: 'database.restored' } });
     expect(event).toMatchObject({ metadata: { signInsRemoved: '1', erasuresRepeated: '1' } });
@@ -733,6 +759,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       `UPDATE knowledge_assertion SET retracted_at = now(), perspective_tags = '{community_restricted}' WHERE id = ${id('b01')}`,
       `INSERT INTO erasure (id, organisation_id, workspace_id, item_type, item_id, plan_digest, confirmed_by_id, confirmed_at, next_attempt_at)
        VALUES (${id('f5')}, ${id('d1')}, ${id('e1')}, 'co_design_session', ${id('302')}, repeat('0', 64), ${id('c1')}, now(), now())`,
+      `INSERT INTO erasure_file (id, erasure_id, storage_key) VALUES (gen_random_uuid(), ${id('f5')}, 'someone/resource/something')`,
       `DELETE FROM identity_link WHERE id = ${id('b2')}`,
       `INSERT INTO removed_address (address_hash, removed_at, quarantined_until)
        VALUES (encode(sha256('ana@agency.example'), 'hex'), now(), now() + interval '90 days')`,
@@ -754,6 +781,9 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
 
     const restored = await restoreInto('kinds_back', join(backups, dump!), path);
     succeeded(recover(restored, path));
+    expect(await connect(restored).erasedFile.findMany()).toMatchObject([
+      { storageKey: 'someone/resource/something', removedAt: null },
+    ]);
     const holds = async (what: string) =>
       (
         await connect(restored).$queryRawUnsafe<{ holds: boolean }[]>(`SELECT (${what}) AS holds`)

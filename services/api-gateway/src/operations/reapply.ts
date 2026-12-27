@@ -129,6 +129,7 @@ export const DETAIL = {
     plan_digest: text,
     confirmed_at: at,
   }),
+  erasure_file: z.object({ erasure_id: text, storage_key: text }),
 } as const;
 type Kind = keyof typeof DETAIL;
 type Detail<K extends Kind> = z.infer<(typeof DETAIL)[K]>;
@@ -485,6 +486,18 @@ export async function repeatErasures(
     count += 1;
   }
   return count;
+}
+
+/**
+ * The files that those erasures were to remove, also of items that were made
+ * after the backup, which nothing else here speaks of. They may still be in the
+ * file store, which no restoration of a database changes.
+ */
+export async function importErasedFiles(tx: Tx, changes: Changes): Promise<number> {
+  const files = changes.all('erasure_file').map((one) => ({
+    ...{ storageKey: one.storage_key, erasureId: one.erasure_id },
+  }));
+  return (await tx.erasedFile.createMany({ data: files, skipDuplicates: true })).count;
 }
 
 /**

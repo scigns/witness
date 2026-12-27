@@ -35,6 +35,7 @@ import { changeIn, follows, readEvidence, type Evidence } from './evidence.js';
 import {
   Changes,
   importBackups,
+  importErasedFiles,
   importProvider,
   importRemovals,
   REASON,
@@ -71,6 +72,8 @@ export interface Settlement {
   readonly accessReduced: number;
   readonly restrictionsApplied: number;
   readonly erasuresRepeated: number;
+  /** Of erasures since the backup, to be removed from the file store if they are still there. */
+  readonly erasedFiles: number;
   /** For an administrator to decide: neither role was the lesser one. */
   readonly rolesWithheld: number;
   /** For a review there is no procedure for yet: what is private to them stays closed. */
@@ -163,11 +166,15 @@ async function settle(
     invitationsRevoked: await revokeInvitations(tx, actor, now),
     // First, so that nothing is spent on what goes anyway.
     erasuresRepeated: await repeatErasures(tx, what, actor, now),
+    erasedFiles: await importErasedFiles(tx, what),
     restrictionsApplied: await restrictAgain(tx, what, actor, now),
     accountsWithoutSignIn: await tx.user.count({
       where: { accountState: 'active', identityLinks: { none: {} } },
     }),
   };
+  // Until recover-files.js has read every file, nobody knows whether they fit.
+  const unknown = { recoveredAt: now, comparedAt: null, completedAt: null };
+  await tx.fileRecovery.upsert({ where: { id: 1 }, create: unknown, update: unknown });
   const metadata = {
     ...Object.fromEntries(Object.entries(settlement).map(([key, n]) => [key, String(n)])),
     segment: String(evidence.last.number),

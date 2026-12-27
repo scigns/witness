@@ -48,7 +48,13 @@ import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { describeFailure } from '../observability/safe-error.js';
 import { validateUploadMetadata } from '../storage/upload-metadata.js';
 import { StoragePort } from '../storage/storage.port.js';
-import { assertStorageOwnership, resolveStoredContent } from '../storage/storage.service.js';
+import {
+  asStoredFileResponse,
+  assertStorageOwnership,
+  filesAwaitComparison,
+  fileStateOf,
+  resolveStoredContent,
+} from '../storage/storage.service.js';
 import { StorageQuotaService } from '../organisations/storage-quota.service.js';
 import type { StorageReservation } from '@prisma/client';
 import type { Principal } from '../authz/authorization.port.js';
@@ -70,8 +76,14 @@ export interface ResourceContent {
 }
 
 type ResourceRow = Awaited<ReturnType<PrismaService['resource']['findFirstOrThrow']>> & {
+  fileProblem: { problem: string } | null;
   uploadedBy: { displayName: string };
 };
+
+const ALSO = {
+  uploadedBy: { select: { displayName: true } },
+  fileProblem: { select: { problem: true } },
+} as const;
 
 @Injectable()
 export class ResourcesService {
@@ -88,11 +100,12 @@ export class ResourcesService {
 
     const rows = await this.prisma.resource.findMany({
       where: { workspaceId },
-      include: { uploadedBy: { select: { displayName: true } } },
+      include: ALSO,
       orderBy: { createdAt: 'desc' },
     });
 
-    return rows.map(toView);
+    const awaits = await filesAwaitComparison(this.prisma);
+    return rows.map((row) => toView(row, awaits));
   }
 
   async createLink(
@@ -120,7 +133,7 @@ export class ResourcesService {
     });
 
     await this.persist(outcome.resource, outcome.event, now);
-    return toView(await this.requireRow(workspaceId, outcome.resource.id));
+    return toView(await this.requireRow(workspaceId, outcome.resource.id), false);
   }
 
   async createFile(
@@ -218,7 +231,10 @@ export class ResourcesService {
       throw error;
     }
     if (reservation.state === 'COMMITTED')
-      return toView(await this.requireRow(workspaceId, reservation.targetId));
+      return toView(
+        await this.requireRow(workspaceId, reservation.targetId),
+        await filesAwaitComparison(this.prisma),
+      );
     const resource = { ...outcome.resource, id: toResourceId(reservation.targetId) };
     const storageKey = reservation.storageKey;
     let putCompleted = false;
@@ -251,7 +267,8 @@ export class ResourcesService {
         throw new PayloadTooLargeException({ error: { code: error.code, message: error.message } });
       throw error;
     }
-    return toView(await this.requireRow(workspaceId, resource.id));
+    // Just stored.
+    return toView(await this.requireRow(workspaceId, resource.id), false);
   }
 
   async content(workspaceId: string, resourceId: string): Promise<ResourceContent> {
@@ -275,12 +292,7 @@ export class ResourcesService {
         id: row.id,
       });
     } catch (error) {
-      throw new NotFoundException({
-        error: {
-          code: 'RESOURCE_NOT_FOUND',
-          message: error instanceof Error ? error.message : String(error),
-        },
-      });
+      throw asStoredFileResponse(error, 'RESOURCE_NOT_FOUND');
     }
 
     return {
@@ -435,7 +447,7 @@ export class ResourcesService {
   private async requireRow(workspaceId: string, resourceId: string): Promise<ResourceRow> {
     const row = await this.prisma.resource.findUnique({
       where: { id: resourceId },
-      include: { uploadedBy: { select: { displayName: true } } },
+      include: ALSO,
     });
 
     if (row === null || row.workspaceId !== workspaceId) {
@@ -483,7 +495,7 @@ function toDomain(row: {
   };
 }
 
-function toView(row: ResourceRow): ResourceView {
+function toView(row: ResourceRow, awaitsComparison: boolean): ResourceView {
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -495,6 +507,7 @@ function toView(row: ResourceRow): ResourceView {
     originalFilename: row.originalFilename,
     contentType: row.contentType,
     sizeBytes: row.sizeBytes,
+    fileState: row.resourceType === 'file' ? fileStateOf(row, awaitsComparison) : null,
     externalUrl: row.externalUrl,
     uploadedById: row.uploadedById,
     uploadedByName: row.uploadedBy.displayName,

@@ -97,7 +97,13 @@ import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { PolicyEnforcementService } from '../authz/policy-enforcement.service.js';
 import type { Action, Principal } from '../authz/authorization.port.js';
 import { accountsEverLinked, identityIsProtected } from '../participants/linked-accounts.js';
-import { toDetail, toDomainEvidence, type EvidenceRow } from './evidence.service.js';
+import {
+  EVIDENCE_WITH_FILE,
+  toDetail,
+  toDomainEvidence,
+  withFileState,
+  type EvidenceRow,
+} from './evidence.service.js';
 
 const SESSION_SUBJECT_PREFIX = 'user:';
 
@@ -835,7 +841,7 @@ export class EvidenceReviewService {
   ): Promise<EvidenceRow> {
     const row = await this.prisma.evidence.findUnique({
       where: { id: evidenceId },
-      include: { attachment: true, transcript: true },
+      include: EVIDENCE_WITH_FILE,
     });
     if (row === null || row.workspaceId !== workspaceId || row.sessionId !== sessionId) {
       throw new NotFoundException({
@@ -845,7 +851,7 @@ export class EvidenceReviewService {
         },
       });
     }
-    return row;
+    return withFileState(this.prisma, row);
   }
 
   private async requireAssignmentRow(

@@ -531,9 +531,7 @@ def first_installation():
     start('api')
     until('the API answers', lambda: ask('GET', '/health')[0] == 200)
     check('it is not ready while its identity provider was never enrolled', not ready())
-    last = json.loads(operation('enrol-identity', '--describe', env=of_the_provider()).stdout)['lastActivity']
-    operation('enrol-identity', '--in-use', last, env=of_the_provider())
-    place.people = people()
+    enrol_the_identity_provider()
     start_api()
     check('once enrolled, it starts, and the archive has heard of it', len(segments()) > 0)
     services('exec', '-T', 'postgres', 'psql', '-Xq', '-v', 'ON_ERROR_STOP=1', '-U', 'witness', '-d', 'witness',
@@ -545,12 +543,72 @@ def first_installation():
         upload(f'{attachment_of(session, evidence)}', PAPER + session.encode(), 'admin-session')
     place.paper = upload(f'/api/v1/workspaces/{WORKSPACE}/resources/file', PAPER + b'any', 'admin-session', title='Paper')['id']
     check('files that people upload go to the file store', len(stored_files()) == 3)
+    [place.erased_file] = [key for key in stored_files() if ERASED.encode() in store('cat', f'local/{key}', text=False).stdout]
     copied = json.loads(files_script('copy-files.sh').stdout)
-    check('each has an encrypted copy elsewhere', copied == {'files': 3, 'copied': 3, 'problems': []} and all(
+    check('each has an encrypted copy elsewhere', (copied['files'], copied['copied'], copied['problems']) == (3, 3, []) and all(
         b'%PDF' not in store('cat', f'local/backups-files/{key}', text=False).stdout for key in copies_of_files()), copied)
 
     start('graph-projector')
     until('the graph has what was confirmed', lambda: graph_has('session 01') and graph_has('session 02'))
+
+
+def enrol_the_identity_provider():
+    """As deploy.sh does it for an installation from before there was such a thing."""
+    log('The identity provider is enrolled, and held until a backup from after that is verified')
+    pilot = {'cwd': place.checkout, 'env': {**place.environment, 'WITNESS_BACKUP_WITHOUT_FILES': '1'}}
+    stays = identity('stays')
+
+    def enrol(ok=True):
+        last = json.loads(operation('enrol-identity', '--describe', env=of_the_provider()).stdout)['lastActivity']
+        return operation('enrol-identity', '--in-use', last, env=of_the_provider(), ok=ok)
+
+    def is_held(when):
+        for what, change in (
+            ('nobody can be disabled', ('update', f'users/{stays}', '-r', 'witness', '-s', 'enabled=false')),
+            ('nobody can be added', ('create', 'users', '-r', 'witness', '-s', 'username=late')),
+            ('no password can be set', ('set-password', '-r', 'witness', '--username', 'stays', '--new-password',
+                                        secrets.token_hex(16))),
+            ('no rule can be changed', ('update', 'realms/witness', '-s', 'passwordPolicy=length(8)')),
+        ):
+            refused = administer(*change, ok=False)
+            check(f'{when}, {what} at Keycloak', refused.returncode != 0, refused.stdout + refused.stderr)
+
+    refused = enrol(ok=False)
+    check('it is not enrolled while it may still change', refused.returncode != 0 and 'hold-identity' in refused.said, refused.said)
+    operation('hold-identity', env=of_the_provider())
+    is_held('before the backup that precedes the enrolment')
+    refused = enrol(ok=False)
+    check('nor without a backup from after that', refused.returncode != 0 and 'no backup on record' in refused.said, refused.said)
+    run(['bash', 'scripts/pilot/backup.sh', str(place.folder / 'held')], **pilot)
+    enrol()
+    place.people = people()
+    start_api()
+    is_held('after the enrolment')
+    refused = operation('hold-identity', '--abandon', env=of_the_provider(), ok=False)
+    check('it cannot be let go by giving up', refused.returncode != 0 and 'has begun' in refused.said, refused.said)
+
+    release = ['bash', 'scripts/ops/release-identity.sh']
+    options = {'cwd': place.checkout, 'env': {**place.environment, 'WITNESS_COMPOSE': '1'}, 'ok': False}
+    look_at_backups()
+    before = run([*release, str(place.folder / 'held')], **options)
+    check('nor by backups from before its enrolment, although they are verified', before.returncode != 0
+          and 'Verified by somebody' in before.stdout and 'verified a backup of Witness from after' in before.stderr,
+          before.stdout + before.stderr)
+    after = place.folder / 'enrolled'
+    run(['bash', 'scripts/pilot/backup.sh', str(after)], **pilot)
+    uploaded = run([*release, str(after)], **options)
+    check('nor by backups that were only uploaded', uploaded.returncode != 0 and 'Not verified' in uploaded.stderr, uploaded.stderr)
+    is_held('until they are verified')
+    look_at_backups()
+    released = run([*release, str(after)], **options)
+    check('once both are verified it is let go', released.returncode == 0, released.stdout + released.stderr)
+    administer('update', f'users/{stays}', '-r', 'witness', '-s', 'firstName=Somebody')
+    # The first of its week and month goes to all three, and those after it only to the daily ones.
+    for system in ('keycloak', 'witness'):
+        [found] = (place.folder / 'held').glob(f'{system}-*.dump.cms')
+        digest = hashlib.sha256(found.read_bytes()).hexdigest()
+        check(f'the first backup of {system} is kept for each period', all(
+            any(digest in name for name in off_the_host(period)) for period in BACKUP_DAYS))
 
 
 def ordinary_release():
@@ -586,8 +644,7 @@ def ordinary_release():
     check('and leaves no copy of the database behind',
           sql("SELECT count(*) FROM pg_database WHERE datname = 'witness_rehearsal'") == '0')
     certificate = hashlib.sha256(ssl.PEM_cert_to_DER_cert((place.folder / 'backup.crt').read_text())).hexdigest()
-    # The first of its week and month goes to all three, and the one after it only to the daily ones.
-    for when, folder, periods in (('from before', evidence, BACKUP_DAYS), ('from after', evidence / 'migrated', ('daily',))):
+    for when, folder in (('from before', evidence), ('from after', evidence / 'migrated')):
         for system, table in (('keycloak', 'identity_backup'), ('witness', 'witness_backup')):
             [found] = folder.glob(f'{system}-*.dump.cms')
             backup = found if when == 'from before' and system == 'witness' else backup
@@ -595,7 +652,7 @@ def ordinary_release():
             check(f'its backup of {system} {when} is encrypted, and is on record with its certificate',
                   b'PGDMP' not in found.read_bytes() and sql(
                       f"SELECT certificate_sha256 FROM {table} WHERE sha256 = '{digest}'") == certificate)
-            check('and is off the host', all(any(digest in name for name in off_the_host(period)) for period in periods))
+            check('and is off the host', any(digest in name for name in off_the_host('daily')))
     check('nothing else is left of either', not list(evidence.rglob('*.dump')) and not list(evidence.rglob('*.tmp')))
     return backup
 
@@ -634,6 +691,12 @@ def look_at_files(ok=True):
     return result
 
 
+def shown_state():
+    """What people are told of the paper, by the list they find it in."""
+    found = done(ask('GET', f'/api/v1/workspaces/{WORKSPACE}/resources', 'fresh-session'))['resources']
+    return next(one['fileState'] for one in found if one['id'] == place.paper)
+
+
 def files_lost(how):
     log(f'{how}: the file store is lost as well')
     check(f'{how}: the erased file was not in it any more', not any(
@@ -642,28 +705,66 @@ def files_lost(how):
         store('rm', '--recursive', '--force', f'local/{bucket}/')
     paper = f'/api/v1/workspaces/{WORKSPACE}/resources/{place.paper}/content'
     recording = f'{attachment_of(KEPT, uuid("701"))}/content'
+    check(f'{how}: no file is said to be recovered before it was compared', shown_state() == 'unverified')
     check(f'{how}: nothing is left of the files', stored_files() == [] and download(paper, 'fresh-session') is None)
     looked = files_script('recover-files.sh', '--check', ok=False)
     check(f'{how}: it is said which are gone, and nothing is changed',
           looked.returncode != 0 and len(json.loads(looked.stdout)['lost']) == 2 and stored_files() == [], looked.stdout)
+    check(f'{how}: and people see that it is missing', shown_state() == 'missing')
     no_key = files_script('recover-files.sh', str(place.certificates / 'private.key'), env=for_reading(), ok=False)
     check(f'{how}: no other key opens a copy',
           no_key.returncode != 0 and json.loads(no_key.stdout)['broughtBack'] == 0, no_key.stdout + no_key.stderr)
+    # One of them comes back, and the copy of the other is not what it was. Object Lock keeps the
+    # real one from that, so what is damaged is only what the database says of it.
+    damaged = f"UPDATE file_copy SET sealed_sha256 = %s WHERE resource_id = '{place.paper}'"
+    right = sql(f"SELECT sealed_sha256 FROM file_copy WHERE resource_id = '{place.paper}'")
+    sql(damaged % "repeat('0', 64)")
+    part = files_script('recover-files.sh', str(place.folder / 'backup.key'), env=for_reading(), ok=False)
+    found = json.loads(part.stdout)
+    check(f'{how}: a recovery that brings back only some is not complete, and says of which', part.returncode != 0
+          and (found['broughtBack'], found['lost'], found['complete']) == (1, [f'resource {place.paper}'], False)
+          and shown_state() == 'missing' and sql('SELECT completed_at IS NULL FROM file_recovery') == 't', part.stdout)
+    sql(damaged % f"'{right}'")
     said = json.loads(files_script('recover-files.sh', str(place.folder / 'backup.key'), env=for_reading()).stdout)
     check(f'{how}: every file that the database still has a record of is back',
-          (said['broughtBack'], said['lost'], said['altered']) == (2, [], []), said)
+          (said['broughtBack'], said['whole'], said['lost'], said['altered'], said['complete']) == (1, 1, [], [], True)
+          and shown_state() == 'available', said)
     check(f'{how}: and people can open them, as they were', download(paper, 'fresh-session') == PAPER + b'any'
           and download(recording, 'fresh-session') == PAPER + KEPT.encode())
     check(f'{how}: what was erased did not come back', len(stored_files()) == 2 and not any(
         ERASED.encode() in store('cat', f'local/{key}', text=False).stdout for key in stored_files()))
 
+    # The file store is put back to an earlier state of its own, and has what nobody knows.
+    stranger = f'documents/{secrets.token_hex(4)}-0000-4000-8000-000000000000/resource/{uuid("999")}'
+    for key in (place.erased_file, stranger):
+        store('pipe', f'local/{key}', input=f'%PDF {ERASED}')
+    looked = files_script('recover-files.sh', '--check', ok=False)
+    found = json.loads(looked.stdout)
+    check(f'{how}: what was erased, and is there again, is found', looked.returncode != 0
+          and (found['erased'], found['quarantined']) == ([place.erased_file], [stranger]), looked.stdout)
+    said = json.loads(files_script('recover-files.sh', str(place.folder / 'backup.key'), env=for_reading()).stdout)
+    left = stored_files()
+    check(f'{how}: and deleted, by what the security archive has of its erasure',
+          said['erased'] == [place.erased_file] and place.erased_file not in left, said)
+    check(f'{how}: a file of an organisation that nobody knows is kept, and put in quarantine', stranger in left
+          and said['ofUnknownOrganisations'] == 1 and said['complete'] and sql(
+              f"SELECT organisation_known FROM quarantined_file WHERE storage_key = '{stranger.split('/', 1)[1]}'") == 'f', said)
+    store('rm', f'local/{stranger}')
+
     [altered] = [key for key in stored_files() if place.paper in key]
-    store('pipe', f'local/{altered}', input='%PDF something else')
+    # As long as what it was, and it has a copy that is whole.
+    store('pipe', f'local/{altered}', input=(PAPER + b'any').decode().replace('any', 'one'))
+    nightly = files_script('copy-files.sh', env={'WITNESS_FILE_VERIFY_DAYS': '1'}, ok=False)
+    check(f'{how}: a file that was altered and kept its size is found by the nightly run', nightly.returncode != 0
+          and json.loads(nightly.stdout)['problems'] == [{'file': f'resource {place.paper}', 'problem': 'altered'}],
+          nightly.stdout + nightly.stderr)
+    check(f'{how}: and is served to nobody', shown_state() == 'altered' and download(paper, 'fresh-session') is None)
     seen = files_script('recover-files.sh', str(place.folder / 'backup.key'), env=for_reading(), ok=False)
     check(f'{how}: a file that somebody altered is reported, and left for somebody to look at',
           seen.returncode != 0 and json.loads(seen.stdout)['altered'] == [f'resource {place.paper}'], seen.stdout)
     files_script('recover-files.sh', '--replace-altered', str(place.folder / 'backup.key'), env=for_reading())
-    check(f'{how}: and replaced when they say so', download(paper, 'fresh-session') == PAPER + b'any')
+    check(f'{how}: and replaced when they say so', download(paper, 'fresh-session') == PAPER + b'any'
+          and shown_state() == 'available')
 
 
 def uploaded_is_not_verified():
@@ -681,9 +782,9 @@ def uploaded_is_not_verified():
     check('and no local copy is deleted by it, however old', kept.returncode == 0 and all(
         copy.exists() for copy in copies), kept.stdout + kept.stderr)
     found = look_at_backups()
-    check('whoever verifies them reads each to its end, and signs for it', all(
-        one['receipts'] == one['count'] == len(one['verified']) > 0
-        for one in json.loads(found.stdout)['periods'].values()), found.said)
+    periods = json.loads(found.stdout)['periods']
+    check('whoever verifies them reads each to its end, and signs for it', len(periods['daily']['verified']) >= 4 and all(
+        one['receipts'] == one['count'] > 0 for one in periods.values()), found.said)
     confirmed = run(confirm, **options)
     check('then they are confirmed', confirmed.returncode == 0, confirmed.stdout + confirmed.stderr)
     ended = run(send, **options)
@@ -738,8 +839,11 @@ def rights_over_the_backups():
         refused = store(*command, ok=False)
         check(f'it cannot {what}', refused.returncode != 0, refused.stdout)
     seen = look_at_files()
+    found = json.loads(seen.stdout)
     check('seen from outside, every copy of a file is whole, locked, and lasts long enough',
-          json.loads(seen.stdout)['verified'] >= 2, seen.said)
+          found['verified'] >= 2 and found['problems'] == [], seen.said)
+    check('and every backup of Witness from since there are copies has those that it needs',
+          found['backups'] >= 2, seen.said)
     forced = store('rm', '--version-id', version, '--bypass', f'local/{sent}', ok=False)
     check('not even the store’s administrator can delete one before its time', forced.returncode != 0, forced.stdout)
     refused = store('pipe', f'reader/backups-daily/{ENVIRONMENT}/x', input='x', ok=False)

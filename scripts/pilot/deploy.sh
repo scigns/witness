@@ -117,6 +117,23 @@ SELECT to_regclass('public.security_journal_state') IS NOT NULL AS journal,
 SQL
 }
 
+# In the container, before it does something to an installation for the first time.
+# shellcheck disable=SC2016 # Expanded inside the containers only.
+IS_THAT_ONE='[ "$WITNESS_ENVIRONMENT_ID" = "$1" ] || { echo "This is not the environment $1" >&2; exit 1; }
+'
+# A command for Keycloak's own database, in the same server, with the rights that
+# its enrolment needs. `ask_identity <script> [argument…]`
+ask_identity() {
+  local what="$1"
+  shift
+  # shellcheck disable=SC2016 # Expanded inside the container only.
+  in_api api sh -euc '
+    WITNESS_IDENTITY_ADMIN_DATABASE_URL="$(node -e "const u = new URL(process.env.DATABASE_URL); u.pathname = process.argv[1]; u.search = \"\"; console.log(u.href)" "$1")"
+    export WITNESS_IDENTITY_ADMIN_DATABASE_URL
+    shift
+    '"$what" sh "$(identity_database)" "$@" </dev/null
+}
+
 # shellcheck disable=SC2016
 make_rehearsal() {
   drop_rehearsal && "${COMPOSE[@]}" exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" "$1"' sh \
@@ -164,6 +181,27 @@ backup_after_migration() {
   drop_rehearsal || return 1
   REHEARSING=""
   echo "migrated_restoration=rehearsed" >>"$EVIDENCE_DIR/manifest.txt"
+}
+
+# shellcheck disable=SC2016 # Expanded inside the containers only.
+enrol() {
+  local last='last() { node -p "JSON.parse(require(\"fs\").readFileSync(\"$1\")).lastActivity"; }'
+  if [[ "$NOT_ENROLLED" == *database* ]]; then
+    in_api api sh -euc "$IS_THAT_ONE$last"'
+      node dist/operations/enrol-database.js --describe >/tmp/enrolment.json
+      node dist/operations/enrol-database.js --in-use "$(last /tmp/enrolment.json)"
+    ' sh "$WITNESS_FIRST_ENROLMENT" </dev/null || return 1
+  fi
+  [[ "$NOT_ENROLLED" == *identity* ]] || return 0
+  if [[ "$NOT_ENROLLED" == *database* ]]; then
+    # The one from before the migration is from before anything could be on record.
+    WITNESS_BACKUP_CONFIRM_LATER=1 WITNESS_BACKUP_WITHOUT_FILES=1 \
+      bash scripts/pilot/backup.sh "$EVIDENCE_DIR/held" || return 1
+  fi
+  ask_identity "$IS_THAT_ONE$last"'
+    node dist/operations/enrol-identity.js --describe >/tmp/identity.json
+    node dist/operations/enrol-identity.js --in-use "$(last /tmp/identity.json)"
+  ' "$WITNESS_FIRST_ENROLMENT"
 }
 
 rollback() {
@@ -230,7 +268,14 @@ umask 077
 IMAGE_OVERRIDE="$(mktemp)"
 REHEARSAL_DB="witness_rehearsal"
 REHEARSING=""
+HOLDING=""
 clean_up() {
+  # Nothing was migrated, so nobody has to wait any longer. It uses the image override.
+  if [[ -n "$HOLDING" ]]; then
+    write_image_override "$CANDIDATE_API_ID" "$CANDIDATE_WEB_ID"
+    ask_identity 'node dist/operations/hold-identity.js --abandon' ||
+      log "KEYCLOAK STILL REFUSES EVERY CHANGE. Nobody can register or choose a password. See docs/operations/IDENTITY_PROVIDER_RECOVERY.md, \"The hold\"" >&2
+  fi
   rm -f -- "$IMAGE_OVERRIDE"
   if [[ -n "$REHEARSING" ]] && ! drop_rehearsal; then
     log "database $REHEARSAL_DB is a full copy of the system of record; drop it by hand" >&2
@@ -270,6 +315,19 @@ if [[ -n "$NOT_ENROLLED" && -z "${WITNESS_FIRST_ENROLMENT:-}" ]]; then
   exit 1
 fi
 
+# Until its enrolment nobody hears of what changes at the identity provider. So from
+# before the backup that an upgrade depends on, nothing changes there, until backups
+# from after the enrolment were verified. People go on signing in meanwhile.
+if [[ "$NOT_ENROLLED" == *identity* ]]; then
+  log "holding the identity provider as it is: until this release is verified nobody can register, or change a password, an address or a second factor"
+  HOLDING=1
+  if ! ask_identity "$IS_THAT_ONE"'node dist/operations/hold-identity.js' "$WITNESS_FIRST_ENROLMENT"; then
+    log "the identity provider could not be held; refusing to migrate. Nothing in production has changed." >&2
+    record "hold_failed"
+    exit 1
+  fi
+fi
+
 log "taking immediate Witness and identity database backups, encrypted, and sending them off this host"
 # Nobody here can decrypt a backup. So the same dump goes into the copy that the
 # rehearsal uses, while it is being encrypted.
@@ -298,6 +356,8 @@ log "stopping the API"
 "${RELEASE_COMPOSE[@]}" stop api
 
 log "applying database migrations (forward-only)"
+# Whatever comes of it, the hold stays: see "The hold" in IDENTITY_PROVIDER_RECOVERY.md.
+HOLDING=""
 if ! in_api api node node_modules/prisma/build/index.js migrate deploy; then
   log "the migration failed. The API stays stopped: do not start the previous one. See docs/operations/DATABASE_RELEASE_GATES.md" >&2
   record "migration_failed"
@@ -309,23 +369,8 @@ fi
 # that it is the one in use and not a copy.
 if [[ -n "$NOT_ENROLLED" ]]; then
   log "enrolling the ${NOT_ENROLLED//$'\n'/ and } with the security archive as ${WITNESS_FIRST_ENROLMENT}"
-  # shellcheck disable=SC2016 # Expanded inside the container only.
-  if ! in_api api sh -euc '
-      [ "$WITNESS_ENVIRONMENT_ID" = "$1" ] || { echo "This is not the environment $1" >&2; exit 1; }
-      last() { node -p "JSON.parse(require(\"fs\").readFileSync(\"$1\")).lastActivity"; }
-      case "$3" in *database*)
-        node dist/operations/enrol-database.js --describe >/tmp/enrolment.json
-        node dist/operations/enrol-database.js --in-use "$(last /tmp/enrolment.json)" ;;
-      esac
-      case "$3" in *identity*)
-        # In the same server, with the rights to make a role there.
-        WITNESS_IDENTITY_ADMIN_DATABASE_URL="$(node -e "const u = new URL(process.env.DATABASE_URL); u.pathname = process.argv[1]; u.search = \"\"; console.log(u.href)" "$2")"
-        export WITNESS_IDENTITY_ADMIN_DATABASE_URL
-        node dist/operations/enrol-identity.js --describe >/tmp/identity.json
-        node dist/operations/enrol-identity.js --in-use "$(last /tmp/identity.json)" ;;
-      esac
-    ' sh "$WITNESS_FIRST_ENROLMENT" "$(identity_database)" "$NOT_ENROLLED" </dev/null; then
-    log "enrolment failed. The API stays stopped. See docs/operations/DATABASE_RELEASE_GATES.md" >&2
+  if ! enrol; then
+    log "enrolment failed. The API stays stopped, and the identity provider held. See docs/operations/DATABASE_RELEASE_GATES.md" >&2
     record "enrolment_failed"
     exit 1
   fi
@@ -373,4 +418,9 @@ fi
 log "deploy succeeded"
 record "success"
 log "both backups are uploaded, and verified by nobody yet. Keep $EVIDENCE_DIR and what there was before until this succeeds:"
-log "  WITNESS_COMPOSE=1 bash scripts/ops/confirm-backups.sh $EVIDENCE_DIR"
+if [[ "$NOT_ENROLLED" == *identity* ]]; then
+  log "  WITNESS_COMPOSE=1 bash scripts/ops/release-identity.sh $EVIDENCE_DIR"
+  log "UNTIL THEN NOBODY CAN REGISTER, or change a password, an address or a second factor at the identity provider."
+else
+  log "  WITNESS_COMPOSE=1 bash scripts/ops/confirm-backups.sh $EVIDENCE_DIR"
+fi

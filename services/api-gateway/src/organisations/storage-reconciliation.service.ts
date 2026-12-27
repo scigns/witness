@@ -19,6 +19,8 @@ import { objectKey } from '../storage/storage.service.js';
 export interface StorageDiscrepancy {
   code:
     | 'ORPHAN_OBJECT'
+    /** Its name is not said here, only under what it is in quarantine. */
+    | 'QUARANTINED_OBJECT'
     | 'MISSING_OBJECT'
     | 'SIZE_MISMATCH'
     | 'INVALID_OBJECT_KEY'
@@ -115,6 +117,14 @@ export class StorageReconciliationService {
           ...reservations.map((row) => row.storageKey),
         ].filter((key) => key !== null),
       );
+      const quarantined = new Map(
+        (
+          await this.prisma.quarantinedFile.findMany({
+            where: { storageKey: { startsWith: `${organisationId}/` } },
+            select: { id: true, storageKey: true },
+          })
+        ).map(({ id, storageKey }) => [storageKey, id]),
+      );
       try {
         let cursor: string | undefined;
         let pages = 0;
@@ -122,7 +132,10 @@ export class StorageReconciliationService {
           const page = await this.storage.list(`${organisationId}/`, cursor);
           for (const object of page.objects) {
             objectBytes! += BigInt(object.sizeBytes);
-            if (!expected.has(object.key))
+            const held = quarantined.get(object.key);
+            if (held !== undefined)
+              discrepancies.push({ code: 'QUARANTINED_OBJECT', reference: held });
+            else if (!expected.has(object.key))
               discrepancies.push({ code: 'ORPHAN_OBJECT', reference: object.key });
           }
           cursor = page.cursor ?? undefined;

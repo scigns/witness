@@ -14,8 +14,17 @@ set -euo pipefail
 #
 # A file that is there and is not what was stored is only reported, unless
 # --replace-altered says to put the copy in its place: look at it first, because
-# the file store may keep no trace of it. Nothing is ever deleted. It fails if a
-# file is still missing or altered.
+# the file store may keep no trace of it.
+#
+# It also looks for files that no record speaks of, in all of the file store, and
+# of organisations that this database does not know. Those are put in quarantine:
+# nothing in Witness leads to them, and nobody deletes them. Only files that a
+# confirmed deletion was to remove, by the security archive, are deleted, and
+# only without --check.
+#
+# It fails unless the recovery of the files is complete. Until then Witness shows
+# which are missing, altered or not compared yet, and serves none that differs
+# from its record.
 #
 # This is a production recovery step when it is run in production: it needs the
 # founder's authorisation (docs/operations/STORED_FILE_RECOVERY.md).

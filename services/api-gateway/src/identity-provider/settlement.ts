@@ -10,6 +10,12 @@
 
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+
+import type { BackupPeriod } from '@witness/config';
+
+import { parseBackupName, type BackupSystem } from '../backups/backup-name.js';
+import { openReceipt } from '../backups/receipt.js';
 
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
@@ -17,10 +23,21 @@ import { DatabaseNotUsableError, databaseProblems } from '../infrastructure/data
 import { EvidenceRefusedError } from '../security-journal/segment.js';
 import { PROVIDER, takeAllChanges } from './changes.js';
 import {
+  isHoldWhole,
+  liftHold,
+  putHold,
+  readHold,
+  requireOurs,
+  wasEnrolledUnder,
+  wereRulesHeard,
+  type Hold,
+} from './hold.js';
+import {
   bind,
   guard,
+  identitiesNow,
   installSchema,
-  isResetStrict,
+  isGuarded,
   noteEverything,
   openToKeycloak,
   readState,
@@ -29,7 +46,6 @@ import {
   type ProviderState,
 } from './provider-schema.js';
 import {
-  askForSecondFactors,
   reconcileCurrent,
   reconcileRestored,
   requireNoTestAccounts,
@@ -119,8 +135,8 @@ export async function enrolProvider(
   await requireOnlyItsOwnSignIns(provider);
   const { id: realmId } = await requireKeycloak(provider, config.realm);
   await requireNoTestAccounts(provider, realmId);
-  await requireStrictReset(provider, config);
   const there = await readState(provider);
+  const hold = await requireHeld(db, provider, config);
 
   const binding = await db.$transaction(async (tx) => {
     const state = await lockState(tx);
@@ -128,6 +144,7 @@ export async function enrolProvider(
       state.binding !== null &&
       !state.settled &&
       state.recoveredFromSegment === null &&
+      state.binding === hold.id &&
       (there === null || (there.sealed && there.binding === state.binding));
     if (unfinished) return state.binding!;
     if (state.binding !== null || there !== null) {
@@ -142,7 +159,8 @@ export async function enrolProvider(
           'right, confirm it with that time.',
       );
     }
-    const made = randomUUID();
+    // So that the backup from before is known by it, if this host is lost now.
+    const made = hold.id;
     await tx.identityProviderState.update({ where: { id: 1 }, data: { binding: made } });
     const metadata = { ...inUse, accounts: String(inUse.accounts) };
     await record(tx, 'identity_provider.enrolled', metadata);
@@ -159,26 +177,45 @@ export async function enrolProvider(
   await takeAllChanges(db, provider, config.ship);
   // Before anybody relies on it, so that no later recovery takes it for a new one.
   await config.ship();
-  await db.identityProviderState.update({ where: { id: 1 }, data: { settled: true, mark: 0 } });
+  await db.identityProviderState.update({
+    where: { id: 1 },
+    data: { settled: true, mark: 0, heldSince: await fullSecond() },
+  });
   return inUse;
 }
 
-/** A mailbox alone must not get anybody past a second factor, nor let them replace it. */
-async function requireStrictReset(provider: PrismaClient, config: IdentityConfig): Promise<void> {
-  if (await isResetStrict(provider, config.realm)) return;
-  if (await config.isAnswering()) {
+/**
+ * Enrolled is only what a backup on record has exactly as it is: one that was
+ * begun after nothing could change any more.
+ */
+async function requireHeld(
+  db: PrismaClient,
+  provider: PrismaClient,
+  config: IdentityConfig,
+): Promise<Hold> {
+  const hold = await readHold(provider);
+  if (hold === null || !(await isHoldWhole(provider))) {
     throw new EvidenceRefusedError(
-      'That Keycloak lets whoever has the mailbox past a second factor, with a reset link. Stop ' +
-        'it and run this again, which puts that right. Then start it.',
+      'The identity provider may still change, so a loss of this host while it is enrolled could ' +
+        'not be recovered. Run hold-identity.js first, and then identity-backup.sh.',
     );
   }
-  await askForSecondFactors(provider);
-  if (!(await isResetStrict(provider, config.realm))) {
+  requireOurs(hold, config);
+  const id = hold.backupId;
+  if (id === null || (await db.identityBackup.count({ where: { id } })) === 0) {
     throw new EvidenceRefusedError(
-      'That Keycloak’s rules for resetting a password do not ask for the second factor. Add ' +
-        '"OTP Form" to them, as required, wherever "Reset OTP" was.',
+      'There is no backup on record from after the identity provider was held. Run ' +
+        'identity-backup.sh first.',
     );
   }
+  return hold;
+}
+
+/** Backups are named by the second. One of a later second began after this. */
+async function fullSecond(): Promise<Date> {
+  const now = new Date(Math.floor(Date.now() / 1000) * 1000);
+  await new Promise((resolve) => setTimeout(resolve, now.getTime() + 1000 - Date.now()));
+  return now;
 }
 
 // ── After a restoration ──────────────────────────────────────────────────────
@@ -202,28 +239,34 @@ export async function recoverProvider(
   await config.ship();
   const realm = await requireKeycloak(provider, config.realm);
   await requireOnlyItsOwnSignIns(provider);
-  const there = await readState(provider);
+  const hold = await readHold(provider);
+  const there = (await readState(provider)) ?? (await enrolledFrom(db, hold));
   if (there === null) {
     throw new EvidenceRefusedError(
       'This copy is from before the identity provider was enrolled, so nothing can tell what is ' +
         'missing from it. Use one from after.',
     );
   }
-  if (there.environment !== config.environment || there.realm !== config.realm) {
-    throw new EvidenceRefusedError('This copy is from another installation.');
-  }
+  requireOurs(there, config);
   await requireStopped(provider, config);
-  const { copy, evidence } = await closeSignIn(db, there, segment);
+  const { copy, evidence: heard } = await closeSignIn(db, there, segment);
+  const rulesHeard = await wereRulesHeard(db);
+  // One that is still in use was not verified yet, and stays as it is. Any other
+  // is not what was held, and people have to choose new passwords.
+  const staysHeld = copy === 'current' && hold !== null;
 
   const binding = randomUUID();
   const settled = await provider.$transaction(async (tx) => {
+    await liftHold(tx);
     // Before anything is written, so that what is written is noted as well.
     await installSchema(tx);
+    await setState(tx, config, binding);
+    const evidence =
+      copy === 'restored' && hold !== null ? await asHeld(tx, realm.id, heard, rulesHeard) : heard;
     const reconciled =
       copy === 'current'
         ? await reconcileCurrent(tx, realm.id, evidence)
         : await reconcileRestored(tx, realm.id, config.client, evidence);
-    await setState(tx, config, binding);
     await noteEverything(tx, realm.id);
     await guard(tx);
     const [{ mail }] = await tx.$queryRaw<[{ mail: boolean }]>`
@@ -234,18 +277,23 @@ export async function recoverProvider(
     const ids = new Set(here.map(({ id }) => id));
     const signInsMissing = [...evidence.links.keys()].filter((id) => !ids.has(id)).length;
     await openToKeycloak(tx, config.serviceUrl);
+    if (staysHeld) await putHold(tx, config, hold.id);
     return { copy, ...reconciled, signInsMissing, canSendEmail: mail };
   }, TRANSACTION);
 
   // What everybody has now, for the next time.
   await takeAllChanges(db, provider, config.ship);
 
+  const heldSince = await fullSecond();
   // Only now: until this, the binding here is not the one there.
   await db.$transaction(async (tx) => {
     await lockState(tx);
     await tx.identityProviderState.update({
       where: { id: 1 },
-      data: { binding, settled: true, mark: 0, recoveredFromSegment: null },
+      data: {
+        ...{ binding, settled: true, mark: 0, recoveredFromSegment: null },
+        heldSince: staysHeld ? heldSince : null,
+      },
     });
     const metadata = Object.fromEntries(
       Object.entries(settled).map(([key, value]) => [key, String(value)]),
@@ -254,6 +302,180 @@ export async function recoverProvider(
   }, TRANSACTION);
   await config.ship();
   return settled;
+}
+
+/**
+ * A copy from before its enrolment, but from under the hold that this was done
+ * under. It is what was enrolled, and older than all that happened since.
+ */
+async function enrolledFrom(db: PrismaClient, hold: Hold | null): Promise<ProviderState | null> {
+  if (hold === null || !(await wasEnrolledUnder(db, hold))) return null;
+  const { id: binding, environment, realm, backupId } = hold;
+  return {
+    ...{ environment, realm, binding, backupId, mark: 0n, markedAt: null, segment: 0n },
+    // Whatever it is, it is not one that Witness ever relied on.
+    ...{ sealed: false, unbroken: false },
+  };
+}
+
+/**
+ * From under the hold. Where the enrolment was cut off, Witness did not hear of
+ * everybody. Nothing had changed yet, so those are as this copy has them.
+ */
+async function asHeld(
+  tx: ProviderDb,
+  realmId: string,
+  heard: Evidence,
+  rulesHeard: boolean,
+): Promise<Evidence> {
+  const here = await identitiesNow(tx, realmId);
+  const unheard = here.identities
+    .filter(({ id }) => !heard.known.has(id))
+    .map((one) => [one.id, { ...one, removed: false, unsettled: false }] as const);
+  return {
+    ...heard,
+    known: new Map([...heard.known, ...unheard]),
+    rules: rulesHeard ? heard.rules : here.rules,
+  };
+}
+
+// ── Letting it go ────────────────────────────────────────────────────────────
+
+export interface SignedReceipt {
+  readonly period: BackupPeriod;
+  /** Of the backup, as it is called in the store. */
+  readonly name: string;
+  readonly receipt: string;
+}
+export interface Release {
+  readonly identities: number;
+  /** When each was taken, by the backups that vouch for it. */
+  readonly witness: string;
+  readonly keycloak: string;
+}
+
+/**
+ * From here people can register and change what is theirs. Only once all that
+ * a recovery needs is there: both databases, from after the enrolment, read
+ * whole by somebody outside production, and a journal that says of everybody
+ * at the provider exactly what is there. Changes nothing where one is missing.
+ */
+export async function releaseProvider(
+  db: PrismaClient,
+  provider: PrismaClient,
+  config: IdentityConfig,
+  receipts: readonly SignedReceipt[],
+  verifiers: readonly string[],
+): Promise<Release> {
+  await requireUsable(db, config);
+  await config.ship();
+  const { id: realmId } = await requireKeycloak(provider, config.realm);
+  const { heldSince, settled, binding } = await db.identityProviderState.findUniqueOrThrow({
+    where: { id: 1 },
+  });
+  const there = await readState(provider);
+  if (!settled || there === null || !there.sealed || there.binding !== binding) {
+    throw new EvidenceRefusedError(
+      'The identity provider is not enrolled, or was restored since. It stays as it is until ' +
+        'that is finished.',
+    );
+  }
+  requireOurs(there, config);
+  if (heldSince === null) {
+    throw new EvidenceRefusedError('The identity provider is not held: it was released before.');
+  }
+  const verified = await verifiedSince(db, config, heldSince, receipts, verifiers);
+  await takeAllChanges(db, provider, config.ship);
+
+  const identities = await provider.$transaction(async (tx) => {
+    // Without it, all that happened is in the journal, or it shows here.
+    if ((await readHold(tx)) !== null && !(await isHoldWhole(tx))) {
+      throw new EvidenceRefusedError(
+        'Part of what holds the identity provider was taken away by hand. Run hold-identity.js, ' +
+          'take both backups again, and have them verified.',
+      );
+    }
+    if (!(await isGuarded(tx))) {
+      throw new EvidenceRefusedError(
+        'Part of what tells Witness of changes at the identity provider is missing there.',
+      );
+    }
+    const count = await requireSameThere(db, tx, realmId);
+    await liftHold(tx);
+    return count;
+  }, TRANSACTION);
+  await db.$transaction(async (tx) => {
+    await lockState(tx);
+    await tx.identityProviderState.update({ where: { id: 1 }, data: { heldSince: null } });
+    const metadata = { identities: String(identities), ...verified };
+    await record(tx, 'identity_provider.released', metadata);
+  }, TRANSACTION);
+  await config.ship();
+  return { identities, ...verified };
+}
+
+/** One of each, by the word of somebody outside production and of nothing else. */
+async function verifiedSince(
+  db: PrismaClient,
+  { environment }: IdentityConfig,
+  heldSince: Date,
+  receipts: readonly SignedReceipt[],
+  verifiers: readonly string[],
+): Promise<Pick<Release, BackupSystem>> {
+  const found = new Map<BackupSystem, string>();
+  for (const { period, name, receipt } of receipts) {
+    const backup = parseBackupName(name);
+    if (backup === null || backup.takenAt <= heldSince) continue;
+    const { system, sha256, takenAt } = backup;
+    const genuine = openReceipt(receipt, { environment, period, name, sha256 }, verifiers);
+    if (genuine === null || new Date(genuine.lockedUntil) <= new Date()) continue;
+    const where = { sha256 };
+    const recorded =
+      system === 'witness'
+        ? await db.witnessBackup.count({ where })
+        : await db.identityBackup.count({ where });
+    if (recorded > 0) found.set(system, takenAt.toISOString());
+  }
+  const [witness, keycloak] = [found.get('witness'), found.get('keycloak')];
+  if (witness === undefined || keycloak === undefined) {
+    throw new EvidenceRefusedError(
+      `Nobody outside production has verified a backup of ${
+        witness === undefined ? 'Witness' : 'Keycloak'
+      } from after ${heldSince.toISOString()}, when the identity provider was enrolled. Until ` +
+        'then nothing may change there.',
+    );
+  }
+  return { witness, keycloak };
+}
+
+/** Each identity and the rules, in both databases. Neither is taken at its word. */
+async function requireSameThere(
+  db: PrismaClient,
+  tx: ProviderDb,
+  realmId: string,
+): Promise<number> {
+  const [{ identities, rules }, heard, state] = await Promise.all([
+    identitiesNow(tx, realmId),
+    db.providerIdentity.findMany(),
+    db.identityProviderState.findUniqueOrThrow({ where: { id: 1 } }),
+  ]);
+  const known = new Map(heard.map((one) => [one.id, one]));
+  const same = identities.filter((one) => {
+    const { id, changedAt: _, ...last } = known.get(one.id) ?? { id: null, changedAt: null };
+    const { id: __, ...now } = one;
+    return id !== null && isDeepStrictEqual(last, { ...now, removed: false, unsettled: false });
+  });
+  const here = new Set(identities.map(({ id }) => id));
+  const gone = heard.filter(({ id, removed }) => !removed && !here.has(id));
+  const differ = identities.length - same.length + gone.length;
+  if (differ > 0 || state.rules !== rules) {
+    throw new EvidenceRefusedError(
+      `Witness does not know the identity provider as it is: ${differ} identities differ, and the ` +
+        `rules for signing in are ${state.rules === rules ? 'the same' : 'others'}. Nothing was ` +
+        'released. See docs/operations/IDENTITY_PROVIDER_RECOVERY.md, "The hold".',
+    );
+  }
+  return identities.length;
 }
 
 /**
@@ -366,7 +588,8 @@ async function requireUsable(db: PrismaClient, { environment }: IdentityConfig):
 
 async function record(
   tx: Tx,
-  action: 'identity_provider.enrolled' | 'identity_provider.recovered',
+  action:
+    'identity_provider.enrolled' | 'identity_provider.recovered' | 'identity_provider.released',
   metadata: Record<string, string>,
 ): Promise<void> {
   const actor = await resolveActor(tx, {

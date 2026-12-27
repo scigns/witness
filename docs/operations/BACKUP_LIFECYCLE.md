@@ -43,7 +43,11 @@ By the founder, on 27 December 2026:
   copies of what each of them keeps.
 - For the pilot, up to 24 hours of ordinary data may be lost with a host. This is provisional. **No
   security decision that was independently confirmed may be lost.**
-- The periods below stay provisional.
+- The periods below stay provisional, and so do the 750 days for
+  [copies of stored files](STORED_FILE_RECOVERY.md#how-long-a-copy-is-kept).
+- AWS S3 is the preferred first candidate, subject to data residency and governance approval.
+- This store and the security archive have separate credentials and separate administrators.
+- The keys are with independent custodians, offline, and it takes two of them to recover.
 - Staff-assisted recovery stays deferred, and R-23 partly mitigated.
 
 These are decisions, not things that were done. No store, account, key or keeper exists yet.
@@ -344,7 +348,9 @@ identity provider](IDENTITY_PROVIDER_RECOVERY.md#recovering). Neither is served 
 ## What ends, and what somebody can be told
 
 Something that was erased stays in backups from before, encrypted, for up to 12 months. A recovery
-erases it again before anybody can sign in. Whether 12 months is acceptable for participants' data
+erases it again before anybody can sign in. That goes for stored files as well: their copies can be
+opened only through such a backup ([in detail](STORED_FILE_RECOVERY.md#erased-content-in-older-backups)).
+Whether 12 months is acceptable for participants' data
 under the law and the agreements that apply is not established here, and **needs legal advice before
 real participant data**. The privacy information has to say it.
 
@@ -367,6 +373,8 @@ real participant data**. The privacy information has to say it.
   They could also make a false backup and put it on record, and the archive would then vouch for it.
   What the check before restoring keeps out is a file from anybody else, or from after the host was
   lost. Backups from before the takeover cannot be read, changed or removed from there.
+- **A backup needs the copies of stored files from its own time.** The daily check of the files looks
+  for them, for every backup that is kept. The check of the backups does not.
 - **Each backup is verified once**, soon after it arrives. Later damage in the store is found only
   when it is fetched, or in a drill.
 - **A receipt says nothing about what is inside.** That a backup can be decrypted and recovered is

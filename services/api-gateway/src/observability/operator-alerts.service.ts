@@ -2,7 +2,9 @@
  * Tells whoever runs Witness when it closes itself, when the security archive
  * cannot be reached and it is about to, when nobody can sign in, when no backup
  * has left this host for a day or nobody outside production has verified a
- * recent one, and when not every stored file has a copy. Nobody else is told,
+ * recent one, when not every stored file has a copy, when files are missing or not
+ * what was stored, when a recovery is not finished, and when the identity
+ * provider has refused changes for longer than a release takes. Nobody else is told,
  * and the message says nothing about anybody: only which installation, and what
  * state it is in.
  *
@@ -44,11 +46,17 @@ const BACKUP_EVERY_MS = 26 * 60 * 60_000;
  */
 const VERIFIED_EVERY_MS = 2 * BACKUP_EVERY_MS;
 
+/** Nobody can register or choose a new password meanwhile. */
+const HELD_FOR_MS = 4 * 60 * 60_000;
+
 export type ServiceState = 'open' | 'archive_unreachable' | 'sign_in_closed' | 'closed';
 /** Said apart from the other: neither has anything to do with whether people are served. */
 export type BackupState = 'backups_current' | 'backups_overdue' | 'backups_unverified';
 export type FilesState = 'files_copied' | 'files_not_copied';
-export type OperatorAlert = ServiceState | BackupState | FilesState;
+/** In every profile: files in the database can be damaged as well, and it can be recovered. */
+export type RecoveryState = 'recovery_finished' | 'recovery_unfinished' | 'recovery_incomplete';
+export type HoldState = 'identity_free' | 'identity_held';
+export type OperatorAlert = ServiceState | BackupState | FilesState | RecoveryState | HoldState;
 
 interface Told<State> {
   readonly state: State;
@@ -62,6 +70,8 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
   private toldOfService: Told<ServiceState> = { state: 'open', at: 0 };
   private toldOfBackups: Told<BackupState> = { state: 'backups_current', at: 0 };
   private toldOfFiles: Told<FilesState> = { state: 'files_copied', at: 0 };
+  private toldOfRecovery: Told<RecoveryState> = { state: 'recovery_finished', at: 0 };
+  private toldOfHold: Told<HoldState> = { state: 'identity_free', at: 0 };
 
   constructor(
     private readonly gate: AccessGate,
@@ -102,6 +112,15 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
     const files = await this.files(now);
     if (files !== null) {
       this.toldOfFiles = await this.tell(files, this.toldOfFiles, 'files_copied', now);
+    }
+    const recovery = await this.recovery();
+    if (recovery !== null) {
+      const told = this.toldOfRecovery;
+      this.toldOfRecovery = await this.tell(recovery, told, 'recovery_finished', now);
+    }
+    const hold = await this.hold(now);
+    if (hold !== null) {
+      this.toldOfHold = await this.tell(hold, this.toldOfHold, 'identity_free', now);
     }
   }
 
@@ -159,6 +178,32 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
       if (seal === null || seal.sealedAt > since) return 'files_copied';
       const last = await this.prisma.fileCopyState.findUnique({ where: { id: 1 } });
       return last !== null && last.allCopiedAt > since ? 'files_copied' : 'files_not_copied';
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether every file is whole, and was compared to the database since that was recovered. */
+  private async recovery(): Promise<RecoveryState | null> {
+    try {
+      const last = await this.prisma.fileRecovery.findUnique({ where: { id: 1 } });
+      if (last !== null && last.comparedAt === null) return 'recovery_unfinished';
+      const wrong = await this.prisma.fileProblem.count();
+      const isDone = last === null || last.completedAt !== null;
+      return wrong === 0 && isDone ? 'recovery_finished' : 'recovery_incomplete';
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether changes at the identity provider have waited for a verified backup for too long. */
+  private async hold(now: number): Promise<HoldState | null> {
+    try {
+      const state = await this.prisma.identityProviderState.findUnique({ where: { id: 1 } });
+      const since = state?.heldSince ?? null;
+      return since !== null && now - since.getTime() > HELD_FOR_MS
+        ? 'identity_held'
+        : 'identity_free';
     } catch {
       return null;
     }

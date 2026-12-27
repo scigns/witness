@@ -39,6 +39,7 @@ import {
 import { attributionNote } from '@witness/contracts';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import { canOpen, StoredFileNotice } from '@/components/stored-file-state';
 import { Button, Card, ErrorNotice, EvidenceReviewStatusBadge } from '@/components/ui';
 
 const CORRECTION_TYPE_LABELS: Record<EvidenceCorrectionType, string> = {
@@ -992,7 +993,8 @@ export default function EvidenceDetailPage({
                   ({formatBytes(evidence.attachment.sizeBytes)}, {evidence.attachment.contentType})
                 </span>
               </p>
-              {attachmentContentUrl === null ? (
+              <StoredFileNotice state={evidence.attachment.fileState} />
+              {!canOpen(evidence.attachment.fileState) ? null : attachmentContentUrl === null ? (
                 <Button
                   variant="secondary"
                   disabled={attachmentLoadingContent}

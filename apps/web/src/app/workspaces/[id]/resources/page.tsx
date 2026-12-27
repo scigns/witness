@@ -16,6 +16,7 @@ import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { useAuth } from '@/lib/auth';
 import { ProgramNav } from '@/components/program-nav';
+import { canOpen, StoredFileNotice } from '@/components/stored-file-state';
 import { Button, Card, EmptyState, ErrorNotice } from '@/components/ui';
 
 const CAN_MANAGE_ROLES = new Set(['admin', 'facilitator']);
@@ -332,6 +333,7 @@ export default function ResourcesPage({ params }: { params: Promise<{ id: string
                   {resource.description !== null && (
                     <p className="mt-2 text-sm">{resource.description}</p>
                   )}
+                  <StoredFileNotice state={resource.fileState} />
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {resource.resourceType === 'link' ? (
@@ -344,9 +346,11 @@ export default function ResourcesPage({ params }: { params: Promise<{ id: string
                       Open →
                     </a>
                   ) : (
-                    <Button variant="secondary" onClick={() => void download(resource)}>
-                      Download
-                    </Button>
+                    canOpen(resource.fileState) && (
+                      <Button variant="secondary" onClick={() => void download(resource)}>
+                        Download
+                      </Button>
+                    )
                   )}
                   {canManage && (
                     <Button

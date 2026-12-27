@@ -194,7 +194,8 @@ BACKUP_DIR=/path scripts/pilot/backup.sh /path
 ```
 
 `scripts/pilot/backup.sh` first sends copies of [stored files](STORED_FILE_RECOVERY.md) that are not
-in the database. Then it backs up both databases through their container,
+in the database, and reads some of the files again to see that they are still what was stored.
+Then it backs up both databases through their container,
 because Postgres has no published port. Each backup is only ever written
 encrypted, with a SHA-256 checksum beside it, and is then sent to a store off this
 host ([how, and what to do when it fails](BACKUP_LIFECYCLE.md)). It fails without
@@ -215,8 +216,9 @@ Postgres, and are original source content — not a rebuildable projection.
 The Postgres dump carries each attachment's key and SHA-256 checksum, which
 lets a restore _verify_ the object storage side still holds the right
 bytes; it does not itself contain those bytes. Restoring the dump onto a
-fresh instance without also having the original bucket (or a copy of it)
-available leaves every evidence attachment 404ing.
+fresh instance without also having the original bucket available leaves them
+missing, and Witness shows them so, until they were
+[brought back](STORED_FILE_RECOVERY.md#bringing-files-back) from their copies.
 
 R2 redundancy does not protect against deletion or overwrite by a compromised credential or
 operator. R2 does not implement S3 bucket versioning or S3 Object Lock; see

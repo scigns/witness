@@ -59,6 +59,11 @@ authenticates through the identity provider with the same verified email.
 Witness activates the account and links it on that first sign-in — nothing
 further to do.
 
+If they cannot register there or choose a password, the identity provider is
+still [held](IDENTITY_PROVIDER_RECOVERY.md#the-hold): somebody outside production
+first has to verify the backups from its enrolment, and then
+`scripts/ops/release-identity.sh` has to run.
+
 ## 3. Create the first program and session
 
 Through the application, signed in as the admin:
@@ -145,6 +150,9 @@ sessions:
       entry — see `PILOT_OPERATIONS.md`'s "Backup" section) and
       `scripts/ops/backup-status.sh` reports `STATUS: OK`, and
       `scripts/ops/confirm-backups.sh` says that somebody outside production verified them.
+- [ ] `scripts/ops/release-identity.sh` succeeded, so people can change what is theirs.
+- [ ] Every "outstanding before production" in `DATABASE_RELEASE_GATES.md`,
+      `IDENTITY_PROVIDER_RECOVERY.md`, `BACKUP_LIFECYCLE.md` and `STORED_FILE_RECOVERY.md` is done.
 - [ ] The institutional profile matches what was agreed with the client (SPC/FTA/MOJ/Church).
 - [ ] For MOJ specifically: legal/compliance sign-off on the consent basis is on file — see `CLIENT_ROLLOUT_PROFILES.md`.
 - [ ] The client knows this is now real institutional memory, not a sandbox.

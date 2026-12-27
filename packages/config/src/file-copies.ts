@@ -75,3 +75,21 @@ export function fileRecopyDays(env: Env): number | null {
   const days = Number(new Settings(env).value('WITNESS_FILE_RECOPY_DAYS') || '365');
   return Number.isInteger(days) && days >= 30 && days <= 3650 ? days : null;
 }
+
+export interface FileVerification {
+  /** Within how many days each stored file is read to its end and compared again. */
+  readonly days: number;
+  /** How much of that is read in one night, at the most. */
+  readonly limitBytes: number;
+}
+
+/** Null when either is not a number that makes sense. */
+export function fileVerification(env: Env): FileVerification | null {
+  const { value } = new Settings(env);
+  const days = Number(value('WITNESS_FILE_VERIFY_DAYS') || '30');
+  const megabytes = Number(value('WITNESS_FILE_VERIFY_LIMIT_MB') || '10240');
+  const fits = (n: number, most: number) => Number.isInteger(n) && n >= 1 && n <= most;
+  return fits(days, 180) && fits(megabytes, 10_485_760)
+    ? { days, limitBytes: megabytes * 1024 * 1024 }
+    : null;
+}
