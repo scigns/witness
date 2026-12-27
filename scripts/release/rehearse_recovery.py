@@ -426,7 +426,9 @@ def make_archive():
               's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'security*'),
         ],
         'sender': [
-            (['s3:PutObject', 's3:AbortMultipartUpload'], f'backups-*/{ENVIRONMENT}/*'),
+            # Each bucket by its whole name: a `*` there would reach into `_receipts/` as well.
+            *((['s3:PutObject', 's3:AbortMultipartUpload'], f'backups-{period}/{ENVIRONMENT}/*')
+              for period in (*BACKUP_DAYS, 'files')),
             (['s3:GetObject'], f'backups-*/_receipts/{ENVIRONMENT}/*'),
         ],
         'reader': [

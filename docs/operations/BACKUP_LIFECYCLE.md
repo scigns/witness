@@ -240,7 +240,9 @@ Not provisioned, and not to be before the founder authorises it.
    period, delete noncurrent ones a day later, and abort incomplete uploads after a day.
 4. **The host's credentials** may do `s3:PutObject` and `s3:AbortMultipartUpload` below
    `<environment>/`, and `s3:GetObject` below `_receipts/<environment>/`, and nothing else. Above
-   all, they may write nothing below `_receipts/`.
+   all, they may write nothing below `_receipts/`. So name each bucket in full: in a policy for
+   `<name>-*/<environment>/*` the first `*` also covers slashes, and so `_receipts/`. A receipt made
+   that way is not believed without the signature, but it could take the place of a real one.
 5. **A bucket policy** that denies `s3:PutObject` without `If-None-Match`, except for the parts of
    an upload, and denies deletion to everyone
    ([how](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html)).
