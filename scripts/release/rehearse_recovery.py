@@ -281,15 +281,15 @@ def make_archive():
     allowed = {
         'writer': [(['s3:PutObject', 's3:GetObject'], f'security/{ENVIRONMENT}/*')],
         'recovery': [
-            (['s3:GetObject'], 'security*/*'),
+            (['s3:GetObject', 's3:GetObjectRetention'], 'security*/*'),
             (['s3:ListBucket', 's3:ListBucketVersions', 's3:GetBucketVersioning',
               's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'security*'),
         ],
         'keeper': [
-            (['s3:GetObject'], 'security/*'),
-            (['s3:PutObject'], f'security/_checkpoints/{ENVIRONMENT}/*'),
+            (['s3:GetObject', 's3:GetObjectRetention'], 'security*/*'),
+            (['s3:PutObject'], f'security*/_checkpoints/{ENVIRONMENT}/*'),
             (['s3:ListBucket', 's3:ListBucketVersions', 's3:GetBucketVersioning',
-              's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'security'),
+              's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'security*'),
         ],
         # For the damaged copies further down, which only the rehearsal writes to.
         'copies': [(['s3:PutObject', 's3:GetObject'], 'security-*/*')],
@@ -328,9 +328,10 @@ def for_recovery(bucket='security'):
     }
 
 
-def keeper(*args, ok=True, days=RETENTION_DAYS):
+def keeper(*args, ok=True, days=RETENTION_DAYS, bucket='security'):
     """Whoever looks after the archive, with their own key and rights and none of the service's."""
     return operation('checkpoint-archive', '--retention-days', str(days), *args, ok=ok, env={
+        'WITNESS_SECURITY_ARCHIVE_BUCKET': bucket,
         'WITNESS_SECURITY_ARCHIVE_SIGNING_KEY': '', 'WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID': '',
         'WITNESS_SECURITY_ARCHIVE_SECRET_ACCESS_KEY': '', 'WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS': place.trusted,
         'WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY': place.keepers_key,
@@ -491,6 +492,40 @@ def restore_dump(backup):
         services('exec', '-T', 'postgres', 'pg_restore', '--exit-on-error', '--no-owner', '-U', 'witness', '-d', 'witness',
                  stdin=archive)
     in_image('api', 'node', 'node_modules/prisma/build/index.js', 'migrate', 'deploy')
+
+
+def refused_without_protection():
+    """The whole archive, checkpoints and all, where each time one thing does not protect it."""
+    lock = ('mb', '--with-lock')
+    kept = ('retention', 'set', '--default', 'COMPLIANCE', f'{RETENTION_DAYS}d')
+    encrypted = ('encrypt', 'set', 'sse-s3')
+    for label, what, why, settings in (
+        ('unversioned', 'versioning', 'Versioning is not on', (('mb',), encrypted)),
+        ('unlocked', 'Object Lock', 'Object Lock is not on', (('mb',), ('version', 'enable'), encrypted)),
+        ('liftable', 'a lock that nobody can lift', 'not in compliance mode',
+         (lock, ('retention', 'set', '--default', 'GOVERNANCE', f'{RETENTION_DAYS}d'), encrypted)),
+        ('short', 'enough retention', 'has to be at least',
+         (lock, ('retention', 'set', '--default', 'COMPLIANCE', f'{RETENTION_DAYS - 1}d'), encrypted)),
+        ('plain', 'encryption', 'Default encryption is not on', (lock, kept)),
+        ('late', 'a lock on what it had before', 'locked', None),
+    ):
+        bucket = f'security-{label}'
+        on = f'local/{bucket}'
+        for setting in settings or (lock, encrypted):
+            store(*setting, on)
+        store('cp', '--recursive', 'local/security/', f'{on}/')
+        if settings is None:
+            # Everything is as it should be, but only from now on.
+            store(*kept, on)
+            # And nobody has looked at it before.
+            store('rm', '--recursive', '--versions', '--force', f'{on}/_checkpoints/')
+        found = keeper('--service-stopped', ok=False, bucket=bucket)
+        check(f'without {what} its keeper makes no checkpoint',
+              found.returncode != 0 and why in found.said and json.loads(found.stdout)['checkpoint'] is None, found.said)
+        refused = operation('recover-database', env=for_recovery(bucket), ok=False)
+        expected = 'no checkpoint' if settings is None else 'not protected'
+        check('and nothing is recovered from it, whatever was vouched for before',
+              refused.returncode != 0 and expected in refused.said, refused.said)
 
 
 def refused_without_all_of_it():
@@ -675,6 +710,7 @@ def main():
     check('the graph is not rebuilt from it', stuck.returncode != 0 and 'refused' in stuck.stderr, stuck.stderr)
     last_checkpoint('restored backup')
     refused_without_all_of_it()
+    refused_without_protection()
     recover('restored backup')
     graph_after('restored backup')
 

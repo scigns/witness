@@ -15,9 +15,11 @@ import {
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 
 import type { WitnessConfig } from '@witness/config';
 
+import { sha256 } from '../infrastructure/hashing.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { describeFailure } from '../observability/safe-error.js';
 import { WITNESS_CONFIG } from '../tokens.js';
@@ -30,8 +32,17 @@ const EVERY_MS = 1_000;
 /** How long somebody waits to hear that a change is in the archive too. */
 const CONFIRM_WITHIN_MS = 8_000;
 const AGAIN_AFTER_MS = 500;
+/** After this long it is not on its way, it is held up. */
+const OVERDUE_MS = 5_000;
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref());
+
+/** One request that may change something, from just before it does. */
+export interface StartedRequest {
+  readonly id: string;
+  readonly request: string;
+  readonly from: bigint;
+}
 
 @Injectable()
 export class SecurityJournalService implements OnApplicationBootstrap, OnModuleDestroy {
@@ -41,7 +52,6 @@ export class SecurityJournalService implements OnApplicationBootstrap, OnModuleD
   private stopped = false;
   private sending: Promise<Shipped> | null = null;
   private unreachable: Date | null = null;
-  private waiting = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -53,11 +63,6 @@ export class SecurityJournalService implements OnApplicationBootstrap, OnModuleD
   /** Since when nothing can be sent, or null while it can. */
   get unreachableSince(): Date | null {
     return this.unreachable;
-  }
-
-  /** Whether something is in force here that the archive could not be told of. */
-  get hasUnconfirmed(): boolean {
-    return this.waiting;
   }
 
   onApplicationBootstrap(): void {
@@ -73,6 +78,62 @@ export class SecurityJournalService implements OnApplicationBootstrap, OnModuleD
   async position(): Promise<bigint | null> {
     if (this.archive === null) return null;
     return (await this.state()).sequence;
+  }
+
+  /**
+   * Whether something has been in force here for a while that the archive does
+   * not have. Every instance says the same of it, as does one just started.
+   */
+  async hasUnconfirmed(): Promise<boolean> {
+    if (this.archive === null) return false;
+    const [{ overdue }] = await this.prisma.$queryRaw<[{ overdue: boolean }]>`
+      SELECT coalesce("unconfirmed_since" < clock_timestamp() - ${OVERDUE_MS} * interval '1 millisecond',
+                      false) AS "overdue"
+      FROM "security_journal_state" WHERE "id" = 1`;
+    return overdue;
+  }
+
+  /**
+   * Writes down that this is about to be done, before it is: if this instance
+   * is lost in the middle, another one that is asked for it again knows.
+   */
+  async begin(what: string): Promise<StartedRequest | null> {
+    if (this.archive === null) return null;
+    const [id, request] = [randomUUID(), sha256(what)];
+    const [{ from }] = await this.prisma.$queryRaw<[{ from: bigint }]>`
+      INSERT INTO "unconfirmed_request" ("id", "request", "from_sequence")
+      SELECT ${id}::uuid, ${request}, "sequence" FROM "security_journal_state" WHERE "id" = 1
+      RETURNING "from_sequence" AS "from"`;
+    return { id, request, from };
+  }
+
+  /** What the archive has to have before this may be answered, if anything. */
+  async end({ id, request, from }: StartedRequest): Promise<{
+    /** The journal moved while it was done. */
+    readonly own: bigint | null;
+    /** Somebody asked for the same before, here or elsewhere, and was not told that it is final. */
+    readonly earlier: bigint | null;
+  }> {
+    const [{ now, earlier }] = await this.prisma.$queryRaw<
+      [{ now: bigint; earlier: bigint | null }]
+    >`
+      SELECT state."sequence" AS "now", (
+        SELECT max(coalesce(other."to_sequence", state."sequence")) FROM "unconfirmed_request" AS other
+        WHERE other."request" = ${request} AND other."id" <> ${id}::uuid
+          AND other."from_sequence" < state."sequence"
+          AND coalesce(other."to_sequence", state."sequence") > state."archived_sequence"
+      ) AS "earlier"
+      FROM "security_journal_state" AS state WHERE state."id" = 1`;
+    if (now === from) {
+      await this.prisma.unconfirmedRequest.deleteMany({ where: { id } });
+      return { own: null, earlier };
+    }
+    await this.prisma.unconfirmedRequest.upsert({
+      where: { id },
+      create: { id, request, fromSequence: from, toSequence: now },
+      update: { toSequence: now },
+    });
+    return { own: now, earlier };
   }
 
   /**
@@ -99,7 +160,6 @@ export class SecurityJournalService implements OnApplicationBootstrap, OnModuleD
     } catch (error) {
       this.logger.error(`Could not tell what the archive has: ${describeFailure(error)}`);
     }
-    this.waiting = true;
     return false;
   }
 
@@ -142,8 +202,6 @@ export class SecurityJournalService implements OnApplicationBootstrap, OnModuleD
     const heartbeatMs = (settings.maxLagMinutes * 60_000) / 3;
     try {
       const shipped = await shipSegment(this.prisma, this.archive!, settings, heartbeatMs);
-      // With `nothing_due` the archive was not asked, and has everything all the same.
-      if (shipped === 'confirmed' || shipped === 'nothing_due') this.waiting = false;
       if (shipped !== 'nothing_due') {
         if (this.unreachable !== null) {
           this.logger.log('The security archive can be reached again.');
@@ -156,8 +214,6 @@ export class SecurityJournalService implements OnApplicationBootstrap, OnModuleD
         this.logger.error(`Could not send to the security archive: ${describeFailure(error)}`);
       }
       this.unreachable ??= new Date();
-      const state = await this.state().catch(() => null);
-      if (state === null || state.sequence > state.archivedSequence) this.waiting = true;
       throw error;
     }
   }

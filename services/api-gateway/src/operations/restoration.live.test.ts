@@ -33,6 +33,8 @@ import { SignInsService } from '../authn/sign-ins.service.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
 import { liveSession, type LiveSession } from '../../test/live-session.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
+import { notificationAddress } from '../infrastructure/addresses.helper.js';
+import { sha256 } from '../infrastructure/hashing.js';
 import { planErasure } from '../retention/erasure-plan.js';
 import { carryOut } from '../retention/erasure.service.js';
 import { DETAIL } from './reapply.js';
@@ -690,6 +692,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
        VALUES (encode(sha256('ana@agency.example'), 'hex'), now(), now() + interval '90 days')`,
       `INSERT INTO former_work_address (user_id, mailbox_hash, domain_hash, recorded_at)
        VALUES (${id('a2')}, repeat('a', 64), repeat('b', 64), now())`,
+      `UPDATE witness_user SET notification_email = 'admin@home.example' WHERE id = ${id('a1')}`,
     ]);
     const journal = await db.securityJournalEntry.findMany({ select: { body: true } });
     const kinds = journal.map(({ body }) => (JSON.parse(body) as { kind: string }).kind);
@@ -725,6 +728,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       `NOT EXISTS (SELECT 1 FROM identity_link WHERE id = ${id('b2')})`,
       `EXISTS (SELECT 1 FROM removed_address)`,
       `EXISTS (SELECT 1 FROM former_work_address WHERE mailbox_hash = repeat('a', 64))`,
+      `(SELECT notification_withheld_at IS NOT NULL FROM witness_user WHERE id = ${id('a1')})`,
       `(SELECT email IS DISTINCT FROM 'ana@agency.example' FROM witness_user WHERE id = ${id('a2')})`,
     ]) {
       expect(await holds(what), what).toBe(true);
@@ -863,6 +867,81 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       headers: { authorization: `Bearer ${gusAgain.cookie}` },
     });
     expect(await his.json()).toMatchObject({ id: gus, personalAccess: 'open' });
+  }, 120_000);
+
+  it('never writes to a former employer again where the owner had chosen another address', async () => {
+    const name = await create('destinations');
+    migrate(name);
+    const path = join(folder, 'destinations');
+    succeeded(enrol(name, path));
+    const db = connect(name);
+    const people = ['ida', 'jon', 'kim', 'lea', 'max'] as const;
+    const ids = Object.fromEntries(people.map((who) => [who, randomUUID()]));
+    const work: Record<string, LiveSession> = {};
+    for (const who of people) {
+      await db.user.create({
+        data: { id: ids[who]!, email: mail(who), displayName: who, accountState: 'active' },
+      });
+      work[who] = await liveSession(db, ids[who]!, { email: mail(who) });
+    }
+    const home = (who: string) => mail(who, 'home.example');
+    // Jon had said in so many words that work was where to write to him.
+    await db.user.update({ where: { id: ids['jon']! }, data: { notificationEmail: mail('jon') } });
+    // Kim and Lea had their own sign-in before the backup, and were still written to at work.
+    const kims = await liveSession(db, ids['kim']!, { email: home('kim'), personal: true });
+    await liveSession(db, ids['lea']!, { email: home('lea'), personal: true });
+    const backups = join(folder, 'destinations-backups');
+    succeeded(command('backup.sh', [backups], name));
+    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump'));
+
+    const before = await start(name, { ...DEPLOYED, ...archiveAt(path) });
+    expect(before.up, before.said()).toBe(true);
+    const choose = async (base: string, by: LiveSession, signInId: string) =>
+      fetch(`${base}/api/v1/me/sign-ins/notified`, {
+        method: 'PUT',
+        headers: { authorization: `Bearer ${by.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ signInId }),
+      });
+    for (const who of ['ida', 'jon'] as const) {
+      const own = await liveSession(db, ids[who]!, { email: home(who), personal: true });
+      expect((await choose(before.base, own, own.signInId)).status).toBe(200);
+    }
+    expect((await choose(before.base, kims, kims.signInId)).status).toBe(200);
+    for (const who of ['ida', 'jon', 'kim'] as const) {
+      expect(await notificationAddress(db, ids[who]!)).toBe(home(who));
+    }
+    before.stop();
+    succeeded(command('ship-journal.js', [], name, archiveAt(path)));
+    // Nor does the archive have an address, or a hash of one that anybody could look up.
+    const archived = segmentsIn(path)
+      .map((file) => readFileSync(join(path, ENVIRONMENT, file), 'utf8'))
+      .join('');
+    expect(archived).toContain('destination_hash');
+    for (const who of people) {
+      for (const address of [mail(who), home(who)]) {
+        expect(archived).not.toContain(address);
+        expect(archived).not.toContain(sha256(address));
+      }
+    }
+
+    // Twice from the same backup: what the first recovery did is in the archive too.
+    for (const label of ['destinations_1', 'destinations_2']) {
+      const restored = await restoreInto(label, join(backups, dump!));
+      const back = connect(restored);
+      // As the backup has it, Witness would write to the employer.
+      expect(await notificationAddress(back, ids['ida']!)).toBe(mail('ida'));
+      expect(await notificationAddress(back, ids['jon']!)).toBe(mail('jon'));
+      const settled = recover(restored, path);
+      succeeded(settled);
+      expect(JSON.parse(settled.out)).toMatchObject({ notificationsWithheld: 2 });
+      expect(await notificationAddress(back, ids['ida']!)).toBeNull();
+      expect(await notificationAddress(back, ids['jon']!)).toBeNull();
+      // Kim's own sign-in is still there, so where she chose is known.
+      expect(await notificationAddress(back, ids['kim']!)).toBe(home('kim'));
+      // Lea and Max changed nothing, and nothing changes for them.
+      expect(await notificationAddress(back, ids['lea']!)).toBe(mail('lea'));
+      expect(await notificationAddress(back, ids['max']!)).toBe(mail('max'));
+    }
   }, 120_000);
 
   it('gives nobody more by their role, or by losing an exception made for them', async () => {
@@ -1070,6 +1149,79 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       await db.$disconnect();
       expect(await revoked(await loseAndRecover(place))).toBe(true);
     }, 120_000);
+  });
+
+  describe('when two instances of the API run', () => {
+    it('neither says that something is final that the other could not confirm', async () => {
+      const id = (end: string) => `00000000-0000-4000-8000-${end.padStart(12, '0')}`;
+      const name = await create('two');
+      migrate(name);
+      const path = join(folder, 'two');
+      succeeded(enrol(name, path));
+      const seed = here('../../../../scripts/release/rehearsal/seed.sql');
+      const seeded = spawnSync('psql', ['-Xq', '-v', 'ON_ERROR_STOP=1', '-f', seed, plain(name)], {
+        encoding: 'utf8',
+      });
+      expect(seeded.status, seeded.stderr).toBe(0);
+      succeeded(command('ship-journal.js', [], name, archiveAt(path)));
+      const settings = { ...DEPLOYED, ...archiveAt(path) };
+      const [first, second] = [await start(name, settings), await start(name, settings)];
+      expect(first.up && second.up, first.said() + second.said()).toBe(true);
+      type Api = typeof first;
+      const ask = async (api: Api, method: string, route: string, body?: object) => {
+        const response = await fetch(`${api.base}/api/v1/${route}`, {
+          method,
+          headers: { authorization: 'Bearer admin-session', 'content-type': 'application/json' },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        const answer = (await response.json()) as { error?: { code: string } };
+        const unconfirmed = response.headers.get('x-witness-unconfirmed-changes') === 'true';
+        return { status: response.status, code: answer.error?.code, unconfirmed };
+      };
+      const membership = (end: string) => `organisations/${id('d1')}/memberships/${id(end)}/status`;
+      const revoke = (api: Api, end: string) =>
+        ask(api, 'POST', membership(end), { action: 'revoke' });
+      const notFinal = { status: 503, code: 'SECURITY_CHANGE_NOT_CONFIRMED', unconfirmed: true };
+
+      const away = `${path}-away`;
+      renameSync(path, away);
+      writeFileSync(path, '');
+      expect(await revoke(first, '1a3')).toEqual(notFinal);
+      const db = connect(name);
+      const states = async () =>
+        (await db.organisationMembership.findMany({ orderBy: { id: 'asc' } })).map((m) => m.state);
+      expect(await states()).toEqual(['active', 'active', 'revoked']);
+      // The other one never saw that request, and says the same of it, and of everything.
+      expect(await revoke(second, '1a3')).toEqual(notFinal);
+      expect(await ask(second, 'GET', 'me')).toMatchObject({ status: 200, unconfirmed: true });
+      // Work that takes nothing away goes on at both.
+      for (const api of [first, second]) {
+        const bio = await ask(api, 'PUT', `workspaces/${id('e1')}/retention`, { months: 12 });
+        expect(bio).toMatchObject({ status: 200, unconfirmed: true });
+      }
+      // Both at once, for another person.
+      const both = await Promise.all([revoke(first, '1a2'), revoke(second, '1a2')]);
+      expect(both).toEqual([notFinal, notFinal]);
+
+      // The one that did it is lost, and the other goes by what it left behind.
+      first.kill();
+      expect(await revoke(second, '1a3')).toEqual(notFinal);
+      // None starts in its place before the archive can be asked.
+      expect((await start(name, settings)).up).toBe(false);
+
+      rmSync(path);
+      renameSync(away, path);
+      await until(async () => !(await ask(second, 'GET', 'me')).unconfirmed);
+      for (const end of ['1a2', '1a3']) {
+        expect(await revoke(second, end)).toMatchObject({ unconfirmed: false });
+        expect((await revoke(second, end)).code).not.toBe('SECURITY_CHANGE_NOT_CONFIRMED');
+      }
+      const third = await start(name, settings);
+      expect(third.up, third.said()).toBe(true);
+      expect((await revoke(third, '1a3')).code).not.toBe('SECURITY_CHANGE_NOT_CONFIRMED');
+      // Nothing is left to wait for.
+      await until(async () => (await db.unconfirmedRequest.count()) === 0);
+    }, 180_000);
   });
 
   describe('is refused, and stays closed, when the archive', () => {
@@ -1321,7 +1473,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     expect(looked.said).not.toContain('closed, or gone');
     expect(JSON.parse(looked.out)).toMatchObject({
       serviceSilent: false,
-      shortcomings: [expect.stringContaining('folder')],
+      shortcomings: [],
     });
     silentFor(path, 30);
     const quiet = inspect(path);

@@ -1,6 +1,7 @@
 # Backup lifecycle
 
-**Status:** Proposed; nothing here is built or provisioned
+**Status:** Proposed; the periods are provisional until the legal and data governance review, and
+nothing here is built or provisioned
 
 **Owner:** Witness Platform Operations
 

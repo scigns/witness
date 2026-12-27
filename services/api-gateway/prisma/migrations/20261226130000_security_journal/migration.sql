@@ -29,6 +29,8 @@ CREATE TABLE "security_journal_state" (
     "archived_sequence" BIGINT NOT NULL DEFAULT 0,
     -- When it last had everything, by this server's clock.
     "confirmed_at" TIMESTAMPTZ(6),
+    -- Since when it has not had everything, or NULL while it does.
+    "unconfirmed_since" TIMESTAMPTZ(6),
     -- The next segment, signed, until the archive has it.
     "pending" TEXT,
     -- The archive holds a later history than this database.
@@ -40,6 +42,23 @@ CREATE TABLE "security_journal_state" (
     CONSTRAINT "security_journal_state_is_one" CHECK ("id" = 1)
 );
 INSERT INTO "security_journal_state" DEFAULT VALUES;
+
+-- Requests that may change something, from before they do until the archive has
+-- what they changed. Every API instance goes by it, and a new one after a
+-- crash, so that none says that something is done which another one, or
+-- the one before, could not have confirmed.
+CREATE TABLE "unconfirmed_request" (
+    "id" UUID NOT NULL,
+    -- Of its method and path.
+    "request" CHAR(64) NOT NULL,
+    -- How far the journal was before it, and after it. NULL until it has ended.
+    "from_sequence" BIGINT NOT NULL,
+    "to_sequence" BIGINT,
+    "started_at" TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp(),
+
+    CONSTRAINT "unconfirmed_request_pkey" PRIMARY KEY ("id")
+);
+CREATE INDEX "unconfirmed_request_request_idx" ON "unconfirmed_request"("request");
 
 CREATE FUNCTION "refuse_journal_change"() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -54,6 +73,9 @@ CREATE TRIGGER "security_journal_is_not_emptied"
 
 -- Arguments: what it is about, then the columns to write down. A column with a
 -- question mark holds something a person wrote: only whether it is filled in.
+-- `destination_hash` is where Witness writes to an account: never the address,
+-- only a hash that is made with the account's id, so that the same address on
+-- two accounts does not show. NULL is nowhere.
 CREATE FUNCTION "journal_change"() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   changed jsonb := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
@@ -64,6 +86,13 @@ DECLARE
   new_hash text;
 BEGIN
   FOR i IN 1 .. TG_NARGS - 1 LOOP
+    IF TG_ARGV[i] = 'destination_hash' THEN
+      detail := detail || jsonb_build_object('destination_hash',
+        CASE WHEN changed ->> 'notification_withheld_at' IS NULL THEN encode(sha256(convert_to(
+          (changed ->> 'id') || ' ' || lower(coalesce(changed ->> 'notification_email', changed ->> 'email')),
+          'UTF8')), 'hex') END);
+      CONTINUE;
+    END IF;
     field := rtrim(TG_ARGV[i], '?');
     detail := detail || jsonb_build_object(field,
       CASE WHEN field = TG_ARGV[i] THEN changed -> field ELSE to_jsonb(changed ->> field IS NOT NULL) END);
@@ -84,7 +113,8 @@ BEGIN
   new_hash := encode(sha256(convert_to((state."sequence" + 1) || ' ' || state."hash" || ' ' || new_body, 'UTF8')), 'hex');
   INSERT INTO "security_journal" ("sequence", "previous_hash", "hash", "body")
   VALUES (state."sequence" + 1, state."hash", new_hash, new_body);
-  UPDATE "security_journal_state" SET "sequence" = state."sequence" + 1, "hash" = new_hash WHERE "id" = 1;
+  UPDATE "security_journal_state" SET "sequence" = state."sequence" + 1, "hash" = new_hash,
+    "unconfirmed_since" = coalesce(state."unconfirmed_since", clock_timestamp()) WHERE "id" = 1;
   RETURN NULL;
 END $$;
 
@@ -119,6 +149,15 @@ CREATE CONSTRAINT TRIGGER "journal_sign_in_gone" AFTER DELETE ON "identity_link"
 -- Set by a recovery, for an account whose own personal sign-in was lost with the
 -- database. Its other sign-ins reach no more than they did beside that one.
 ALTER TABLE "witness_user" ADD COLUMN "personal_sign_in_lost_at" TIMESTAMPTZ(6);
+
+-- Where Witness writes to an account. A recovery that cannot tell which address
+-- its owner chose withholds everything until they choose one again.
+ALTER TABLE "witness_user" ADD COLUMN "notification_withheld_at" TIMESTAMPTZ(6);
+CREATE CONSTRAINT TRIGGER "journal_notification" AFTER UPDATE ON "witness_user"
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+  WHEN (coalesce(OLD."notification_email", OLD."email") IS DISTINCT FROM coalesce(NEW."notification_email", NEW."email")
+     OR OLD."notification_withheld_at" IS DISTINCT FROM NEW."notification_withheld_at")
+  EXECUTE FUNCTION "journal_change"('notification', 'destination_hash');
 
 -- Accounts, memberships and roles, and which sign-in a membership was given to.
 CREATE CONSTRAINT TRIGGER "journal_account" AFTER UPDATE ON "witness_user"

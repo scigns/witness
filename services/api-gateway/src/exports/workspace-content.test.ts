@@ -29,6 +29,7 @@ const LEFT_OUT: Record<string, string> = {
   DatabaseSeal: 'which database this is, and nothing in it',
   SecurityJournalEntry: 'ids and hashes about every tenant, for recovering a lost database',
   SecurityJournalState: 'how much of that has been sent to the archive',
+  UnconfirmedRequest: 'hashes of requests about every tenant, until the archive has what they did',
   Organisation: 'its container',
   OrganisationMembership: 'membership',
   WorkspaceMembership: 'membership',

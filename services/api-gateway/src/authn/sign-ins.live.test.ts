@@ -1017,6 +1017,22 @@ describe.skipIf(prisma === null)('sign-ins on one’s own account (live)', () =>
       expect(await db.removedAddress.count(kept)).toBe(0);
     });
 
+    it('is nowhere, once a restoration lost what they chose, until they choose again', async () => {
+      const { id, work, home } = await withTwo();
+      await db.user.update({ where: { id }, data: { notificationWithheldAt: new Date() } });
+      expect(await notificationAddress(db, id)).toBeNull();
+      const atHome = await signIn(home);
+      await noticesTo(work, home);
+      sent.length = 0;
+      // Not even the one notice that a removed address gets otherwise.
+      const view = await signIns.remove(id, atHome, await linkOf(id, work));
+      expect(view.signIns).toMatchObject([{ email: home, notified: false }]);
+      await noticesTo(home);
+      expect(await notificationAddress(db, id)).toBeNull();
+      await signIns.setNotified(id, atHome, await linkOf(id, home));
+      expect(await notificationAddress(db, id)).toBe(home);
+    });
+
     it('moves by itself when the address it was is removed', async () => {
       const { id, work, home } = await withTwo();
       const view = await signIns.remove(id, await signIn(home), await linkOf(id, work));

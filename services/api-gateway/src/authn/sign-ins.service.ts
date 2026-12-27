@@ -365,7 +365,10 @@ export class SignInsService {
       const { email } = link;
       const before = await notificationAddress(tx, userId);
       if (before === email) return null;
-      await tx.user.update({ where: { id: userId }, data: { notificationEmail: email } });
+      await tx.user.update({
+        where: { id: userId },
+        data: { notificationEmail: email, notificationWithheldAt: null },
+      });
       await appendAuditEvent(
         tx,
         'user',
@@ -470,15 +473,20 @@ export class SignInsService {
    * Tells the owner, wherever they may see it. An address just removed is told
    * this once: it is how they would learn that somebody else did it. Not kept
    * for later if it cannot be sent, and never a reason to undo the change.
+   *
+   * After a restoration that lost where they wanted to be written to, only an
+   * address of their own personal sign-in is told, and otherwise nobody.
    */
   private async notify(userId: string, former: string | null = null): Promise<void> {
     const { mailer } = this;
     if (mailer === undefined) return;
-    const own = [
-      ...(await verifiedAddresses(this.prisma, userId)),
-      await notificationAddress(this.prisma, userId),
-      former,
-    ];
+    const own = (await isWithheld(this.prisma, userId))
+      ? await personalAddresses(this.prisma, userId)
+      : [
+          ...(await verifiedAddresses(this.prisma, userId)),
+          await notificationAddress(this.prisma, userId),
+          former,
+        ];
     for (const to of new Set(own.filter((address) => address !== null))) {
       // Not waited for: a slow mail server must not hold up a security change.
       void mailer.sendSecurityNotice(to).catch((error: unknown) => {
@@ -544,6 +552,21 @@ async function hasLostPersonal(
     select: { personalSignInLostAt: true },
   });
   return user !== null && user.personalSignInLostAt !== null;
+}
+
+async function isWithheld(tx: Pick<Prisma.TransactionClient, 'user'>, userId: string) {
+  const where = { id: userId };
+  const user = await tx.user.findUnique({ where, select: { notificationWithheldAt: true } });
+  return user !== null && user.notificationWithheldAt != null;
+}
+
+async function personalAddresses(
+  tx: Pick<Prisma.TransactionClient, 'identityLink'>,
+  userId: string,
+): Promise<(string | null)[]> {
+  const where = { userId, personal: true, emailConfirmed: true };
+  const links = await tx.identityLink.findMany({ where, select: { email: true } });
+  return links.map(({ email }) => email);
 }
 
 async function requireMayChange(

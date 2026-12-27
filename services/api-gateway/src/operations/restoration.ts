@@ -40,6 +40,7 @@ import {
   reduceAccess,
   removeSignIns,
   repeatErasures,
+  restoreDestinations,
   restrictAgain,
   withPersonalSignIn,
 } from './reapply.js';
@@ -72,6 +73,8 @@ export interface Settlement {
   readonly rolesWithheld: number;
   /** For a review there is no procedure for yet: what is private to them stays closed. */
   readonly personalSignInsLost: number;
+  /** Nothing is sent to them until they say again where to. */
+  readonly notificationsWithheld: number;
   readonly accountsWithoutSignIn: number;
 }
 
@@ -134,6 +137,8 @@ async function settle(
   // Nobody is signed in, and no link opens anything, until it is made afresh.
   await tx.authLoginAttempt.deleteMany();
   await tx.authSession.deleteMany();
+  // By the numbers of another journal.
+  await tx.unconfirmedRequest.deleteMany();
   await revokeSessionLinks(tx, actor, now);
 
   const what = new Changes(changes);
@@ -141,12 +146,14 @@ async function settle(
   const hadPersonal = await withPersonalSignIn(tx);
   const signInsRemoved = await removeSignIns(tx, removed, actor, now, recovery.quarantineDays);
   const signIns = await reclassifySignIns(tx, what, hadPersonal, actor, now);
+  const notificationsWithheld = await restoreDestinations(tx, what, actor, now);
   const access = await reduceAccess(tx, what, actor, now);
   const settlement = {
     changesApplied: changes.length,
     signInsRemoved,
     signInsReclassified: signIns.changed,
     personalSignInsLost: signIns.personalLost,
+    notificationsWithheld,
     accessReduced: access.reduced,
     rolesWithheld: access.rolesWithheld,
     invitationsRevoked: await revokeInvitations(tx, actor, now),
@@ -231,6 +238,7 @@ async function importJournal(
       // What only this database has is sent next.
       archivedSequence: Math.max(entries.at(-1)?.sequence ?? 0, Number(state.archivedSequence)),
       confirmedAt: null,
+      unconfirmedSince: null,
       pending: null,
       supersededAt: null,
       graphStaleSince: new Date(),

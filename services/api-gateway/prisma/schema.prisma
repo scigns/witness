@@ -754,6 +754,9 @@ model User {
   /// Set by a recovery that could not bring back the account's own personal
   /// sign-in. Its other sign-ins stay limited until that has been reviewed.
   personalSignInLostAt DateTime? @map("personal_sign_in_lost_at") @db.Timestamptz(6)
+  /// Set by a recovery that could not tell which address its owner had chosen.
+  /// Until they choose one again nothing is sent, whatever `email` says.
+  notificationWithheldAt DateTime? @map("notification_withheld_at") @db.Timestamptz(6)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -958,11 +961,25 @@ model SecurityJournalState {
   segmentHash      String    @default(dbgenerated("repeat('0'::text, 64)")) @map("segment_hash") @db.Char(64)
   archivedSequence BigInt    @default(0) @map("archived_sequence")
   confirmedAt      DateTime? @map("confirmed_at") @db.Timestamptz(6)
+  unconfirmedSince DateTime? @map("unconfirmed_since") @db.Timestamptz(6)
   pending          String?
   supersededAt     DateTime? @map("superseded_at") @db.Timestamptz(6)
   graphStaleSince  DateTime? @map("graph_stale_since") @db.Timestamptz(6)
 
   @@map("security_journal_state")
+}
+
+/// Requests that may have changed something the archive does not have yet, for
+/// every API instance to go by. Only a hash of what was asked for.
+model UnconfirmedRequest {
+  id           String   @id @db.Uuid
+  request      String   @db.Char(64)
+  fromSequence BigInt   @map("from_sequence")
+  toSequence   BigInt?  @map("to_sequence")
+  startedAt    DateTime @default(dbgenerated("clock_timestamp()")) @map("started_at") @db.Timestamptz(6)
+
+  @@index([request])
+  @@map("unconfirmed_request")
 }
 
 /// An identity at the provider that was removed from an account. A trigger

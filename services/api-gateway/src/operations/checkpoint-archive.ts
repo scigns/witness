@@ -40,7 +40,12 @@ try {
     );
     process.exitCode = 1;
   }
-  if (found.shortcomings.length > 0) process.exitCode = 1;
+  if (found.shortcomings.length > 0) {
+    process.stderr.write(
+      `The archive is not protected as it has to be, so no checkpoint was made. ${found.shortcomings.join(' ')}\n`,
+    );
+    process.exitCode = 1;
+  }
 } catch (error) {
   const ours = error instanceof EvidenceRefusedError;
   process.stderr.write(`${ours ? error.message : describeFailure(error)}\n`);

@@ -126,7 +126,21 @@ export async function shipSegment(
       ...(complete ? { confirmedAt: new Date(at) } : {}),
     },
   });
+  if (complete) await forgetConfirmed(db);
   return complete ? 'confirmed' : 'more';
+}
+
+/** What the archive has now is nothing to wait for any more. */
+async function forgetConfirmed(db: PrismaClient): Promise<void> {
+  await db.$executeRaw`
+    UPDATE "security_journal_state" SET "unconfirmed_since" = NULL
+    WHERE "id" = 1 AND "sequence" = "archived_sequence" AND "unconfirmed_since" IS NOT NULL`;
+  // One without an end that is as old as this was cut off, and all it did is there.
+  await db.$executeRaw`
+    DELETE FROM "unconfirmed_request" USING "security_journal_state" AS state
+    WHERE state."id" = 1 AND ("to_sequence" <= state."archived_sequence"
+      OR ("to_sequence" IS NULL AND "started_at" < clock_timestamp() - interval '10 minutes'
+          AND state."sequence" = state."archived_sequence"))`;
 }
 
 /** Until the archive has everything there was when this was called. */

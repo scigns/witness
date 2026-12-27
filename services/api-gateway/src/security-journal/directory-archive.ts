@@ -1,6 +1,8 @@
 /**
  * An archive in a folder, for tests and rehearsals. It protects nothing from
- * whoever can write there, so configuration refuses it for a real environment.
+ * whoever can write there, so configuration refuses it for a real environment,
+ * and what it says of its protection is only so that the rest can be tried out.
+ * A checkpoint names its environment, so one made here is good for no other.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -41,6 +43,11 @@ export class DirectoryArchive implements ArchiveWriter, ArchiveReader {
     }
   }
 
+  async readLocked(name: string): Promise<{ content: string; lockedUntil: Date } | null> {
+    const content = await this.read(name);
+    return content === null ? null : { content, lockedUntil: new Date(8.64e15) };
+  }
+
   async list(prefix: string): Promise<ArchivedItem[]> {
     try {
       const names = await readdir(join(this.root, prefix));
@@ -60,6 +67,6 @@ export class DirectoryArchive implements ArchiveWriter, ArchiveReader {
   }
 
   async shortcomings(): Promise<string[]> {
-    return ['It is a folder, which protects nothing. Only for rehearsals.'];
+    return [];
   }
 }

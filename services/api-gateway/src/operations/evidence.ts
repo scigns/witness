@@ -41,6 +41,12 @@ export interface Evidence {
   readonly lastHash: string;
   /** When the store received the last one, by its own clock. */
   readonly lastStoredAt: Date;
+  /** Of each that was read. Null if somebody could remove or replace it. */
+  readonly locks: readonly {
+    readonly number: number;
+    readonly storedAt: Date;
+    readonly lockedUntil: Date | null;
+  }[];
   /** Every entry of the segments that were read, in order and without a gap. */
   readonly entries: readonly JournalEntry[];
 }
@@ -77,15 +83,19 @@ export async function readEvidence(
   }
 
   const entries: JournalEntry[] = [];
+  const locks: Evidence['locks'][number][] = [];
+  const storedAt = new Map(numbers.map((number, index) => [number, items[index]!.storedAt]));
   let last: { readonly segment: Segment; readonly hash: string } | null = null;
   for (let from = 0; from < wanted.length; from += AT_ONCE) {
     const some = wanted.slice(from, from + AT_ONCE);
-    const texts = await Promise.all(some.map((n) => archive.read(nameOf(environment, n))));
-    for (const [index, text] of texts.entries()) {
+    const texts = await Promise.all(some.map((n) => archive.readLocked(nameOf(environment, n))));
+    for (const [index, found] of texts.entries()) {
       const number = some[index]!;
-      if (text === null) {
+      if (found === null) {
         throw new EvidenceRefusedError(`Segment ${number} of the archive is missing.`);
       }
+      const { content: text, lockedUntil } = found;
+      locks.push({ number, storedAt: storedAt.get(number)!, lockedUntil });
       const segment = openSegment(text, { environment, number }, trustedKeys);
       if (last !== null && segment.previous !== last.hash) {
         throw new EvidenceRefusedError(`Segment ${number} does not follow the one before it.`);
@@ -109,7 +119,7 @@ export async function readEvidence(
   }
   if (last === null) throw new EvidenceRefusedError('The archive has nothing to go by.');
   return {
-    ...{ segments: wanted.length, last: last.segment, lastHash: last.hash, entries },
+    ...{ segments: wanted.length, last: last.segment, lastHash: last.hash, entries, locks },
     lastStoredAt: items.at(-1)!.storedAt,
   };
 }

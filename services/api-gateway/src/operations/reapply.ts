@@ -23,7 +23,7 @@ import {
   type AuditSubjectType,
 } from '@witness/domain';
 
-import { settleAddresses } from '../infrastructure/addresses.helper.js';
+import { destinationHash, settleAddresses } from '../infrastructure/addresses.helper.js';
 import { permissionsOf } from '../authz/role-resolution.service.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { sha256 } from '../infrastructure/hashing.js';
@@ -62,6 +62,7 @@ export const DETAIL = {
     email_confirmed: z.boolean(),
   }),
   account: z.object({ account_state: text }),
+  notification: z.object({ destination_hash: maybe }),
   organisation_membership: z.object({ state: text, identity_link_id: maybe }),
   workspace_membership: z.object({
     workspace_id: text,
@@ -332,6 +333,49 @@ export async function reclassifySignIns(
     await note('user', id, { personalSignIn: 'lost' });
   }
   return { changed: note.count() - lost.length, personalLost: lost.length };
+}
+
+/**
+ * Where each account is written to. The backup may have a former employer's
+ * address where its owner had chosen another since. If one of the account's
+ * sign-ins still has the address they chose, that is it again. If not, nobody
+ * can tell what it was, and nothing is sent until they choose.
+ */
+export async function restoreDestinations(
+  tx: Tx,
+  changes: Changes,
+  actor: Actor,
+  now: Date,
+): Promise<number> {
+  const note = noting(tx, actor, now);
+  let withheld = 0;
+  for (const { subject: id, detail } of changes.last('notification')) {
+    const user = await tx.user.findUnique({
+      where: { id },
+      select: {
+        ...{ email: true, notificationEmail: true, notificationWithheldAt: true },
+        identityLinks: { where: { email: { not: null } }, select: { email: true } },
+      },
+    });
+    if (user === null) continue;
+    const recorded = detail?.destination_hash ?? null;
+    const isIt = (address: string | null): address is string =>
+      address !== null && recorded === destinationHash(id, address);
+    const writesTo = user.notificationEmail ?? user.email;
+    if (user.notificationWithheldAt === null && isIt(writesTo)) continue;
+    const chosen = user.identityLinks.map(({ email }) => email).find(isIt);
+    if (chosen !== undefined) {
+      const data = { notificationEmail: chosen, notificationWithheldAt: null };
+      await tx.user.update({ where: { id }, data });
+      await note('user', id, { notifications: 'as_chosen' });
+      continue;
+    }
+    withheld += 1;
+    if (user.notificationWithheldAt !== null) continue;
+    await tx.user.update({ where: { id }, data: { notificationWithheldAt: now } });
+    await note('user', id, { notifications: 'withheld' });
+  }
+  return withheld;
 }
 
 /** Carried out again, by nobody's decision but the one that was made then. */

@@ -9,6 +9,11 @@
  * that in between and nothing sent, that service has answered nobody since. So
  * whatever it told anybody is in the archive, and nothing after it is missing.
  *
+ * That is worth nothing if somebody could have removed a segment first. So none
+ * is signed for an archive that falls short in any way, and a recovery looks for
+ * itself as well: that the archive is protected now, and that every segment it
+ * goes by was locked when the checkpoint was made.
+ *
  * The key is not one the service has, and the service cannot write where these
  * are kept (docs/operations/DATABASE_RELEASE_GATES.md).
  */
@@ -27,6 +32,7 @@ import { changeIn, readEvidence, requireComplete, type Evidence } from './eviden
 
 /** Stores keep whole seconds, and a closing service may be a moment late. */
 const MARGIN_MS = 10_000;
+const DAY_MS = 24 * 60 * 60_000;
 
 const checkpointSchema = z
   .object({
@@ -34,6 +40,8 @@ const checkpointSchema = z
     environment: z.string(),
     segment: z.number().int().min(1),
     hash: z.string().regex(/^[\da-f]{64}$/u),
+    /** For how long the store was seen to protect what it is given. */
+    retentionDays: z.number().int().min(1),
     /** By the clock of whoever signed it. The store's own is what is gone by. */
     at: z.string().datetime(),
   })
@@ -48,6 +56,7 @@ const checkpointName = ({ environment, segment, at }: Checkpoint) =>
 interface Found {
   readonly item: ArchivedItem;
   readonly checkpoint: Checkpoint;
+  readonly lockedUntil: Date | null;
 }
 
 /** The latest, or null when there is none at all. One that is not right is refused. */
@@ -63,10 +72,10 @@ async function latestCheckpoint(
   // By segment, and then by time: that is how they are named.
   const item = items.at(-1);
   if (item === undefined) return null;
-  const text = await archive.read(item.name);
+  const read = await archive.readLocked(item.name);
   let checkpoint: Checkpoint;
   try {
-    checkpoint = checkpointSchema.parse(openSigned(text ?? '', checkpointKeys));
+    checkpoint = checkpointSchema.parse(openSigned(read?.content ?? '', checkpointKeys));
   } catch {
     throw new EvidenceRefusedError(
       'The last checkpoint is damaged, or is not signed by a trusted checkpoint key.',
@@ -75,7 +84,7 @@ async function latestCheckpoint(
   if (checkpoint.environment !== environment || checkpointName(checkpoint) !== item.name) {
     throw new EvidenceRefusedError('The last checkpoint is about something else.');
   }
-  return { item, checkpoint };
+  return { item, checkpoint, lockedUntil: read?.lockedUntil ?? null };
 }
 
 function requireSameHistory({ checkpoint }: Found, { last, lastHash }: Evidence): void {
@@ -100,6 +109,7 @@ export interface Inspection {
   readonly lastStoredAt: string;
   /** How the store falls short of protecting what is in it. */
   readonly shortcomings: readonly string[];
+  /** None is made while there are any. */
   readonly checkpoint: string | null;
   /** The service sent nothing for so long that it is closed, or is gone. */
   readonly serviceSilent: boolean;
@@ -132,16 +142,32 @@ export async function inspectArchive(
   if (before !== null) requireSameHistory(before, evidence);
   for (const entry of evidence.entries) changeIn(entry, environment);
   requireComplete(evidence);
-  const shortcomings = await archive.shortcomings(minimumRetentionDays);
+  const shortcomings = [
+    ...(await archive.shortcomings(minimumRetentionDays)),
+    // The setting is for what comes next. These came before it was looked at.
+    ...evidence.locks
+      .filter(({ number }) => number > (before?.checkpoint.segment ?? 0))
+      .filter(({ storedAt, lockedUntil }) => {
+        const least = storedAt.getTime() + minimumRetentionDays * DAY_MS - MARGIN_MS;
+        return lockedUntil === null || lockedUntil.getTime() < least;
+      })
+      .slice(0, 1)
+      .map(
+        ({ number }) =>
+          `Segment ${number}, and perhaps more, is not locked for ${minimumRetentionDays} days.`,
+      ),
+  ];
 
   const at = new Date();
   let checkpoint: string | null = null;
-  if (checkpointSigningKey !== null && archive.create !== undefined) {
+  // Never for one that falls short: whoever recovers by it could not know.
+  if (shortcomings.length === 0 && checkpointSigningKey !== null && archive.create !== undefined) {
     const content: Checkpoint = {
       version: 1,
       environment,
       segment: evidence.last.number,
       hash: evidence.lastHash,
+      retentionDays: minimumRetentionDays,
       at: at.toISOString(),
     };
     checkpoint = checkpointName(content);
@@ -188,6 +214,21 @@ export async function requireCheckpoint(
     throw new EvidenceRefusedError(
       'When the last checkpoint was made the service could still have been answering. Have ' +
         `another one made after ${closed.toISOString()}.`,
+    );
+  }
+  const shortcomings = await archive.shortcomings(found.checkpoint.retentionDays);
+  if (shortcomings.length > 0) {
+    throw new EvidenceRefusedError(
+      `The archive is not protected, so nobody can rely on it. ${shortcomings.join(' ')}`,
+    );
+  }
+  const open = evidence.locks.find(
+    ({ lockedUntil }) => lockedUntil === null || lockedUntil <= storedAt,
+  );
+  if (open !== undefined || found.lockedUntil === null) {
+    throw new EvidenceRefusedError(
+      `${open === undefined ? 'The last checkpoint' : `Segment ${open.number} of the archive`} was ` +
+        'not locked when the archive was last checked, so nobody can rely on it.',
     );
   }
   return { name, storedAt };

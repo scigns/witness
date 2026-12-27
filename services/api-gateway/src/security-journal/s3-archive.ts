@@ -65,12 +65,21 @@ export class S3Archive implements ArchiveWriter, ArchiveReader {
   }
 
   async read(name: string): Promise<string | null> {
+    return (await this.readLocked(name))?.content ?? null;
+  }
+
+  async readLocked(name: string): Promise<{ content: string; lockedUntil: Date | null } | null> {
     try {
-      const { Body } = await this.client.send(
+      const { Body, ObjectLockMode, ObjectLockRetainUntilDate } = await this.client.send(
         new GetObjectCommand({ Bucket: this.bucket, Key: name }),
         limit(),
       );
-      return Body === undefined ? null : await Body.transformToString('utf-8');
+      if (Body === undefined) return null;
+      return {
+        content: await Body.transformToString('utf-8'),
+        // Whoever administers the store can lift any other mode.
+        lockedUntil: ObjectLockMode === 'COMPLIANCE' ? (ObjectLockRetainUntilDate ?? null) : null,
+      };
     } catch (error) {
       if (answered(error, 404)) return null;
       throw error;

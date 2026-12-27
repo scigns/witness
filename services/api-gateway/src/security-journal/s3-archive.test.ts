@@ -9,6 +9,7 @@ import { S3Archive } from './s3-archive.js';
 
 const asked: string[] = [];
 const kept = new Map<string, string>();
+let lock: Record<string, string> = {};
 let settings: Record<string, string | null> = {};
 let server: Server;
 let archive: S3Archive;
@@ -33,8 +34,8 @@ beforeAll(async () => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
     request.on('end', () => {
-      const answer = (status: number, text = '') => {
-        response.writeHead(status, { 'content-type': 'application/xml' });
+      const answer = (status: number, text = '', headers = {}) => {
+        response.writeHead(status, { 'content-type': 'application/xml', ...headers });
         response.end(text);
       };
       for (const [name, text] of Object.entries(settings)) {
@@ -64,7 +65,7 @@ beforeAll(async () => {
       const found = kept.get(key);
       return found === undefined
         ? answer(404, '<Error><Code>NoSuchKey</Code></Error>')
-        : answer(200, found);
+        : answer(200, found, lock);
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -78,6 +79,7 @@ afterAll(() => new Promise((resolve) => server.close(resolve)));
 beforeEach(() => {
   asked.length = 0;
   settings = {};
+  lock = {};
 });
 
 describe('the archive in S3', () => {
@@ -86,6 +88,20 @@ describe('the archive in S3', () => {
     expect(await archive.create('e/1', 'second')).toBe('exists');
     expect(await archive.read('e/1')).toBe('first');
     expect(await archive.read('e/9')).toBeNull();
+  });
+
+  it('says until when one is locked, and only where nobody can lift that', async () => {
+    await archive.create('e/7', 'kept');
+    const until = '2027-12-26T00:00:00.000Z';
+    const locked = async (mode: string) => {
+      lock = { 'x-amz-object-lock-mode': mode, 'x-amz-object-lock-retain-until-date': until };
+      return (await archive.readLocked('e/7'))?.lockedUntil;
+    };
+    expect(await locked('COMPLIANCE')).toEqual(new Date(until));
+    expect(await locked('GOVERNANCE')).toBeNull();
+    lock = {};
+    expect(await archive.readLocked('e/7')).toEqual({ content: 'kept', lockedUntil: null });
+    expect(await archive.readLocked('e/8')).toBeNull();
   });
 
   it('counts what was written over or marked as deleted, on every page', async () => {
@@ -99,6 +115,14 @@ describe('the archive in S3', () => {
     settings = PROTECTED;
     expect(await archive.shortcomings(90)).toEqual([]);
     expect(await archive.shortcomings(400)).toEqual([expect.stringContaining('120 days')]);
+    for (const [change, reason] of [
+      [{ versioning: '<VersioningConfiguration/>' }, 'Versioning'],
+      [{ encryption: null }, 'encryption'],
+      [{ 'object-lock': PROTECTED['object-lock'].replace('COMPLIANCE', 'GOVERNANCE') }, 'mode'],
+    ] as const) {
+      settings = { ...PROTECTED, ...change };
+      expect(await archive.shortcomings(90)).toEqual([expect.stringContaining(reason)]);
+    }
     settings = {
       versioning: '<VersioningConfiguration/>',
       'object-lock': null,

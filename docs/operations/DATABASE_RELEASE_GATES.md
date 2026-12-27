@@ -18,11 +18,14 @@ each still need the founder's authorisation.
 | An API serves only a database with exactly its own migrations                                       | Yes                                 | GitHub: `restoration.live.test.ts`; rehearsal                                                                                                 | None known                                                                      |
 | Changes that take something away are journalled as they are made, sign-ins and their types included | Yes                                 | GitHub: a test that covers every kind                                                                                                         | A new column of that sort needs a trigger and a handler                         |
 | Nobody is told that one is final before the archive has it                                          | Yes                                 | GitHub, with the API killed and its database dropped straight after the answer; rehearsal, with both containers killed and the volume deleted | A host that really loses power. The archive's own durability is its provider's  |
+| It is not said by another API instance either, or after the first one was lost                      | Yes                                 | GitHub: two running instances, the archive out of reach, one of them killed                                                                   | An installation that really runs two                                            |
 | A recovered sign-in reaches no more than it did                                                     | Yes                                 | GitHub, with a backup from before the personal sign-in                                                                                        | A way back for people whose personal sign-in was lost (staff-assisted recovery) |
+| Nothing is sent to an address its owner had replaced                                                | Yes                                 | GitHub, with a backup from before the personal address was chosen                                                                             | None known                                                                      |
 | A recovered role permits no more than either record of it                                           | Yes                                 | GitHub: every pair of roles, in every scope                                                                                                   | None known                                                                      |
 | The journal is numbered, chained, signed and bound to one environment                               | Yes                                 | GitHub: `evidence.test.ts`; rehearsal                                                                                                         | A signing key made and kept by whoever is chosen for it                         |
 | It is sent to an archive that the service cannot change or delete from                              | The service                         | Rehearsal, with an S3-compatible store and Object Lock                                                                                        | **The AWS account, bucket, policies and people.** Never tried against AWS       |
 | A recovery needs a checkpoint that production cannot make                                           | Yes                                 | GitHub; rehearsal, with separate rights for each                                                                                              | Somebody to keep the key and run the hourly check                               |
+| No checkpoint is made or relied on where the archive is not protected                               | Yes                                 | GitHub; rehearsal, without encryption, versioning, Object Lock, enough retention, and a lock on what was there before                         | The same against AWS                                                            |
 | Old copies are recognised, disk snapshots included                                                  | Yes                                 | GitHub, with copied databases; rehearsal, with a copied volume                                                                                | A snapshot by the actual hosting provider                                       |
 | Nothing is served without the archive's confirmation                                                | Yes                                 | GitHub; rehearsal, with the archive stopped                                                                                                   | None known. 15 minutes is accepted for the pilot                                |
 | The operator is told by email, and people see why Witness is closed                                 | Yes                                 | GitHub, without a mail server                                                                                                                 | A real address, and a real message received                                     |
@@ -65,11 +68,12 @@ would undo that, and nothing inside it can tell. So a record is kept outside the
 **The journal.** Database triggers write down every change that takes something away, in the same
 transaction: sign-ins added, changed or removed, with their type and whether their address still
 counts as verified; removed addresses, suspended accounts, memberships and roles that end or
-shrink, and the sign-in each membership is bound to; closed workspaces, withdrawn or superseded
-consent, participants' and evidence's visibility, restrictions on knowledge, a community's own
-included, holds, and confirmed erasures. It holds ids, the identity provider's ids, hashes and
-states. It holds no names, addresses or anything anybody wrote. Hashes of addresses can be guessed
-at, so it is still confidential.
+shrink, and the sign-in each membership is bound to; where Witness writes to an account; closed
+workspaces, withdrawn or superseded consent, participants' and evidence's visibility, restrictions
+on knowledge, a community's own included, holds, and confirmed erasures. It holds ids, the identity
+provider's ids, hashes and states. It holds no names, addresses or anything anybody wrote. Where an
+account is written to is a hash made with that account's id, so the same address does not show
+twice. Hashes of addresses can be guessed at, so it is all still confidential.
 
 **The archive.** The API sends new entries every second, as numbered and signed segments, each with
 the hash of the one before. Between changes it sends an empty one, so silence means something. A
@@ -78,7 +82,9 @@ is an old copy, and closes until it is recovered.
 
 **The checkpoint.** Somebody outside production reads the archive every hour, with a key of their
 own, and signs which segment was the last. The service cannot make one, and neither can whoever
-recovers it.
+recovers it. None is made while the archive falls short in any way of what is described here, and
+none is relied on then: a recovery looks at the store again itself, and at the lock on every
+segment it reads.
 
 **The gate.** Outside the `development` profile the API refuses to start, and refuses every request
 but `/health` and `/ready` with `503 ACCESS_RESTRICTED`, unless the database is enrolled for this
@@ -93,9 +99,11 @@ founder accepted 15 minutes for the pilot (26 December 2026).
 database has it, and **final** once the archive has it too. After every request that may change
 something the API looks whether the journal moved. If it did, it waits for the archive, for up to
 eight seconds, and only then says that it was done. Otherwise it answers 503 with
-`SECURITY_CHANGE_NOT_CONFIRMED`: in force, not final. The same request made again says so too, until
-the archive has it. Meanwhile every answer has the header `X-Witness-Unconfirmed-Changes`, and
-every page says it. Other work goes on.
+`SECURITY_CHANGE_NOT_CONFIRMED`: in force, not final. The same request made again says so too,
+until the archive has it. All of this is kept in the database, from before the change is made, so
+every API instance says the same, and one that is lost in the middle leaves it for the others.
+Meanwhile every answer has the header `X-Witness-Unconfirmed-Changes`, and every page says it.
+Other work goes on.
 
 To ask without starting anything: `node dist/operations/check-database.js`.
 
@@ -121,8 +129,8 @@ a dedicated AWS S3 archive, administered independently of production.
    looked into it. The rehearsal does not have this policy.
 6. **Recovery credentials**, kept by someone else, unused until they are needed:
    `s3:GetObject`, `s3:ListBucket`, `s3:ListBucketVersions`, `s3:GetBucketVersioning`,
-   `s3:GetBucketObjectLockConfiguration` and `s3:GetEncryptionConfiguration`.
-   The API refuses to start if it is given them.
+   `s3:GetBucketObjectLockConfiguration`, `s3:GetEncryptionConfiguration` and
+   `s3:GetObjectRetention`. The API refuses to start if it is given them.
 7. **The keeper's credentials**, for [checkpoints](#checkpoints-every-hour): the same, and
    `s3:PutObject` below `_checkpoints/<environment>/`. They stay off the production host and away
    from whoever recovers it.
@@ -164,9 +172,14 @@ WITNESS_ENVIRONMENT_ID=<environment> \
 
 with the archive's address, region, bucket and profile as production has them. It reads everything
 since the last checkpoint, and signs a new one. It fails if a segment is missing, altered, written
-over, unsigned or late, if the bucket is not as described here, **and if the service has fallen
-silent**. That last one is how a host that is gone gets noticed, because it can send no alert
-itself. So whatever runs it has to tell a person when it fails.
+over, unsigned or late, if the bucket or the lock on anything new in it is not as described here,
+**and if the service has fallen silent**. In all but the last case it signs nothing. That last one
+is how a host that is gone gets noticed, because it can send no alert itself. So whatever runs it
+has to tell a person when it fails.
+
+To keep backups for longer, change the bucket's retention first, wait for the next hourly check,
+and then give it the new number. If something was stored while the lock was too short, the
+archive's administrator has to extend the retention of those segments. Nobody can shorten one.
 
 ## When it closes
 
@@ -248,6 +261,13 @@ given, and not the personal workspace, nor adding or choosing another personal s
 counts them as `personalSignInsLost`. **There is no way back for them yet.** It waits for
 staff-assisted recovery.
 
+**Where Witness writes to** is as each person last chose it, if one of their sign-ins still has that
+address. If none has, nobody can tell what it was, and Witness sends that account nothing at all
+until they choose again, except notices to the verified address of their own personal sign-in. It
+never falls back to an address in the backup that they had replaced. Someone whose personal sign-in
+was lost cannot choose yet either. An invitation to a workspace still goes to the address that
+whoever sends it types in. The result counts these accounts as `notificationsWithheld`.
+
 **Roles** are compared by what they permit in that scope, never by rank. The person gets the one
 that permits only what the other does too. If each permits something the other does not, they get
 neither, and an administrator has to assign one. The audit history has both, with `withheld:
@@ -256,7 +276,8 @@ made a contributor after the backup comes back without a role in it.
 
 **It refuses, and the database stays closed**, if a segment or entry is missing, altered, unsigned,
 written over or from another environment, or if the last checkpoint is missing, damaged, signed by
-anybody else, not of the very last segment, or too early to show that the service had closed. There
+anybody else, not of the very last segment, or too early to show that the service had closed, or if
+the archive is not protected now, or a segment was not locked when that checkpoint was made. There
 is no option to go on without. Someone has to find what is missing: another version in the archive,
 or the damaged database itself. If the archive is truly lost, so is the way to open an old backup,
 and what to do is a decision for the founder and a change to this software.
@@ -328,5 +349,9 @@ release to come from. The images are pulled from the machine's own store, not fr
   Witness still refuses it, because the identity is retired here.
 - **Time comes from the servers.** The gate trusts the database server's clock, and a recovery
   trusts the archive's.
+- **Two people asking for the very same change** while the archive is out of reach get the same
+  answer, also if the second had nothing left to change.
+- **Whether the archive can be reached is each API instance's own finding**, so each one sends its
+  own alert.
 - **The keeper is trusted.** Whoever has the keeper's key and can also remove segments could hide
   some. Object Lock is what stops the second.

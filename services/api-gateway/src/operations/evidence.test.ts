@@ -61,6 +61,10 @@ function history(sizes: readonly number[], change: (segment: Segment) => Segment
 function archiveOf(files: ReadonlyMap<string, string>, versions = 1): ArchiveReader {
   return {
     read: async (name) => files.get(name) ?? null,
+    readLocked: async (name) => {
+      const content = files.get(name);
+      return content === undefined ? null : { content, lockedUntil: null };
+    },
     list: async (): Promise<ArchivedItem[]> =>
       [...files.keys()].map((name) => ({ name, versions, storedAt: new Date(0) })),
     shortcomings: async () => [],
@@ -133,18 +137,28 @@ describe('a checkpoint', () => {
   /** The keeper's view of a store with a clock of its own. */
   function store(sizes: readonly number[]) {
     const files = new Map<string, { text: string; storedAt: Date; versions: number }>();
+    /** How the store protects what is in it. */
+    const guard = { shortcomings: [] as string[], lockedDays: 90 as number | null, except: '' };
     for (const [name, text] of history(sizes)) {
       files.set(name, { text, storedAt: new Date(0), versions: 1 });
     }
     const clock = { now: 0 };
     const archive = {
       read: async (name: string) => files.get(name)?.text ?? null,
+      readLocked: async (name: string) => {
+        const file = files.get(name);
+        if (file === undefined) return null;
+        const days = guard.except !== '' && name.includes(guard.except) ? null : guard.lockedDays;
+        const lockedUntil =
+          days === null ? null : new Date(file.storedAt.getTime() + days * 24 * 60 * MINUTE);
+        return { content: file.text, lockedUntil };
+      },
       list: async (prefix: string): Promise<ArchivedItem[]> =>
         [...files]
           .filter(([name]) => name.startsWith(prefix))
           .map(([name, { storedAt, versions }]) => ({ name, versions, storedAt }))
           .sort((a, b) => (a.name < b.name ? -1 : 1)),
-      shortcomings: async () => [],
+      shortcomings: async () => guard.shortcomings,
       create: async (name: string, text: string) => {
         files.set(name, { text, storedAt: new Date(clock.now), versions: 1 });
         return 'created' as const;
@@ -160,8 +174,40 @@ describe('a checkpoint', () => {
         { environment, checkpointKeys },
         await readEvidence(archive, config, null),
       );
-    return { files, check, accept };
+    return { files, guard, check, accept };
   }
+
+  it.each([
+    ['versioning is off', { shortcomings: ['Versioning is not on.'] }],
+    ['encryption is off', { shortcomings: ['Default encryption is not on.'] }],
+    ['Object Lock is off', { shortcomings: ['Object Lock is not on.'], lockedDays: null }],
+    ['retention is too short', { shortcomings: ['Default retention is 30 days.'] }],
+    ['its segments were locked for too short a time', { lockedDays: 30 }],
+    ['one segment is not locked, whatever the settings say now', { except: '000002.json' }],
+  ])('is not made where %s', async (_, change) => {
+    const bad = store([1, 1]);
+    Object.assign(bad.guard, change);
+    const found = await bad.check(20);
+    expect(found).toMatchObject({
+      checkpoint: null,
+      shortcomings: expect.arrayContaining([expect.any(String)]),
+    });
+    expect([...bad.files.keys()].filter((name) => name.startsWith('_checkpoints'))).toEqual([]);
+    await expect(bad.accept()).rejects.toThrow('has no checkpoint');
+  });
+
+  it.each([
+    ['falls short now', { shortcomings: ['Versioning is not on.'] }, 'Versioning is not on.'],
+    ['has a segment that nobody locked', { except: '000002.json' }, 'Segment 2 of the archive'],
+    ['has only segments whose lock had run out', { lockedDays: 0 }, 'Segment 1 of the archive'],
+    ['does not lock the checkpoint', { except: '_checkpoints' }, 'The last checkpoint was not'],
+  ])('does not vouch for an archive that %s', async (_, change, reason) => {
+    const { guard, check, accept } = store([1, 1]);
+    expect((await check(20)).checkpoint).not.toBeNull();
+    await expect(accept()).resolves.toMatchObject({ storedAt: new Date(20 * MINUTE) });
+    Object.assign(guard, change);
+    await expect(accept()).rejects.toThrow(reason);
+  });
 
   it('is needed, of the very last segment, from when the service had to have closed', async () => {
     const { files, check, accept } = store([1, 1]);

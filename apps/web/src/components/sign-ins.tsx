@@ -201,12 +201,18 @@ export function SignIns({ onPersonal }: { onPersonal?: () => void }) {
                 </li>
               ))}
             </ul>
+            {!view.readOnly && !view.signIns.some((signIn) => signIn.notified) && (
+              <p>
+                Witness sends you no email at present, because it does not know which of your
+                addresses you want it at. Choose one above.
+              </p>
+            )}
             {view.readOnly ? (
               <p>
                 {view.signIns.some((signIn) => signIn.current && signIn.personal)
                   ? 'Your personal sign-in has no verified address separate from your work now, so it opens nothing private. Give it one where you manage that sign-in, verify it, then sign in again.'
                   : view.personalLost
-                    ? 'Your personal sign-in was lost when Witness was restored from a backup. Until that has been reviewed, nothing here can be changed, and this sign-in opens only what was given to it.'
+                    ? 'Your personal sign-in was lost when Witness was restored from a backup. Until that has been reviewed, nothing here can be changed, this sign-in opens only what was given to it, and Witness writes only to an address you chose yourself, if it still has it.'
                     : 'To change any of this, sign in with your personal sign-in.'}
               </p>
             ) : view.confirmed ? (

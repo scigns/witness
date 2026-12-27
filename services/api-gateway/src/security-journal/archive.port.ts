@@ -25,6 +25,13 @@ export interface ArchivedItem {
 export interface ArchiveReader {
   read(name: string): Promise<string | null>;
   list(prefix: string): Promise<readonly ArchivedItem[]>;
+  /**
+   * The same, and until when nobody at all can remove or replace it. Null for
+   * one that somebody could, or where the store would not say.
+   */
+  readLocked(
+    name: string,
+  ): Promise<{ readonly content: string; readonly lockedUntil: Date | null } | null>;
   /** How the store falls short of protecting what is in it. */
   shortcomings(minimumRetentionDays: number): Promise<readonly string[]>;
 }
