@@ -592,9 +592,9 @@ def graph_after(how):
 
 def host_lost_at_once():
     log('The host is lost the moment somebody was told that it is done')
-    third = uuid('303')
-    sql(f"""INSERT INTO co_design_session SELECT (r).* FROM (SELECT jsonb_populate_record(s, jsonb_build_object('id', '{third}')) r
-              FROM co_design_session s WHERE id = '{KEPT}') x;
+    third, fourth = uuid('303'), uuid('304')
+    sql(f"""INSERT INTO co_design_session SELECT (r).* FROM (SELECT jsonb_populate_record(s, jsonb_build_object('id', n)) r
+              FROM co_design_session s, unnest(ARRAY['{third}', '{fourth}']) n WHERE id = '{KEPT}') x;
             INSERT INTO session_participant SELECT (r).* FROM (SELECT jsonb_populate_record(s, jsonb_build_object(
               'id', '{uuid("403")}', 'session_id', '{third}', 'withdrawn_at', NULL, 'consent_status_summary', 'granted')) r
               FROM session_participant s WHERE id = '{uuid("401")}') x;
@@ -605,7 +605,7 @@ def host_lost_at_once():
     backup.write_bytes(services('exec', '-T', 'postgres', 'pg_dump', '-Fc', '-U', 'witness', '-d', 'witness',
                                 stdin=subprocess.DEVNULL, text=False).stdout)
     done(ask('PUT', f'/api/v1/workspaces/{WORKSPACE}/retention', 'fresh-session', {'months': 12}))
-    erasure = f'/api/v1/workspaces/{WORKSPACE}/retention/co_design_session/{KEPT}/erasure'
+    erasure = f'/api/v1/workspaces/{WORKSPACE}/retention/co_design_session/{fourth}/erasure'
     plan = done(ask('GET', erasure, 'fresh-session'))['plan']
     containers = [services('ps', '-q', name).stdout.strip() for name in ('api', 'postgres')]
 
@@ -626,13 +626,16 @@ def host_lost_at_once():
 
     start_database()
     restore_dump(backup)
-    last_checkpoint('lost host')
-    operation('recover-database', env=for_recovery())
-    for what, statement in (
+    inside = (
         ('the revocation', f"(SELECT state FROM organisation_membership WHERE id = '{uuid('1a2')}') = 'revoked'"),
         ('the withdrawal', f"(SELECT withdrawn_at IS NOT NULL FROM participant_consent_record WHERE id = '{uuid('603')}')"),
-        ('the erasure', f"NOT EXISTS (SELECT 1 FROM co_design_session WHERE id = '{KEPT}')"),
-    ):
+        ('the erasure', f"NOT EXISTS (SELECT 1 FROM co_design_session WHERE id = '{fourth}')"),
+    )
+    for what, statement in inside:
+        check(f'lost host: the backup knows nothing of {what}', sql(f'SELECT {statement}') == 'f')
+    last_checkpoint('lost host')
+    operation('recover-database', env=for_recovery())
+    for what, statement in inside:
         check(f'lost host: {what} is in force', sql(f'SELECT {statement}') == 't')
     start_api()
 

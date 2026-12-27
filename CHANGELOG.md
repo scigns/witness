@@ -22,9 +22,11 @@ own subsection, regardless of size — those changes carry obligations for opera
   exactly their own, and any copy that is not the current database, disk snapshots included. Every
   change that takes access, consent or content away is journalled by the database and sent, signed, to
   an archive outside the host. A restored copy is served only after everything in it since the backup
-  is applied again. **Operators:** every profile but `development` now needs `WITNESS_ENVIRONMENT_ID`,
-  the `WITNESS_SECURITY_ARCHIVE_…` settings and an enrolled database, and is closed while the archive
-  cannot be reached. Migration `20261226120000_database_seal` renames a column, so an older API signs
+  is applied again, no sign-in or role reaching more than it did. A revocation, withdrawal or erasure
+  is said to be done only once the archive has it. A recovery needs a checkpoint signed outside
+  production. **Operators:** every profile but `development` now needs `WITNESS_ENVIRONMENT_ID`,
+  the `WITNESS_SECURITY_ARCHIVE_…` settings, `WITNESS_OPERATOR_ALERT_EMAIL` and an enrolled database,
+  and is closed while the archive cannot be reached. Migration `20261226120000_database_seal` renames a column, so an older API signs
   nobody in ([runbook](docs/operations/DATABASE_RELEASE_GATES.md)).
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).
