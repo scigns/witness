@@ -82,7 +82,8 @@ export class ResourcesController {
         fileSize: MULTER_HARD_CEILING_BYTES,
         files: 1,
         fields: 4,
-        parts: 5,
+        // The end of the last part counts as well.
+        parts: 6,
         fieldSize: 8192,
       },
     }),

@@ -76,6 +76,11 @@ own subsection, regardless of size — those changes carry obligations for opera
 - Ending an organisation membership first shows what the person answers for. Their sessions can be
   given to a colleague, and an administrator can take over their pending invitations.
 
+### Fixed
+
+- Uploading a recording, document or image to evidence works again. The limit on the parts of a form
+  refused every one with "Too many parts", and refused a resource when all of its fields were filled in.
+
 ### Security and migration
 
 - Mail logs no longer hold the recipient's address, or the mail server's own error text.

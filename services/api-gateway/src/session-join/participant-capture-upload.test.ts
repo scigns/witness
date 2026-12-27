@@ -65,4 +65,18 @@ describe('capture multipart authorization and limits', () => {
     expect(response.status).toBe(413);
     expect(capture.uploadAttachment).not.toHaveBeenCalled();
   });
+  it('takes one file, and nothing beside it', async () => {
+    const send = (form: FormData) =>
+      fetch(url, { method: 'POST', headers: { 'x-witness-capture-token': 'valid' }, body: form });
+    const form = new FormData();
+    form.set('file', new Blob([new Uint8Array(1000)]), 'recording.pdf');
+    expect((await send(form)).status).toBe(201);
+    expect(capture.uploadAttachment).toHaveBeenCalledTimes(1);
+    form.set('note', 'not asked for');
+    expect((await send(form)).status).toBe(400);
+    form.delete('note');
+    form.append('file', new Blob([new Uint8Array(1000)]), 'another.pdf');
+    expect((await send(form)).status).toBe(400);
+    expect(capture.uploadAttachment).toHaveBeenCalledTimes(1);
+  });
 });
