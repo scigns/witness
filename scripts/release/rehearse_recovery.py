@@ -313,12 +313,12 @@ def recover_identity(how, copy):
     start_identity_provider()
 
 
-def administer(*args):
+def administer(*args, ok=True):
     """With Keycloak's own tool, as its administrator would."""
     tool = '/opt/keycloak/bin/kcadm.sh'
     signed_in = (f'{tool} config credentials --server http://localhost:8080 --realm master '
-                 '--user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null 2>&1')
-    return services('exec', '-T', 'keycloak', 'sh', '-c', f'{signed_in} && {tool} "$@"', 'sh', *args).stdout
+                 '--user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null')
+    return services('exec', '-T', 'keycloak', 'sh', '-c', f'{signed_in} && {tool} "$@"', 'sh', *args, ok=ok)
 
 
 def identity(name):
@@ -533,6 +533,9 @@ def everything_that_must_last():
     done(ask('POST', erasure, 'admin-session', {'plan': plan}))
     # At Keycloak itself, which is told so only once the archive has it.
     place.closed = identity('leaves')
+    # Its connections were cut when the host stopped, and it finds out one by one.
+    until('Keycloak has its database again', lambda: administer(
+        'get', f'users/{place.closed}', '-r', 'witness', ok=False).returncode == 0)
     administer('update', f'users/{place.closed}', '-r', 'witness', '-s', 'enabled=false')
     check('what Keycloak closed is in the archive the moment that Keycloak says so', sql(
         "SELECT NOT enabled AND archived_sequence = sequence FROM provider_identity, security_journal_state "
