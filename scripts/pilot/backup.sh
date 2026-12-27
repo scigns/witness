@@ -6,6 +6,10 @@ set -euo pipefail
 # "reachable only from this compose network"), so all of it goes through the
 # containers.
 #
+# Before that it sends encrypted copies of the stored files that have none yet
+# (docs/operations/STORED_FILE_RECOVERY.md). WITNESS_BACKUP_WITHOUT_FILES leaves
+# that to the next night: a release changes no file, and must not wait for one.
+#
 # It fails unless both backups were taken, reached the store, and are on record
 # in the security archive. What could not be sent stays, and is sent the next
 # time (docs/operations/BACKUP_LIFECYCLE.md).
@@ -25,6 +29,16 @@ for name in POSTGRES_USER POSTGRES_DB; do
 done
 
 export WITNESS_COMPOSE=1
+# Before the database, whose backup then has what opens the copies. Files that
+# could not be copied are no reason to have no backup of the database either.
+FILES=1
+if [[ -z "${WITNESS_BACKUP_WITHOUT_FILES:-}" ]]; then
+  bash scripts/ops/copy-files.sh || FILES=""
+fi
 bash scripts/ops/backup.sh "$DESTINATION"
 bash scripts/ops/identity-backup.sh "$DESTINATION"
 bash scripts/ops/send-backups.sh "$DESTINATION"
+[[ -n "$FILES" ]] || {
+  echo "The databases were backed up. Not every stored file was copied: see above." >&2
+  exit 1
+}

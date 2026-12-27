@@ -3,7 +3,7 @@ import nodemailer from 'nodemailer';
 
 import type { WitnessConfig } from '@witness/config';
 
-import type { BackupState, ServiceState } from '../observability/operator-alerts.service.js';
+import type { OperatorAlert } from '../observability/operator-alerts.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 
 export interface InvitationMail {
@@ -26,9 +26,7 @@ export interface WorkspaceInvitationMail {
 }
 
 /** The subject, and then what it says. */
-const OPERATOR_ALERTS: Readonly<
-  Record<ServiceState | BackupState, readonly [string, ...string[]]>
-> = {
+const OPERATOR_ALERTS: Readonly<Record<OperatorAlert, readonly [string, ...string[]]>> = {
   closed: [
     'Witness has closed itself',
     'Witness answers nobody at the moment, because it cannot vouch for its database: the security',
@@ -54,6 +52,15 @@ const OPERATOR_ALERTS: Readonly<
   backups_current: [
     'Backups of Witness leave its host again',
     'Both databases have one from the last day, encrypted and off the host.',
+  ],
+  files_not_copied: [
+    'Not every stored file of Witness has a copy off its host',
+    'Witness still answers. A recording or document may be gone from the file store already, or',
+    'would be lost with it. Look at what scripts/pilot/backup.sh said when it last ran.',
+  ],
+  files_copied: [
+    'Every stored file of Witness has a copy off its host again',
+    'Each was seen in the file store in the last day, and has an encrypted copy elsewhere.',
   ],
   open: ['Witness is open again', 'Its database is vouched for, and the archive has everything.'],
 };
@@ -144,10 +151,7 @@ export class MailerService {
   /** To whoever runs this installation. It names the installation and nothing in it. */
   async sendOperatorAlert(
     to: string,
-    {
-      environment,
-      state,
-    }: { readonly environment: string; readonly state: ServiceState | BackupState },
+    { environment, state }: { readonly environment: string; readonly state: OperatorAlert },
   ): Promise<{ readonly messageId: string | null }> {
     const [subject, ...text] = OPERATOR_ALERTS[state];
     return this.send({

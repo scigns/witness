@@ -103,6 +103,7 @@ export const AUDIT_ACTIONS = [
   'database.restored',
   'identity_provider.enrolled',
   'identity_provider.recovered',
+  'stored_files.recovered',
   // Taken away again after a restoration, because the security journal says so.
   'security_change.reapplied',
   'identity_link.address_withheld',

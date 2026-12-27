@@ -23,6 +23,11 @@ INSERT INTO actor (id, kind, display_name, subject) VALUES
   ('00000000-0000-4000-8000-0000000000c1', 'human', 'Admin', 'user:00000000-0000-4000-8000-0000000000a1');
 
 INSERT INTO organisation (id, name) VALUES ('00000000-0000-4000-8000-0000000000d1', 'Rehearsal agency');
+INSERT INTO billing_account (id, organisation_id, updated_at) VALUES
+  ('00000000-0000-4000-8000-0000000000d2', '00000000-0000-4000-8000-0000000000d1', now());
+INSERT INTO subscription (id, organisation_id, billing_account_id, plan_id, status, current_period_start, updated_at) VALUES
+  (gen_random_uuid(), '00000000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-0000000000d2',
+    '10000000-0000-4000-8000-000000000001', 'FREE', now(), now());
 INSERT INTO workspace (id, organisation_id, name, updated_at) VALUES
   ('00000000-0000-4000-8000-0000000000e1', '00000000-0000-4000-8000-0000000000d1', 'Program', now());
 INSERT INTO organisation_membership (id, organisation_id, user_id, state, identity_link_id, updated_at)

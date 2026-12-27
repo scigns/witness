@@ -32,6 +32,8 @@ const LEFT_OUT: Record<string, string> = {
   WitnessBackup: 'which backups of this database there are',
   RestoredBackup: 'which backup this database was restored from',
   StoredBackup: 'which backups are in the store off this host',
+  FileCopy: 'where the encrypted copy of a file is, and its wrapped key',
+  FileCopyState: 'when every file last had a copy',
   DatabaseSeal: 'which database this is, and nothing in it',
   SecurityJournalEntry: 'ids and hashes about every tenant, for recovering a lost database',
   SecurityJournalState: 'how much of that has been sent to the archive',

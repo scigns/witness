@@ -9,14 +9,10 @@ import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
-  GetBucketLifecycleConfigurationCommand,
   GetObjectCommand,
   HeadObjectCommand,
-  ListObjectVersionsCommand,
-  type ListObjectVersionsCommandOutput,
   PutObjectCommand,
   S3Client,
-  S3ServiceException,
   UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { createHash } from 'node:crypto';
@@ -25,6 +21,16 @@ import type { BackupPeriod, BackupStoreConfig } from '@witness/config';
 
 import { S3Archive } from '../security-journal/s3-archive.js';
 import { looksEncrypted, parseBackupName, type BackupName } from './backup-name.js';
+import {
+  answered,
+  BackupRefusedError,
+  expiryOf,
+  listStored,
+  type Expiry,
+  type StoredObjectVersion,
+} from './bucket.js';
+
+export { BackupRefusedError };
 
 const MIB = 1024 * 1024;
 /** S3 takes at most 10,000 parts, so this is enough for 600 GB. */
@@ -32,29 +38,8 @@ const PART_BYTES = 64 * MIB;
 /** For one part, on a slow line. */
 const TIMEOUT_MS = 15 * 60_000;
 const limit = () => ({ abortSignal: AbortSignal.timeout(TIMEOUT_MS) });
-const answered = (error: unknown, status: number) =>
-  error instanceof S3ServiceException && error.$metadata.httpStatusCode === status;
 
-/** Said to whoever runs the command. It holds nothing but names, times and sizes. */
-export class BackupRefusedError extends Error {}
-
-export interface StoredBackup extends BackupName {
-  /** Without the environment. */
-  readonly name: string;
-  /** The first of that name, which nobody could replace. */
-  readonly versionId: string | undefined;
-  readonly storedAt: Date;
-  readonly bytes: number;
-  /** More than one means that somebody wrote over it. */
-  readonly versions: number;
-  /** When it was marked as deleted. It is still there, and can still be fetched. */
-  readonly deletedAt: Date | null;
-}
-
-export interface Expiry {
-  /** From when it was stored until it is really gone. Null when nothing ends it. */
-  readonly days: number | null;
-}
+export interface StoredBackup extends BackupName, StoredObjectVersion {}
 
 export class BackupStore {
   private readonly client: S3Client;
@@ -166,54 +151,14 @@ export class BackupStore {
   /** The oldest first. Refuses a bucket with anything else in it. */
   async list(period: BackupPeriod): Promise<StoredBackup[]> {
     const prefix = this.keyOf('');
-    const found = new Map<string, { id: string | undefined; at: Date; bytes: number }[]>();
-    const deleted = new Map<string, Date>();
-    let from: { KeyMarker?: string; VersionIdMarker?: string } | null = {};
-    while (from !== null) {
-      const page: ListObjectVersionsCommandOutput = await this.client.send(
-        new ListObjectVersionsCommand({
-          Bucket: this.config.buckets[period],
-          Prefix: prefix,
-          ...from,
-        }),
-        limit(),
-      );
-      for (const { Key, VersionId, LastModified, Size } of page.Versions ?? []) {
-        if (Key === undefined || LastModified === undefined) {
-          throw new BackupRefusedError('The store’s list cannot be read.');
-        }
-        found.set(Key, [
-          ...(found.get(Key) ?? []),
-          { id: VersionId, at: LastModified, bytes: Size ?? 0 },
-        ]);
-      }
-      for (const { Key, LastModified } of page.DeleteMarkers ?? []) {
-        if (Key !== undefined && LastModified !== undefined) deleted.set(Key, LastModified);
-      }
-      if (page.IsTruncated !== true) from = null;
-      else if (page.NextKeyMarker === undefined) {
-        throw new BackupRefusedError('The store’s list broke off.');
-      } else {
-        from = {
-          KeyMarker: page.NextKeyMarker,
-          ...(page.NextVersionIdMarker ? { VersionIdMarker: page.NextVersionIdMarker } : {}),
-        };
-      }
-    }
-    return [...found]
-      .map(([key, versions]) => {
-        const name = key.slice(prefix.length);
-        const parsed = parseBackupName(name);
+    const listed = await listStored(this.client, this.config.buckets[period], prefix);
+    return listed
+      .map((one) => {
+        const parsed = parseBackupName(one.name);
         if (parsed === null) {
           throw new BackupRefusedError(`The ${period} backups have something else among them.`);
         }
-        // The list has the newest of a name first, also where two have the same second.
-        const original = versions.at(-1)!;
-        return {
-          ...{ name, ...parsed, versionId: original.id, storedAt: original.at },
-          ...{ bytes: original.bytes, versions: versions.length },
-          deletedAt: deleted.get(key) ?? null,
-        };
+        return { ...one, ...parsed };
       })
       .sort((a, b) => a.takenAt.getTime() - b.takenAt.getTime());
   }
@@ -267,31 +212,7 @@ export class BackupStore {
 
   /** What the bucket itself does with a backup whose time is over. */
   async expiry(period: BackupPeriod): Promise<Expiry> {
-    try {
-      const { Rules } = await this.client.send(
-        new GetBucketLifecycleConfigurationCommand({ Bucket: this.config.buckets[period] }),
-        limit(),
-      );
-      const days = (Rules ?? [])
-        .filter(
-          ({ Status, Filter, Prefix }) =>
-            Status === 'Enabled' &&
-            // One for only some of them does not count.
-            (Prefix ?? '') === '' &&
-            (Filter === undefined || Object.values(Filter).every((only) => (only ?? '') === '')),
-        )
-        // With versions, the first only hides it, and the second removes it.
-        .flatMap(({ Expiration, NoncurrentVersionExpiration }) =>
-          Expiration?.Days === undefined ||
-          NoncurrentVersionExpiration?.NoncurrentDays === undefined
-            ? []
-            : [Expiration.Days + NoncurrentVersionExpiration.NoncurrentDays],
-        );
-      return { days: days.length === 0 ? null : Math.min(...days) };
-    } catch (error) {
-      if (answered(error, 404)) return { days: null };
-      throw error;
-    }
+    return expiryOf(this.client, this.config.buckets[period]);
   }
 
   private keyOf(name: string): string {

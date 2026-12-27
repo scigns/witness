@@ -49,6 +49,14 @@ own subsection, regardless of size — those changes carry obligations for opera
   `WITNESS_BACKUP_STORE_…` settings, `restore.sh` needs the private key, and unencrypted older dumps are
   refused. No store is provisioned. Migration `20261227180000_database_backups` is additive
   ([runbook](docs/operations/BACKUP_LIFECYCLE.md)).
+- Backup and recovery of stored files. Files in an S3-compatible file store are copied every night,
+  encrypted, to a store that production can only add to. Each copy has a key of its own, which goes
+  with the file's record, so a file that was erased does not come back and its copy cannot be opened
+  once the database backups from before it have ended. A recovery compares every file to the recovered
+  database and brings back those that are gone. **Operators:** where files are not in the database, the
+  backup store needs a fourth bucket, `<bucket>-files`, and the nightly backup fails until every file
+  has a copy. Migration `20261227210000_file_copies` adds two tables and a column
+  ([runbook](docs/operations/STORED_FILE_RECOVERY.md)).
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).
   Help from Witness staff for someone who has lost every sign-in is required and not yet built.

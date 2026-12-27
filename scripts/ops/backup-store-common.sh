@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# For send-backups.sh and fetch-backup.sh: how to run a command that talks to
-# the store off this host. With WITNESS_COMPOSE set, in the API's image, as the
-# `backup-store` service, which is the only one that has the credentials.
+# For the scripts that send, fetch or copy something: how to run a command that
+# talks to the store off this host. With WITNESS_COMPOSE set, in the API's image,
+# as the `backup-store` service, or the one STORE_SERVICE names. No others have
+# the credentials.
 # Otherwise with the build in this checkout.
 
 BACKUP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -33,5 +34,5 @@ store_command() {
   fi
   for name in ${STORE_GIVES:-}; do given+=(-e "$name"); done
   "${BACKUP_COMPOSE[@]}" run --rm -T --no-deps ${given[@]+"${given[@]}"} \
-    backup-store node "dist/operations/${command}.js" "$@"
+    "${STORE_SERVICE:-backup-store}" node "dist/operations/${command}.js" "$@"
 }

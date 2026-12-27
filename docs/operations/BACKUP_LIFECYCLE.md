@@ -27,7 +27,7 @@ a deployment, or a restoration in production. Each needs the founder's authorisa
 | A lost host is recovered from the store alone                                     | Yes                            | Rehearsal: database, volume and local backups deleted, both backups fetched, restored and recovered       | A drill on a second host, with a real amount of data    |
 | Somebody outside production checks every day                                      | The command                    | GitHub; rehearsal                                                                                         | Somebody to run it, and a way for it to reach them      |
 | The operator is told when no backup has left the host for 26 hours                | Yes                            | GitHub, without a mail server                                                                             | A real address, and a message received                  |
-| Stored files                                                                      | No                             | No                                                                                                        | Its own milestone                                       |
+| Stored files                                                                      | [Yes](STORED_FILE_RECOVERY.md) | GitHub; rehearsal                                                                                         | The same store, and approved periods                    |
 
 ## What is kept, and for how long
 
@@ -90,8 +90,7 @@ not know.
   of them can both restore an old state and hide that it is old.
 - The production host may add a backup, and may not read, change or delete one. Each is locked against
   deletion for its period, and removed by the storage when it ends.
-- A copy also stays on the host for `WITNESS_BACKUP_LOCAL_DAYS`, 7 unless it is set, and at most
-  30. It
+- A copy also stays on the host for `WITNESS_BACKUP_LOCAL_DAYS`, 7 unless it is set, and at most 30. It
   is removed only once the store has it. What could not be sent stays, and is sent the next time.
 - In a `sovereign` deployment all of it is inside that deployment's boundary (ADR-0009). Copies
   elsewhere, encrypted ones included, are for whoever has authority over the data to decide. The
@@ -231,8 +230,8 @@ real participant data**. The privacy information has to say it.
 ## The other two systems
 
 The identity provider's database goes the same way, and has
-[its own way back](IDENTITY_PROVIDER_RECOVERY.md). For stored files nothing exists. That still
-[blocks a production release](DATABASE_RELEASE_GATES.md#what-blocks-a-production-release).
+[its own way back](IDENTITY_PROVIDER_RECOVERY.md). Stored files that are not in the database go to a
+bucket of their own in the same store, and have [theirs](STORED_FILE_RECOVERY.md).
 
 ## To decide before it is provisioned
 

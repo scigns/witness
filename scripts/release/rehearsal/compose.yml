@@ -43,6 +43,12 @@ services:
     volumes:
       - ${REHEARSAL_CERTIFICATES:?}/public.crt:/certs/public.crt:ro
 
+  file-copies:
+    environment:
+      NODE_EXTRA_CA_CERTS: /certs/public.crt
+    volumes:
+      - ${REHEARSAL_CERTIFICATES:?}/public.crt:/certs/public.crt:ro
+
   web:
     ports: ["127.0.0.1:${REHEARSAL_WEB_PORT:?}:3000"]
 

@@ -193,7 +193,8 @@ make pilot-backup                    # writes to ~/witness-backups by default
 BACKUP_DIR=/path scripts/pilot/backup.sh /path
 ```
 
-`scripts/pilot/backup.sh` backs up both databases through their container,
+`scripts/pilot/backup.sh` first sends copies of [stored files](STORED_FILE_RECOVERY.md) that are not in
+the database. Then it backs up both databases through their container,
 because Postgres has no published port. Each backup is only ever written
 encrypted, with a SHA-256 checksum beside it, and is then sent to a store off this
 host ([how, and what to do when it fails](BACKUP_LIFECYCLE.md)). It fails without

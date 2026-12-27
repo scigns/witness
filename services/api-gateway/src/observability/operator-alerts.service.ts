@@ -1,8 +1,9 @@
 /**
  * Tells whoever runs Witness when it closes itself, when the security archive
  * cannot be reached and it is about to, when nobody can sign in, and when no
- * backup has left this host for a day. Nobody else is told, and the message says
- * nothing about anybody: only which installation, and what state it is in.
+ * backup has left this host for a day, or not every stored file has a copy.
+ * Nobody else is told, and the message says nothing about anybody: only which
+ * installation, and what state it is in.
  *
  * It cannot tell that this host is gone. Whoever looks after the archive hears
  * of that, from `operations/checkpoint-archive.ts` on another machine.
@@ -38,6 +39,8 @@ const BACKUP_EVERY_MS = 26 * 60 * 60_000;
 export type ServiceState = 'open' | 'archive_unreachable' | 'sign_in_closed' | 'closed';
 /** Said apart from the other: neither has anything to do with whether people are served. */
 export type BackupState = 'backups_current' | 'backups_overdue';
+export type FilesState = 'files_copied' | 'files_not_copied';
+export type OperatorAlert = ServiceState | BackupState | FilesState;
 
 interface Told<State> {
   readonly state: State;
@@ -50,6 +53,7 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
   private timer: NodeJS.Timeout | null = null;
   private toldOfService: Told<ServiceState> = { state: 'open', at: 0 };
   private toldOfBackups: Told<BackupState> = { state: 'backups_current', at: 0 };
+  private toldOfFiles: Told<FilesState> = { state: 'files_copied', at: 0 };
 
   constructor(
     private readonly gate: AccessGate,
@@ -58,7 +62,10 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
     private readonly identityProvider: IdentityProviderGate,
     private readonly prisma: PrismaService,
     @Inject(WITNESS_CONFIG)
-    private readonly config: Pick<WitnessConfig, 'operatorAlertEmail' | 'securityArchive' | 'smtp'>,
+    private readonly config: Pick<
+      WitnessConfig,
+      'objectStorageEnabled' | 'operatorAlertEmail' | 'securityArchive' | 'smtp'
+    >,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -81,12 +88,17 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
     this.toldOfService = await this.tell(await this.state(now), this.toldOfService, 'open', now);
     // Null while the database cannot say: that is what the other one is about.
     const backups = await this.backups(now);
-    if (backups === null) return;
-    this.toldOfBackups = await this.tell(backups, this.toldOfBackups, 'backups_current', now);
+    if (backups !== null) {
+      this.toldOfBackups = await this.tell(backups, this.toldOfBackups, 'backups_current', now);
+    }
+    const files = await this.files(now);
+    if (files !== null) {
+      this.toldOfFiles = await this.tell(files, this.toldOfFiles, 'files_copied', now);
+    }
   }
 
   /** What was told by now. */
-  private async tell<State extends ServiceState | BackupState>(
+  private async tell<State extends OperatorAlert>(
     state: State,
     told: Told<State>,
     allIsWell: State,
@@ -119,6 +131,21 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
         select: { system: true },
       });
       return left.length === BACKUP_SYSTEMS.length ? 'backups_current' : 'backups_overdue';
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether every file in the file store was lately seen to be there and to have a copy. */
+  private async files(now: number): Promise<FilesState | null> {
+    // Otherwise they are in the database, and in its backups.
+    if (!this.config.objectStorageEnabled) return 'files_copied';
+    try {
+      const since = new Date(now - BACKUP_EVERY_MS);
+      const seal = await this.prisma.databaseSeal.findUnique({ where: { id: 1 } });
+      if (seal === null || seal.sealedAt > since) return 'files_copied';
+      const last = await this.prisma.fileCopyState.findUnique({ where: { id: 1 } });
+      return last !== null && last.allCopiedAt > since ? 'files_copied' : 'files_not_copied';
     } catch {
       return null;
     }

@@ -41,6 +41,8 @@ MAX_LAG_MINUTES = 1
 RETENTION_DAYS = 35
 # As proposed in docs/operations/BACKUP_LIFECYCLE.md.
 BACKUP_DAYS = {'daily': 30, 'weekly': 90, 'monthly': 365}
+# As proposed in docs/operations/STORED_FILE_RECOVERY.md.
+FILE_DAYS = 750
 
 
 def uuid(end):
@@ -50,6 +52,7 @@ def uuid(end):
 ADMIN, ANA, BEN = (uuid(n) for n in ('a1', 'a2', 'a3'))
 ORGANISATION, WORKSPACE = uuid('d1'), uuid('e1')
 KEPT, ERASED = uuid('301'), uuid('302')
+PAPER = b'%PDF-1.4\nWhat was handed out in session '
 
 
 def free_port():
@@ -104,7 +107,7 @@ class Place:
         self.env_file = folder / 'env'
         self.certificates = folder / 'certificates'
         self.secrets = {name: secrets.token_hex(16) for name in (
-            'writer', 'recovery', 'keeper', 'sender', 'reader', 'root', 'database', 'graph', 'identity')}
+            'writer', 'recovery', 'keeper', 'sender', 'reader', 'files', 'root', 'database', 'graph', 'identity')}
         self.docker = shutil.which('docker')
         self.environment = {
             **os.environ,
@@ -162,6 +165,9 @@ class Place:
             'WITNESS_BACKUP_STORE_BUCKET': 'backups', 'WITNESS_BACKUP_STORE_FORCE_PATH_STYLE': 'true',
             'WITNESS_BACKUP_STORE_ACCESS_KEY_ID': 'sender',
             'WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY': self.secrets['sender'],
+            'S3_ENDPOINT': 'https://archive:9000', 'S3_REGION': 'us-east-1', 'S3_FORCE_PATH_STYLE': 'true',
+            'S3_ACCESS_KEY_ID': 'files', 'S3_SECRET_ACCESS_KEY': self.secrets['files'],
+            'S3_BUCKET_MEDIA': 'media', 'S3_BUCKET_DOCUMENTS': 'documents', 'ALLOW_OBJECT_STORAGE_EGRESS': 'true',
             'REHEARSAL_FOLDER': HERE, 'REHEARSAL_CERTIFICATES': self.certificates,
             'REHEARSAL_STORE_IMAGE': STORE_IMAGE, 'REHEARSAL_GRAPH_IMAGE': GRAPH_IMAGE,
             'REHEARSAL_STORE_ROOT_USER': 'administrator', 'REHEARSAL_STORE_ROOT_PASSWORD': self.secrets['root'],
@@ -219,6 +225,30 @@ def sql(statement, database='witness'):
 
 def store(*command, ok=True, **options):
     return services('exec', '-T', 'archive', 'mc', '--insecure', *command, ok=ok, **options)
+
+
+def upload(path, content, token, **fields):
+    boundary = secrets.token_hex(16)
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+             for name, value in fields.items()]
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="paper.pdf"\r\n'
+                 'Content-Type: application/pdf\r\n\r\n'.encode() + content + f'\r\n--{boundary}--\r\n'.encode())
+    request = urllib.request.Request(API + path, b''.join(parts), method='POST', headers={
+        'Authorization': f'Bearer {token}', 'Content-Type': f'multipart/form-data; boundary={boundary}'})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        raise SystemExit(f'[rehearsal] FAILED: the API answered {error.code} {error.read()[:2000]}')
+
+
+def download(path, token):
+    request = urllib.request.Request(API + path, headers={'Authorization': f'Bearer {token}'})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read()
+    except urllib.error.HTTPError:
+        return None
 
 
 def ask(method, path, token=None, body=None):
@@ -369,7 +399,9 @@ def make_archive():
     store('mb', '--with-lock', 'local/security')
     store('retention', 'set', '--default', 'COMPLIANCE', f'{RETENTION_DAYS}d', 'local/security')
     store('encrypt', 'set', 'sse-s3', 'local/security')
-    for period, days in BACKUP_DAYS.items():
+    for bucket in ('media', 'documents'):
+        store('mb', f'local/{bucket}')
+    for period, days in {**BACKUP_DAYS, 'files': FILE_DAYS}.items():
         store('mb', '--with-lock', f'local/backups-{period}')
         store('retention', 'set', '--default', 'COMPLIANCE', f'{days}d', f'local/backups-{period}')
         store('encrypt', 'set', 'sse-s3', f'local/backups-{period}')
@@ -393,6 +425,11 @@ def make_archive():
             (['s3:GetObject', 's3:GetObjectVersion', 's3:GetObjectRetention'], 'backups-*/*'),
             (['s3:ListBucket', 's3:ListBucketVersions', 's3:GetBucketVersioning', 's3:GetLifecycleConfiguration',
               's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'backups-*'),
+        ],
+        'files': [
+            (['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'media/*'),
+            (['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], 'documents/*'),
+            (['s3:ListBucket'], 'media'), (['s3:ListBucket'], 'documents'),
         ],
         # For the damaged copies further down, which only the rehearsal writes to.
         'copies': [(['s3:PutObject', 's3:GetObject'], 'security-*/*')],
@@ -485,6 +522,14 @@ def first_installation():
     for token in ('admin-session', 'ana-work-session', 'ana-home-session', 'ben-session'):
         check(f'{token} opens an account', ask('GET', '/api/v1/me', token)[0] == 200)
 
+    for session, evidence in ((KEPT, uuid('701')), (ERASED, uuid('702'))):
+        upload(f'{attachment_of(session, evidence)}', PAPER + session.encode(), 'admin-session')
+    place.paper = upload(f'/api/v1/workspaces/{WORKSPACE}/resources/file', PAPER + b'any', 'admin-session', title='Paper')['id']
+    check('files that people upload go to the file store', len(stored_files()) == 3)
+    copied = json.loads(files_script('copy-files.sh').stdout)
+    check('each has an encrypted copy elsewhere', copied == {'files': 3, 'copied': 3, 'problems': []} and all(
+        b'%PDF' not in store('cat', f'local/backups-files/{key}', text=False).stdout for key in copies_of_files()), copied)
+
     start('graph-projector')
     until('the graph has what was confirmed', lambda: graph_has('session 01') and graph_has('session 02'))
 
@@ -531,6 +576,70 @@ def ordinary_release():
     return backup
 
 
+def attachment_of(session, evidence):
+    return f'/api/v1/workspaces/{WORKSPACE}/sessions/{session}/evidence/{evidence}/attachment'
+
+
+def keys_in(where):
+    listing = store('ls', '--recursive', '--json', f'local/{where}').stdout
+    return [json.loads(line)['key'] for line in listing.splitlines()]
+
+
+def stored_files():
+    return [f'{bucket}/{key}' for bucket in ('media', 'documents') for key in keys_in(f'{bucket}/')]
+
+
+def copies_of_files():
+    return [f'{ENVIRONMENT}/files/{key}' for key in keys_in(f'backups-files/{ENVIRONMENT}/files/')]
+
+
+def files_script(name, *args, ok=True, env=None):
+    return run(['bash', f'scripts/ops/{name}', *args], cwd=place.checkout, ok=ok, stdin=subprocess.DEVNULL,
+               env={**place.environment, 'WITNESS_COMPOSE': '1', **(env or {})})
+
+
+def look_at_files(ok=True):
+    """Whoever looks after the backups, as for those of the databases."""
+    result = in_image('backup-store', 'node', 'dist/operations/inspect-files.js', '--days', str(FILE_DAYS),
+                      '--backup-days', str(max(BACKUP_DAYS.values())), ok=ok,
+                      env={**for_reading(), 'WITNESS_BACKUP_STORE_ACCESS_KEY_ID': '',
+                           'WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY': ''})
+    result.said = result.stdout + result.stderr
+    return result
+
+
+def files_lost(how):
+    log(f'{how}: the file store is lost as well')
+    check(f'{how}: the erased file was not in it any more', not any(
+        ERASED.encode() in store('cat', f'local/{key}', text=False).stdout for key in stored_files()))
+    for bucket in ('media', 'documents'):
+        store('rm', '--recursive', '--force', f'local/{bucket}/')
+    paper = f'/api/v1/workspaces/{WORKSPACE}/resources/{place.paper}/content'
+    recording = f'{attachment_of(KEPT, uuid("701"))}/content'
+    check(f'{how}: nothing is left of the files', stored_files() == [] and download(paper, 'fresh-session') is None)
+    looked = files_script('recover-files.sh', '--check', ok=False)
+    check(f'{how}: it is said which are gone, and nothing is changed',
+          looked.returncode != 0 and len(json.loads(looked.stdout)['lost']) == 2 and stored_files() == [], looked.stdout)
+    no_key = files_script('recover-files.sh', str(place.certificates / 'private.key'), env=for_reading(), ok=False)
+    check(f'{how}: no other key opens a copy',
+          no_key.returncode != 0 and json.loads(no_key.stdout)['broughtBack'] == 0, no_key.stdout + no_key.stderr)
+    said = json.loads(files_script('recover-files.sh', str(place.folder / 'backup.key'), env=for_reading()).stdout)
+    check(f'{how}: every file that the database still has a record of is back',
+          (said['broughtBack'], said['lost'], said['altered']) == (2, [], []), said)
+    check(f'{how}: and people can open them, as they were', download(paper, 'fresh-session') == PAPER + b'any'
+          and download(recording, 'fresh-session') == PAPER + KEPT.encode())
+    check(f'{how}: what was erased did not come back', len(stored_files()) == 2 and not any(
+        ERASED.encode() in store('cat', f'local/{key}', text=False).stdout for key in stored_files()))
+
+    [altered] = [key for key in stored_files() if place.paper in key]
+    store('pipe', f'local/{altered}', input='%PDF something else')
+    seen = files_script('recover-files.sh', str(place.folder / 'backup.key'), env=for_reading(), ok=False)
+    check(f'{how}: a file that somebody altered is reported, and left for somebody to look at',
+          seen.returncode != 0 and json.loads(seen.stdout)['altered'] == [f'resource {place.paper}'], seen.stdout)
+    files_script('recover-files.sh', '--replace-altered', str(place.folder / 'backup.key'), env=for_reading())
+    check(f'{how}: and replaced when they say so', download(paper, 'fresh-session') == PAPER + b'any')
+
+
 def off_the_host(period):
     listing = store('ls', '--json', f'local/backups-{period}/{ENVIRONMENT}/').stdout
     return [json.loads(line)['key'] for line in listing.splitlines()]
@@ -566,6 +675,17 @@ def rights_over_the_backups():
     ):
         refused = store(*command, ok=False)
         check(f'it cannot {what}', refused.returncode != 0, refused.stdout)
+    copy = copies_of_files()[0]
+    for what, command in (
+        ('list the copies of files', ('ls', f'sender/backups-files/{ENVIRONMENT}/files/')),
+        ('read one', ('cat', f'sender/backups-files/{copy}')),
+        ('delete one', ('rm', f'sender/backups-files/{copy}')),
+    ):
+        refused = store(*command, ok=False)
+        check(f'it cannot {what}', refused.returncode != 0, refused.stdout)
+    seen = look_at_files()
+    check('seen from outside, every copy of a file is whole, locked, and lasts long enough',
+          json.loads(seen.stdout)['verified'] >= 2, seen.said)
     forced = store('rm', '--version-id', version, '--bypass', f'local/{sent}', ok=False)
     check('not even the store’s administrator can delete one before its time', forced.returncode != 0, forced.stdout)
     refused = store('pipe', f'reader/backups-daily/{ENVIRONMENT}/x', input='x', ok=False)
@@ -922,6 +1042,7 @@ def main():
     refused_without_all_of_it()
     refused_without_protection()
     recover('restored backup', 'current')
+    files_lost('restored backup')
     graph_after('restored backup')
 
     log('The disk is put back as it was, seal and all')

@@ -6,8 +6,8 @@ set -euo pipefail
 # private key that belongs to it, which is kept off this host, can decrypt.
 #
 # Only PostgreSQL is backed up, and that is the point of ADR-0011: the graph
-# and search projections are rebuildable from the event log. Stored files and
-# the identity provider are separate.
+# and search projections are rebuildable from the event log. Files kept
+# in S3 (copy-files.sh) and the identity provider are separate.
 #
 # What was written is then recorded in the database, and so in the security
 # archive: recover-database.js accepts nothing else. This leaves the backup on

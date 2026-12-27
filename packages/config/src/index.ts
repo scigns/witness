@@ -31,6 +31,7 @@ export {
   type SecurityArchiveConfig,
 } from './security-archive.js';
 export * from './backup-store.js';
+export * from './file-copies.js';
 
 export const DEPLOYMENT_PROFILES = ['sovereign', 'hybrid', 'development'] as const;
 export type DeploymentProfile = (typeof DEPLOYMENT_PROFILES)[number];

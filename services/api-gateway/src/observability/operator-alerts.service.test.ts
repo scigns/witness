@@ -9,7 +9,10 @@ import { OperatorAlertsService } from './operator-alerts.service.js';
 
 const MINUTE = 60_000;
 
-function setUp(operatorAlertEmail: string | null = 'operator@example.org') {
+function setUp(
+  operatorAlertEmail: string | null = 'operator@example.org',
+  objectStorageEnabled = false,
+) {
   const service = {
     open: true,
     unreachableSince: null as Date | null,
@@ -17,9 +20,14 @@ function setUp(operatorAlertEmail: string | null = 'operator@example.org') {
     sealedAt: new Date(0),
     /** Of each database, the last that left the host. */
     left: { witness: new Date(8.64e15), keycloak: new Date(8.64e15) },
+    allCopiedAt: null as Date | null,
   };
   const prisma = {
     databaseSeal: { findUnique: async () => ({ sealedAt: service.sealedAt }) },
+    fileCopyState: {
+      findUnique: async () =>
+        service.allCopiedAt === null ? null : { allCopiedAt: service.allCopiedAt },
+    },
     storedBackup: {
       findMany: async ({ where }: { where: { takenAt: { gt: Date } } }) =>
         Object.values(service.left).filter((at) => at > where.takenAt.gt),
@@ -32,7 +40,10 @@ function setUp(operatorAlertEmail: string | null = 'operator@example.org') {
     { sendOperatorAlert } as unknown as MailerService,
     service as unknown as IdentityProviderGate,
     prisma as unknown as PrismaService,
-    { operatorAlertEmail, securityArchive: { environment: 'pilot' } } as never,
+    {
+      ...{ objectStorageEnabled, operatorAlertEmail },
+      securityArchive: { environment: 'pilot' },
+    } as never,
   );
   const told = () => sendOperatorAlert.mock.calls.map(([, { state }]) => state as string);
   return { service, alerts, sendOperatorAlert, told };
@@ -85,6 +96,18 @@ describe('operator alerts', () => {
     service.left.keycloak = new Date(39 * HOUR);
     await alerts.look(40 * HOUR);
     expect(told()).toEqual(['backups_overdue', 'closed', 'open', 'backups_current']);
+  });
+
+  it('say when not every file in the file store was seen to have a copy for a day', async () => {
+    const { service, alerts, told } = setUp(undefined, true);
+    const HOUR = 60 * MINUTE;
+    await alerts.look(20 * HOUR);
+    expect(told()).toEqual([]);
+    await alerts.look(27 * HOUR);
+    service.allCopiedAt = new Date(27 * HOUR);
+    await alerts.look(28 * HOUR);
+    await alerts.look(54 * HOUR);
+    expect(told()).toEqual(['files_not_copied', 'files_copied', 'files_not_copied']);
   });
 
   it('are repeated while it lasts, and until they can be sent', async () => {

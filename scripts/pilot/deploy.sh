@@ -226,7 +226,7 @@ log "taking immediate Witness and identity database backups, encrypted, and send
 # rehearsal uses, while it is being encrypted.
 REHEARSING=1
 export WITNESS_BACKUP_IMAGE="$CANDIDATE_API_ID"
-if ! { make_rehearsal && WITNESS_BACKUP_ALSO_INTO="$REHEARSAL_DB" bash scripts/pilot/backup.sh "$EVIDENCE_DIR" &&
+if ! { make_rehearsal && WITNESS_BACKUP_ALSO_INTO="$REHEARSAL_DB" WITNESS_BACKUP_WITHOUT_FILES=1 bash scripts/pilot/backup.sh "$EVIDENCE_DIR" &&
   bash scripts/ops/backup-status.sh "$EVIDENCE_DIR" 1; }; then
   log "the backup failed; refusing to migrate. Nothing in production has changed." >&2
   record "backup_failed"
@@ -279,7 +279,7 @@ if [[ -n "${WITNESS_FIRST_ENROLMENT:-}" ]]; then
   log "taking the first backup that can be recovered"
   mkdir -p "$EVIDENCE_DIR/enrolled"
   # The API is stopped, so nothing else tells the archive about it.
-  if ! { WITNESS_BACKUP_CONFIRM_LATER=1 bash scripts/pilot/backup.sh "$EVIDENCE_DIR/enrolled" &&
+  if ! { WITNESS_BACKUP_CONFIRM_LATER=1 WITNESS_BACKUP_WITHOUT_FILES=1 bash scripts/pilot/backup.sh "$EVIDENCE_DIR/enrolled" &&
     in_api api node dist/operations/ship-journal.js </dev/null; }; then
     log "that backup failed. The API stays stopped. See docs/operations/BACKUP_LIFECYCLE.md" >&2
     record "backup_failed"

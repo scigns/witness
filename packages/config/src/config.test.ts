@@ -13,10 +13,13 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ConfigurationError,
+  fileRecopyDays,
   loadConfig,
   publicConfig,
   readArchiveInspection,
   readBackupStore,
+  readFileCopyStore,
+  readFileStore,
   recoveryCredentials,
 } from './index.js';
 
@@ -740,5 +743,66 @@ describe('security archive', () => {
       expect(String(error)).not.toContain('SYNTHETIC');
     }
     expect(recoveryCredentials({})).toBeNull();
+  });
+});
+
+describe('where copies of stored files go', () => {
+  const env = {
+    WITNESS_ENVIRONMENT_ID: 'pilot',
+    WITNESS_BACKUP_STORE_ENDPOINT: 'https://backups.example.org',
+    WITNESS_BACKUP_STORE_REGION: 'x',
+    WITNESS_BACKUP_STORE_BUCKET: 'backups',
+    WITNESS_BACKUP_STORE_ACCESS_KEY_ID: 'sender',
+    WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY: 'x',
+  };
+  const files = {
+    S3_ENDPOINT: 'https://files.example.org',
+    S3_ACCESS_KEY_ID: 'service',
+    S3_SECRET_ACCESS_KEY: 'x',
+    S3_BUCKET_MEDIA: 'media',
+    S3_BUCKET_DOCUMENTS: 'documents',
+    ALLOW_OBJECT_STORAGE_EGRESS: 'true',
+  };
+
+  it('is a bucket of their own, and never the one the files are in', () => {
+    expect(readFileCopyStore(env, 'hybrid', 'writer').config?.bucket).toBe('backups-files');
+    const same = { ...env, S3_BUCKET_MEDIA: 'backups-files' };
+    expect(readFileCopyStore(same, 'hybrid', 'writer')).toMatchObject({
+      config: null,
+      problems: [expect.stringContaining('something else uses')],
+    });
+    const oneKey = { ...env, ...files, S3_ACCESS_KEY_ID: 'sender' };
+    expect(readFileCopyStore(oneKey, 'hybrid', 'writer').config).toBeNull();
+    expect(
+      readFileCopyStore(
+        { ...env, WITNESS_BACKUP_STORE_ENDPOINT: '' },
+        'sovereign',
+        'writer',
+      ).problems.join(),
+    ).toContain('ADR-0009');
+  });
+
+  it('is asked only where the service itself keeps files outside the database', () => {
+    for (const [changes, profile] of [
+      [{}, 'hybrid'],
+      [{}, 'sovereign'],
+      [{ ALLOW_OBJECT_STORAGE_EGRESS: 'false' }, 'hybrid'],
+      [{ S3_ENDPOINT: '', S3_ACCESS_KEY_ID: '', S3_SECRET_ACCESS_KEY: '' }, 'hybrid'],
+    ] as const) {
+      const settings = {
+        ...{ ...files, ...changes },
+        ...{ DATABASE_URL: base.DATABASE_URL, WITNESS_DEPLOYMENT_PROFILE: 'development' },
+      };
+      const service = profile === 'hybrid' && loadConfig(settings).objectStorageEnabled;
+      expect(readFileStore(settings, profile) !== null).toBe(service);
+    }
+  });
+
+  it('has them copied again after a number of days that makes sense', () => {
+    expect(fileRecopyDays({})).toBe(365);
+    expect(fileRecopyDays({ WITNESS_FILE_RECOPY_DAYS: '180' })).toBe(180);
+    for (const days of ['0', '29', '1.5', 'x', '3651']) {
+      expect(fileRecopyDays({ WITNESS_FILE_RECOPY_DAYS: days })).toBeNull();
+    }
   });
 });

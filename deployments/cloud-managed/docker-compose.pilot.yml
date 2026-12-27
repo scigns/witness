@@ -346,7 +346,7 @@ services:
     pull_policy: never
     command: ["node", "dist/operations/store-backup.js"]
     healthcheck: { disable: true }
-    environment:
+    environment: &backup-store-settings
       NODE_ENV: production
       WITNESS_DEPLOYMENT_PROFILE: ${WITNESS_DEPLOYMENT_PROFILE:-sovereign}
       WITNESS_ENVIRONMENT_ID: ${WITNESS_ENVIRONMENT_ID:-}
@@ -362,6 +362,27 @@ services:
       S3_BUCKET_MEDIA: ${S3_BUCKET_MEDIA:-}
       S3_BUCKET_DOCUMENTS: ${S3_BUCKET_DOCUMENTS:-}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+
+  # The same, and what it takes to read the database and the file store: for the
+  # commands that copy stored files off this host, compare them and bring them
+  # back (docs/operations/STORED_FILE_RECOVERY.md). The API has neither the
+  # credentials for the copies nor a way to start this.
+  file-copies:
+    profiles: ["backup"]
+    image: ${WITNESS_BACKUP_IMAGE:-ghcr.io/scigns/witness-api@sha256:0000000000000000000000000000000000000000000000000000000000000000}
+    pull_policy: never
+    command: ["node", "dist/operations/copy-files.js"]
+    healthcheck: { disable: true }
+    environment:
+      <<: *backup-store-settings
+      DATABASE_URL: ${DATABASE_URL:-}
+      WITNESS_FILE_RECOPY_DAYS: ${WITNESS_FILE_RECOPY_DAYS:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-auto}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+      S3_SERVER_SIDE_ENCRYPTION: ${S3_SERVER_SIDE_ENCRYPTION:-}
+      ALLOW_OBJECT_STORAGE_EGRESS: ${ALLOW_OBJECT_STORAGE_EGRESS:-false}
 
   # ── Public ingress, Cloudflare topology ────────────────────────────────────
   # The connector dials out to Cloudflare; nothing dials in. The host needs no

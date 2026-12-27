@@ -46,6 +46,7 @@ export async function fakeStore(environment = 'rehearsal-tests'): Promise<FakeSt
       'backups-daily': { lock: 30, end: 32 },
       'backups-weekly': { lock: 90, end: 92 },
       'backups-monthly': { lock: 365, end: 367 },
+      'backups-files': { lock: 750, end: 752 },
     } as FakeStore['days'],
     broken: false,
     failPart: null as number | null,

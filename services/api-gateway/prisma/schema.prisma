@@ -1987,6 +1987,8 @@ model EvidenceAttachment {
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  copies FileCopy[]
+
   @@map("evidence_attachment")
 }
 
@@ -2748,6 +2750,9 @@ model Resource {
   originalFilename String? @map("original_filename") @db.VarChar(300)
   contentType      String? @map("content_type") @db.VarChar(100)
   sizeBytes        Int?    @map("size_bytes")
+  /// Null for a link, and for a file from before this was recorded that has not
+  /// been copied off the host yet.
+  checksumSha256   String? @map("checksum_sha256") @db.VarChar(64)
   content          Bytes?
   storageKey       String? @map("storage_key") @db.VarChar(500)
 
@@ -2758,10 +2763,39 @@ model Resource {
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  copies FileCopy[]
+
   @@index([workspaceId])
   @@index([sessionId])
   @@index([agendaItemId])
   @@map("resource")
+}
+
+/// An encrypted copy of a stored file, off the host (docs/operations/STORED_FILE_RECOVERY.md).
+/// `wrappedKey` is the only thing that opens it, and goes with the file's record.
+model FileCopy {
+  id           String              @id @db.Uuid
+  attachmentId String?             @map("attachment_id") @db.Uuid
+  attachment   EvidenceAttachment? @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  resourceId   String?             @map("resource_id") @db.Uuid
+  resource     Resource?           @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+  sealedSha256      String   @unique @map("sealed_sha256") @db.Char(64)
+  wrappedKey        Bytes    @map("wrapped_key")
+  certificateSha256 String   @map("certificate_sha256") @db.Char(64)
+  storedAt          DateTime @default(dbgenerated("clock_timestamp()")) @map("stored_at") @db.Timestamptz(6)
+
+  @@index([attachmentId])
+  @@index([resourceId])
+  @@map("file_copy")
+}
+
+/// When every stored file last had a copy that is recent enough.
+model FileCopyState {
+  id          Int      @id @default(1) @db.SmallInt
+  allCopiedAt DateTime @map("all_copied_at") @db.Timestamptz(6)
+
+  @@map("file_copy_state")
 }
 
 // ---------------------------------------------------------------------------
