@@ -78,6 +78,12 @@ function isEd25519(key: string): boolean {
   }
 }
 
+/** By whole labels of the name, a final dot and the names in China included. */
+function isAtAws(host: string): boolean {
+  const name = `.${host.toLowerCase().replace(/\.$/u, '')}`;
+  return ['.amazonaws.com', '.amazonaws.com.cn', '.api.aws'].some((end) => name.endsWith(end));
+}
+
 /** Every problem at once, and never a value: some of these are secrets. */
 class Settings {
   readonly problems: string[] = [];
@@ -146,14 +152,18 @@ class Settings {
     }
     const why = 'the security archive cannot be reached without it';
     const endpoint = value('WITNESS_SECURITY_ARCHIVE_ENDPOINT');
-    if (profile === 'sovereign' && (endpoint === '' || /amazonaws\.com/iu.test(endpoint))) {
+    const url = URL.canParse(endpoint) ? new URL(endpoint) : null;
+    const host = url?.hostname ?? '';
+    if (profile === 'sovereign' && (endpoint === '' || isAtAws(host))) {
       problems.push(
         'WITNESS_DEPLOYMENT_PROFILE=sovereign, but the security archive is at AWS. Set ' +
           'WITNESS_SECURITY_ARCHIVE_ENDPOINT to an S3-compatible store inside your boundary, or ' +
           'choose the `hybrid` profile deliberately (ADR-0009).',
       );
     }
-    if (endpoint !== '' && !/^https:\/\//iu.test(endpoint) && !REHEARSAL.test(environment)) {
+    if (endpoint !== '' && host === '') {
+      problems.push('WITNESS_SECURITY_ARCHIVE_ENDPOINT is not a URL.');
+    } else if (url !== null && url.protocol !== 'https:' && !REHEARSAL.test(environment)) {
       problems.push('WITNESS_SECURITY_ARCHIVE_ENDPOINT must use https.');
     }
     const bucket = this.required('WITNESS_SECURITY_ARCHIVE_BUCKET', why);

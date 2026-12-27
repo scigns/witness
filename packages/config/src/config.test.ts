@@ -592,6 +592,7 @@ describe('security archive', () => {
     ['no limit', { WITNESS_SECURITY_ARCHIVE_MAX_LAG_MINUTES: '100000' }, 'from 2 to 60'],
     ['a name with a path in it', { WITNESS_ENVIRONMENT_ID: '../other' }, 'lower-case'],
     ['a folder on the host', { WITNESS_SECURITY_ARCHIVE_KIND: 'directory' }, 'rehearsal-'],
+    ['an endpoint that is no address', { WITNESS_SECURITY_ARCHIVE_ENDPOINT: 's3' }, 'not a URL'],
     ['plain http', { WITNESS_SECURITY_ARCHIVE_ENDPOINT: 'http://x.example' }, 'https'],
     [
       'the bucket of the service itself',
@@ -628,10 +629,19 @@ describe('security archive', () => {
 
   it('stays inside the boundary of a sovereign deployment', () => {
     expect(deployed({}, 'sovereign').securityArchive).not.toBeNull();
-    for (const endpoint of ['', 'https://s3.ap-southeast-2.amazonaws.com']) {
+    for (const endpoint of [
+      '',
+      'https://s3.ap-southeast-2.amazonaws.com',
+      'https://S3.AMAZONAWS.COM./bucket',
+      'https://archive.example.org@s3.amazonaws.com.cn',
+      'https://s3.dualstack.ap-southeast-2.api.aws',
+    ]) {
       const changes = { WITNESS_SECURITY_ARCHIVE_ENDPOINT: endpoint };
       expect(() => deployed(changes, 'sovereign')).toThrow('ADR-0009');
     }
+    // By the host, and not by what else is in the address.
+    const own = { WITNESS_SECURITY_ARCHIVE_ENDPOINT: 'https://amazonaws.com.example.org/x' };
+    expect(deployed(own, 'sovereign').securityArchive).not.toBeNull();
   });
 
   it('has settings for its keeper that are nothing the service has', () => {
