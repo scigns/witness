@@ -695,6 +695,14 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
   it('keeps passwords where only Witness’s own database was recovered', async () => {
     const last = await signIn('dev', { email: mail('dev', 'new.example') });
     expect(await accountOf(last.cookie)).toBe(before['dev']);
+    // The archive gets several more in the last moment. It is still the same Keycloak.
+    for (const state of ['suspended', 'active', 'suspended', 'active']) {
+      await sql(
+        live,
+        `UPDATE witness_user SET account_state = '${state}' WHERE id = '${before['kim']}' RETURNING 1`,
+      );
+      await until(async () => (await heardOf('kim')) !== undefined);
+    }
     await api.stop();
     // Nobody hears of it now.
     await expect(change('ana', { enabled: false })).rejects.toThrow(REFUSED);
