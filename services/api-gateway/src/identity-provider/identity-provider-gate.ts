@@ -29,12 +29,19 @@ import { PrismaService } from '../infrastructure/prisma.service.js';
 import { describeFailure } from '../observability/safe-error.js';
 import { SecurityJournalService } from '../security-journal/security-journal.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
-import { forgetChanges, isClosedThere, PROVIDER, recordClosed, takeChanges } from './changes.js';
+import {
+  forgetChanges,
+  isClosedThere,
+  PROVIDER,
+  recordChanging,
+  recordClosed,
+  takeChanges,
+} from './changes.js';
 
 /** How often to look while nobody signs in, and to fetch what changed there. */
 const EVERY_MS = 5_000;
-/** Somebody waits at the provider for this one. */
-const CLOSING_EVERY_MS = 1_000;
+/** Somebody waits at the provider for these. */
+const WAITING_EVERY_MS = 1_000;
 const WITHIN = { timeout: 8_000, maxWait: 4_000 } as const;
 
 const PROBLEMS = {
@@ -91,8 +98,8 @@ export class IdentityProviderGate implements OnApplicationBootstrap, OnModuleDes
     this.repeat('look', EVERY_MS, async () => {
       if (isTheCurrentOne(await this.look())) await this.fetchChanges();
     });
-    this.repeat('close', CLOSING_EVERY_MS, async () => {
-      if (isTheCurrentOne(this.found)) await this.closeWhatWaits();
+    this.repeat('answer', WAITING_EVERY_MS, async () => {
+      if (isTheCurrentOne(this.found)) await this.answerWhoWaits();
     });
   }
 
@@ -198,17 +205,29 @@ export class IdentityProviderGate implements OnApplicationBootstrap, OnModuleDes
   }
 
   /**
-   * An administrator disables or deletes an identity at the provider, which goes
-   * on with it only when it hears from here that this can no longer be lost.
+   * Whoever closes an identity at the provider, or changes an address, a second
+   * factor or the rules, gets on with it only when the provider hears from here
+   * that the archive has it. So no loss of this host can hide it.
    */
-  private async closeWhatWaits(): Promise<void> {
-    const waiting = await this.provider!.$queryRaw<{ id: string }[]>`
+  private async answerWhoWaits(): Promise<void> {
+    const provider = this.provider!;
+    const closing = await provider.$queryRaw<{ id: string }[]>`
       SELECT * FROM witness_identity.closing() AS "id"`;
-    for (const { id } of waiting) {
-      await this.prisma.$transaction((tx) => recordClosed(tx, id), WITHIN);
-      // In force from here on, whatever becomes of the rest.
-      await this.setClosed(id, false);
-      if (await this.isArchived()) await this.setClosed(id, true);
+    const changing = await provider.$queryRaw<{ id: string; transaction: string }[]>`
+      SELECT * FROM witness_identity.changing()`;
+    if (closing.length + changing.length === 0) return;
+    await this.prisma.$transaction(async (tx) => {
+      for (const { id } of closing) await recordClosed(tx, id);
+      for (const id of new Set(changing.map((one) => one.id))) {
+        await recordChanging(tx, provider, id);
+      }
+    }, WITHIN);
+    // In force from here on, whatever becomes of the rest.
+    for (const { id } of closing) await this.setClosed(id, false);
+    if (!(await this.isArchived())) return;
+    for (const { id } of closing) await this.setClosed(id, true);
+    for (const { id, transaction } of changing) {
+      await provider.$queryRaw`SELECT witness_identity.set_announced(${id}, ${transaction})::text`;
     }
   }
 

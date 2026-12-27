@@ -5,14 +5,14 @@
 
 import type { Prisma, PrismaClient } from '@prisma/client';
 
-import type { ProviderDb } from './provider-schema.js';
+import { RULES_ID, type ProviderDb } from './provider-schema.js';
 
 type Tx = Prisma.TransactionClient;
 
-/** What an identity is now, or the rules for signing in where `id` is null. */
+/** What an identity is now, or the rules for signing in. */
 interface Change {
   readonly sequences: bigint[];
-  readonly id: string | null;
+  readonly id: string;
   readonly enabled: boolean;
   readonly removed: boolean;
   readonly address_hash: string | null;
@@ -30,7 +30,7 @@ export async function takeChanges(tx: Tx, provider: ProviderDb): Promise<bigint[
   await tx.$queryRaw`SELECT 1 FROM "identity_provider_state" WHERE "id" = 1 FOR UPDATE`;
   const changes = await provider.$queryRaw<Change[]>`SELECT * FROM witness_identity.changes()`;
   for (const { id, enabled, removed, rules, at, ...rest } of changes) {
-    if (id === null) {
+    if (id === RULES_ID) {
       await tx.identityProviderState.updateMany({
         where: { id: 1, OR: [{ rules: null }, { NOT: { rules } }] },
         data: { rules },
@@ -41,6 +41,7 @@ export async function takeChanges(tx: Tx, provider: ProviderDb): Promise<bigint[
       ...{ enabled, removed, addressHash: rest.address_hash },
       secondFactors: rest.second_factors,
       secondFactorRequired: rest.second_factor_required,
+      unsettled: false,
     };
     const known = await tx.providerIdentity.findUnique({ where: { id } });
     if (known === null || Object.entries(now).some(([key, value]) => differs(known, key, value))) {
@@ -83,6 +84,26 @@ export async function recordClosed(tx: Tx, id: string): Promise<void> {
     update: data,
   });
   await endSessionsOf(tx, id);
+}
+
+/**
+ * Its address, its second factors or the rules are about to change, and until
+ * the outcome is heard nobody can tell what they are. If this is the last that
+ * the archive gets, a recovery locks the identity, or everybody for the rules.
+ */
+export async function recordChanging(tx: Tx, provider: ProviderDb, id: string): Promise<void> {
+  await tx.$queryRaw`SELECT 1 FROM "identity_provider_state" WHERE "id" = 1 FOR UPDATE`;
+  await provider.$queryRaw`SELECT witness_identity.expect(${id})::text`;
+  if (id === RULES_ID) {
+    await tx.identityProviderState.update({ where: { id: 1 }, data: { rules: null } });
+    return;
+  }
+  const data = { unsettled: true, changedAt: new Date() };
+  await tx.providerIdentity.upsert({
+    where: { id },
+    create: { id, enabled: true, removed: false, ...data },
+    update: data,
+  });
 }
 
 /** Those that began with this identity. Others of the same account are not touched. */

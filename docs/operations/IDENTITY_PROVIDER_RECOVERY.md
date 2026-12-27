@@ -18,26 +18,28 @@ founder's authorisation. Witness's own database comes first:
 scripts and commands, and the built API. "Rehearsal" is `scripts/release/rehearse_recovery.py`,
 with the pilot's own Compose file. Every pull request must pass both.
 
-| Safeguard                                                                                                  | Implemented                | Tested by                                                                    | Outstanding before production                                      |
-| ---------------------------------------------------------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| Backups of Keycloak are only ever encrypted                                                                | Yes                        | Keycloak tests; rehearsal; `deploy.test.py`                                  | A real certificate, and somebody else who keeps its key            |
-| A copy has the same accounts, ids, credentials, roles, clients and realm settings                          | Yes                        | Keycloak tests: ten tables compared, content and all                         | The real amount of data                                            |
-| Only a backup that is on record is restored, unchanged, and with its own key                               | Yes                        | Keycloak tests: altered, unknown, from before enrolment, wrong key           | None known                                                         |
-| Keycloak cannot connect to what was restored before it is reconciled                                       | Yes                        | Keycloak tests; rehearsal, with a lost host                                  | None known                                                         |
-| Nobody signs in unless Keycloak's database is proven to be the current one, and the sign-in happened there | Yes                        | Keycloak tests: restored, put back, ahead, another copy, unreachable         | None known                                                         |
-| Removed, disabled and deleted identities stay closed                                                       | Yes                        | Keycloak tests; rehearsal                                                    | None known                                                         |
-| Keycloak disables or deletes an identity only once the archive has it, also when it is done directly there | Yes                        | Keycloak tests, with the archive out of reach and Witness stopped; rehearsal | None known                                                         |
-| That ends the identity's Witness sessions, before Keycloak says that it is done                            | Yes                        | Keycloak tests                                                               | None known                                                         |
-| A second factor that was taken away or replaced does not come back                                         | Yes                        | Keycloak tests                                                               | Changes in the last seconds: see [limits](#limits)                 |
-| A second factor that was set up or demanded after the backup is still needed, for one person or for all    | Yes                        | Keycloak tests                                                               | People whose second factor the backup lacks: see [limits](#limits) |
-| Old passwords, reset links, browsers and Witness sessions open nothing                                     | Yes                        | Keycloak tests                                                               | None known                                                         |
-| Whoever has a recycled address gets a new identity, and nothing of the old one                             | Yes                        | Keycloak tests                                                               | None known                                                         |
-| Someone who has only the mailbox does not get past a second factor, nor replaces it                        | Yes, always                | Keycloak tests, with an authenticator app's codes                            | None known                                                         |
-| No account for testing in any deployment                                                                   | Yes                        | Keycloak tests; `keycloak-theme.test.ts`; rehearsal                          | An older installation has to delete its own                        |
-| The operator is told that nobody can sign in                                                               | Yes                        | Without a mail server                                                        | A real address, and a message received                             |
-| Backups leave the host, and end                                                                            | [Yes](BACKUP_LIFECYCLE.md) | Rehearsal: recovered from the store alone                                    | The store. Periods are provisional                                 |
-| Staff-assisted recovery                                                                                    | No                         | No                                                                           | Deferred by the founder                                            |
-| A recovery on a real host, with real people                                                                | No                         | No                                                                           | A drill, and the founder's authorisation                           |
+| Safeguard                                                                                                     | Implemented                | Tested by                                                                      | Outstanding before production                                      |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| Backups of Keycloak are only ever encrypted                                                                   | Yes                        | Keycloak tests; rehearsal; `deploy.test.py`                                    | A real certificate, and somebody else who keeps its key            |
+| A copy has the same accounts, ids, credentials, roles, clients and realm settings                             | Yes                        | Keycloak tests: ten tables compared, content and all                           | The real amount of data                                            |
+| Only a backup that is on record is restored, unchanged, and with its own key                                  | Yes                        | Keycloak tests: altered, unknown, from before enrolment, wrong key             | None known                                                         |
+| Keycloak cannot connect to what was restored before it is reconciled                                          | Yes                        | Keycloak tests; rehearsal, with a lost host                                    | None known                                                         |
+| Nobody signs in unless Keycloak's database is proven to be the current one, and the sign-in happened there    | Yes                        | Keycloak tests: restored, put back, ahead, another copy, unreachable           | None known                                                         |
+| Removed, disabled and deleted identities stay closed                                                          | Yes                        | Keycloak tests; rehearsal                                                      | None known                                                         |
+| Keycloak disables or deletes an identity only once the archive has it, also when it is done directly there    | Yes                        | Keycloak tests, with the archive out of reach and Witness stopped; rehearsal   | None known                                                         |
+| That ends the identity's Witness sessions, before Keycloak says that it is done                               | Yes                        | Keycloak tests                                                                 | None known                                                         |
+| A second factor that was taken away or replaced does not come back                                            | Yes                        | Keycloak tests                                                                 | None known                                                         |
+| Keycloak changes an address, a second factor or the rules only once the archive knows that it is about to     | Yes                        | Keycloak tests, with the archive out of reach and Witness stopped              | None known                                                         |
+| If the host is lost before the outcome is in the archive, that identity is locked, or everybody for the rules | Yes                        | Keycloak tests: both killed in the middle, during an outage of the archive too | Who may unlock it: see [limits](#limits)                           |
+| A second factor that was set up or demanded after the backup is still needed, for one person or for all       | Yes                        | Keycloak tests                                                                 | People whose second factor the backup lacks: see [limits](#limits) |
+| Old passwords, reset links, browsers and Witness sessions open nothing                                        | Yes                        | Keycloak tests                                                                 | None known                                                         |
+| Whoever has a recycled address gets a new identity, and nothing of the old one                                | Yes                        | Keycloak tests                                                                 | None known                                                         |
+| Someone who has only the mailbox does not get past a second factor, nor replaces it                           | Yes, always                | Keycloak tests, with an authenticator app's codes                              | None known                                                         |
+| No account for testing in any deployment                                                                      | Yes                        | Keycloak tests; `keycloak-theme.test.ts`; rehearsal                            | An older installation has to delete its own                        |
+| The operator is told that nobody can sign in                                                                  | Yes                        | Without a mail server                                                          | A real address, and a message received                             |
+| Backups leave the host, are verified there, and end                                                           | [Yes](BACKUP_LIFECYCLE.md) | Rehearsal: recovered from the store alone                                      | The store. Periods are provisional                                 |
+| Staff-assisted recovery                                                                                       | No                         | No                                                                             | Deferred by the founder                                            |
+| A recovery on a real host, with real people                                                                   | No                         | No                                                                             | A drill, and the founder's authorisation                           |
 
 ## How a copy is recognised
 
@@ -51,7 +53,7 @@ with the pilot's own Compose file. Every pull request must pass both.
 - **Not being able to tell is a no.** The pages say that signing in is closed for now, `/ready` is
   not `ok`, and after a minute the operator is told. Whoever is signed in already stays so.
 
-Witness does this with a database role that may call four functions, and can read no account,
+Witness does this with a database role that may only call a few functions, and can read no account,
 password or key.
 
 ## How changes at Keycloak are kept
@@ -68,10 +70,17 @@ Keycloak's console, its API, the person themselves, or SQL.
   it again once the archive can be reached.
 - **In an emergency, suspend the account in Witness.** That is in force at once, whatever the
   archive does. Or stop Keycloak: then nobody signs in.
-- **Other changes are taken every five seconds**: addresses, second factors, who has to set one up,
-  and the rules for signing in. Only ids and hashes. Once Witness or the archive has not taken them
-  for a minute, Keycloak refuses any more, so nothing of this piles up unheard.
-- **Enabling an identity again** is taken like that too. It brings back no session.
+- **Changing an address, a second factor or the rules waits too.** The rules are the steps of
+  signing in, what is asked of everybody, and the realm's policies. Witness first puts it in the
+  archive that this identity, or the rules, are about to change. Only then does Keycloak go on, a
+  second or two later, or **refuse it** after 14 seconds. That goes for somebody who sets up their
+  own authenticator app as well. What came of it follows within about five seconds. Only ids and
+  hashes.
+- **If the host is lost in those seconds**, the archive says that something was changing and not
+  what. A recovery then locks that identity, or everybody if it was the rules
+  ([what it does](#what-it-does)). It never guesses.
+- **Enabling an identity again**, and registering, wait for nothing. If that is lost, the identity
+  stays closed. Enabling brings back no session.
 - **An upgrade of Keycloak changes the rules**, so it needs Witness to be running.
 
 ## Setting it up
@@ -168,9 +177,14 @@ nobody has measured how long it takes on a real host.
 - **Whoever has a second factor that the backup lacks is disabled** (`secondFactorsMissing`), or
   their mailbox alone would open the account. They keep their address. Whoever was told to set one up
   is told again.
-- **If the rules for signing in were changed since** (`signInRulesDiffer`), everybody has to have a
-  second factor. Witness knows only that they differ. Put them right in Keycloak, and take the demand
-  back there if it is not meant.
+- **Whoever was changing when the host was lost is locked** (`unsettled`): the address or a second
+  factor in the backup may be one that was just taken away. They are disabled, lose every
+  credential, and keep their address, so that nobody else gets it.
+- **If the rules for signing in are not known to be the last ones** (`signInRulesDiffer`), the whole
+  realm is switched off: nobody signs in, registers or chooses a password. Everybody will also need
+  a second factor. Witness knows only that the rules differ, not how. With Keycloak and the API
+  running, an administrator of Keycloak compares them with the last export, puts them right, takes
+  back the demand if it is not meant, and then **enables the realm**.
 - **Identities that may not come back are closed**, and lose their address: those removed from a
   Witness account (`retired`), those disabled or deleted at Keycloak since (`revoked`), those
   whose address is not the one that Witness knew last (`addressesInDoubt`), and those that Witness
@@ -205,18 +219,19 @@ no option to go on without. If it fails half way, run it again.
 - **The same is so for `secondFactorsMissing`.** An administrator of Keycloak can enable such an
   identity again, but it then has no second factor. How somebody proves who they are for that is not
   decided, so do not do it before it is.
-- **A changed address or second factor may be lost with the host in the last seconds.** Disabling and
-  deleting wait for the archive, and these do not. If a second factor was taken away right then, it
-  is asked for again. If the first one was set up right then, it is not asked for. In both cases a new
-  password still needs the mailbox.
-- **Nobody can disable an identity at Keycloak while the archive or Witness is away.** That is meant.
+- **The same is so for `unsettled`.** It is whoever changed their address or second factor in the
+  last seconds before the host was lost, also when the change was harmless.
+- **What was changed in the last seconds has to be done again.** The archive says that there was a
+  change, so nothing that was revoked comes back, but the change itself is gone.
+- **While the archive or Witness is away, nobody can disable an identity at Keycloak**, nor change an
+  address, a second factor or the rules, not even their own. That is meant.
   [What to do instead](#how-changes-at-keycloak-are-kept).
 - **A recycled mailbox that nobody was told of is not noticed.** If somebody left, was never
   removed anywhere, and their mailbox is now another person's, that person can choose a new
   password, as they can without any recovery (R-23).
-- **Realm settings are as in the backup**, apart from those listed above: sign-in rules, themes,
-  times and the mail server. If they were changed since, compare them with what
-  `scripts/pilot/export-keycloak-config.sh` wrote then.
+- **Realm settings are as in the backup**, apart from those listed above. For themes, languages,
+  events and the mail server nothing says that they differ. If they were changed since, compare them
+  with what `scripts/pilot/export-keycloak-config.sh` wrote then.
 - **A second factor means codes from an authenticator app.** A security key is kept, but
   Keycloak's own pages do not ask for one as they are set up here. **Whoever lost their authenticator
   needs an administrator of Keycloak**, also when they know their password.

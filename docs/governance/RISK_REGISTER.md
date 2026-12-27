@@ -121,7 +121,8 @@ transfer a personal workspace (ADR-0036).
   workspace and every institution on the account, and can remove the work sign-in. An institution
   cannot yet insist that its own sign-in is used.
 - **A restored identity provider can lock people out.** Those who registered, or changed their
-  address, after its backup have no way back yet, nor has whoever set up a second factor after it.
+  address, after its backup have no way back yet, nor has whoever set up a second factor after it, or
+  was changing either when the host was lost.
 - **A lost authenticator.** A reset link no longer replaces it, so only an administrator of Keycloak
   can help. How they make sure who is asking is not decided.
 - **Separate addresses are not separate control.** Witness compares mailboxes and domains. It cannot

@@ -34,7 +34,9 @@ own subsection, regardless of size — those changes carry obligations for opera
   is reconciled with Witness's own database and the security archive: identities that were removed,
   disabled or deleted stay closed, and old passwords, reset links, sessions and second factors open
   nothing. Keycloak disables or deletes an identity only once the security archive has it, and its
-  Witness sessions end with it. A reset link never gets past a second factor or replaces it, so whoever
+  Witness sessions end with it. It changes an address, a second factor or the sign-in rules only once
+  the archive knows that it is about to. If the host is lost before the outcome is known, a recovery
+  locks that identity, or the whole realm. A reset link never gets past a second factor or replaces it, so whoever
   loses their authenticator needs an administrator. The two test accounts are only in the development
   stack. **Operators:** every profile but `development` now needs `WITNESS_IDENTITY_DATABASE_URL` and an
   enrolled identity provider, backups need `WITNESS_BACKUP_CERTIFICATE`, and only Keycloak 26.0 is

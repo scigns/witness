@@ -1004,6 +1004,7 @@ model ProviderIdentity {
   addressHash String?  @map("address_hash") @db.Char(64)
   secondFactors        String[] @default([]) @map("second_factors")
   secondFactorRequired Boolean  @default(false) @map("second_factor_required")
+  unsettled            Boolean  @default(false)
   changedAt   DateTime @map("changed_at") @db.Timestamptz(6)
 
   @@map("provider_identity")

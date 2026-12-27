@@ -11,7 +11,8 @@ CREATE TABLE "identity_provider_state" (
     -- False from when it cannot be relied on until it is reconciled.
     "settled" BOOLEAN NOT NULL DEFAULT false,
     "mark" BIGINT NOT NULL DEFAULT 0,
-    -- A hash of the provider's rules for signing in, as last heard.
+    -- A hash of the provider's rules for signing in, as last heard. NULL while they
+    -- are about to change.
     "rules" CHAR(64),
     -- After a recovery of this database, the last segment that the archive had
     -- before it. Tells whether the provider's was in use until then.
@@ -34,6 +35,9 @@ CREATE TABLE "provider_identity" (
     "second_factors" TEXT[] NOT NULL DEFAULT '{}',
     -- It has to set one up before it is let in.
     "second_factor_required" BOOLEAN NOT NULL DEFAULT false,
+    -- Its address or a second factor was about to change, and what came of it was
+    -- not heard yet. If it never is, nobody can tell what it has.
+    "unsettled" BOOLEAN NOT NULL DEFAULT false,
     "changed_at" TIMESTAMPTZ(6) NOT NULL,
 
     CONSTRAINT "provider_identity_pkey" PRIMARY KEY ("id")
@@ -56,7 +60,7 @@ CREATE CONSTRAINT TRIGGER "journal_identity_provider" AFTER UPDATE ON "identity_
 CREATE CONSTRAINT TRIGGER "journal_provider_identity" AFTER INSERT OR UPDATE ON "provider_identity"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
   EXECUTE FUNCTION "journal_change"('provider_identity', 'enabled', 'removed', 'address_hash',
-    'second_factors', 'second_factor_required', 'changed_at');
+    'second_factors', 'second_factor_required', 'unsettled', 'changed_at');
 CREATE CONSTRAINT TRIGGER "journal_identity_backup" AFTER INSERT ON "identity_backup"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
   EXECUTE FUNCTION "journal_change"('identity_backup', 'sha256', 'taken_at');
