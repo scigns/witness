@@ -40,10 +40,11 @@ tells us the risk is materialising, so we act on evidence rather than on anxiety
 | **R-16** | Reviewer rubber-stamping defeats the human gate | 4 | 5 | 🔴 20 | UX Lead |
 | **R-17** | Erasure incomplete — subject data survives in a backup after a right-to-erasure request | 3 | 3 | 🟡 9 | Security Lead |
 | **R-18** | Entity resolution re-identifies a pseudonymous subject by merging them with a named entity | 2 | 4 | 🟡 8 | Security Lead |
-| **R-19** | Platform administrators see institutional session and evidence titles, failure reasons and invitation addresses on the operator health page, and recipient addresses in mail logs. Resolve in delegated governance, before commercial release | 4 | 3 | 🟠 12 | Security Lead |
+| **R-19** | Platform administrators see institutional session and evidence titles, failure reasons and invitation addresses on the operator health page. Resolve in delegated governance, before commercial release. Witness's own mail logs no longer hold addresses; those of the mail provider and of Keycloak still have to be reviewed | 4 | 3 | 🟠 12 | Security Lead |
 | **R-20** | Someone with database, storage, server or backup access reads personal or institutional content without a trace. Before commercial release: backup encryption, access auditing, key management, backup retention and controlled restoration (ADR-0036) | 3 | 5 | 🟠 15 | Security Lead |
 | **R-21** | Start-up and sign-in failures still log an error's own message, which could carry configuration or identity details. Review what each can contain before commercial release | 2 | 3 | 🟡 6 | Security Lead |
 | **R-22** | Audit actors from before accounts were identified carry only a name, so Witness cannot tell which was a participant, and showing one could identify who gave anonymous evidence. The same holds for an account that was unlinked from a participant or replaced: only the audit history still says it was theirs. **Mitigated**, reviewed 2026-12-25 (details below) | 2 | 4 | 🟡 8 | Security Lead |
+| **R-23** | Someone loses their account, and the personal workspace in it, with the address they signed in with: they cannot get back in, or whoever now reads that mailbox can. **Partly mitigated** (details below) | 3 | 4 | 🟠 12 | Security Lead |
 
 ---
 
@@ -91,6 +92,58 @@ their evidence needs the same tests.
 
 **Signal.** One of these tests removed or weakened · a new history or export that shows actors without
 them · a feature that unlinks or removes accounts without an audit event.
+
+### R-23 — Losing an account with its address 🟠
+
+**Status.** Partly mitigated. It is not to be marked mitigated: what remains is listed below. The
+score is a first assessment.
+
+**Mitigation.** Only a sign-in its owner marks as personal reaches the personal workspace, its export,
+deletion and retention, and the account's own settings. Every other one reaches only what was given
+to it. The session is checked for this on each request, and again inside the change itself · an account
+with only a work sign-in keeps its personal workspace, closed · a sign-in that an organisation
+provided is never personal, also after the membership ends · a personal one needs a verified address
+separate from work, and closes when it has none · a removed identity never opens an account again ·
+an address belongs to one account, by
+a rule in the database · linking is bound to the session that began it · invitations end with the
+address they were sent to · removing a sign-in ends its sessions and recording links · Witness writes
+only to an address that is still verified, apart from one notice without details · no role can
+transfer a personal workspace (ADR-0036).
+
+**What remains: whoever controls the mailbox.**
+
+- **They may get there first.** With only a work sign-in on the account, whoever holds its mailbox can
+  reset the password, add a sign-in of their own and mark that as personal. They would then have the
+  personal workspace, and the owner would be locked out. Witness cannot tell the two apart.
+- **"Personal" is the owner's word.** Witness cannot check it. A family or shared mailbox, or one whose
+  recovery address is at work, is only as private as that.
+- **Losing the personal mailbox is losing everything.** Whoever takes it over reaches the personal
+  workspace and every institution on the account, and can remove the work sign-in. An institution
+  cannot yet insist that its own sign-in is used.
+- **Separate addresses are not separate control.** Witness compares mailboxes and domains. It cannot
+  see that one forwards to work, or that an employer owns another domain.
+- **A recycled address.** If a leaver never removes a work sign-in, the next person given that mailbox
+  can reset the password and open the leaver's account, as far as that sign-in reaches.
+- **Notices can be hidden.** They go to the mailboxes concerned, so whoever reads one can delete it.
+- **Changes are learned late.** Witness hears that an address is no longer verified only when that
+  sign-in is next used. Until then it still writes there.
+- **The identity provider is trusted.** Whoever administers it, or can read its mail, can become
+  anyone. See R-20.
+- **An unlocked device.** For ten minutes after a personal sign-in, whoever has the browser can change
+  the sign-ins.
+
+**What else remains.** Someone who loses every sign-in is locked out. Staff-assisted recovery is not
+built and waits for its own policy · a message already handed to the mail server cannot be called
+back · restoring a backup brings back removed sign-ins
+([plan](../operations/SECOND_SIGN_IN_MIGRATION.md)).
+
+**Must keep passing.** `sign-ins.live.test.ts`, `address-ownership.live.test.ts`, and the tests of
+sign-ins in `authorization-boundary.live.test.ts` and `session-join.live.test.ts`. New email must go
+through `addresses.helper.ts`. A new route, job or credential that reaches private data must ask
+`sign-in-reach.helper.ts`. Any new credential must end when a sign-in is removed.
+
+**Signal.** Most accounts have one sign-in · requests to support for a lost account · someone
+reporting a notice they did not expect · a new way of sending email or signing in without these tests.
 
 ### R-01 — Ontology as unbounded research 🟠
 

@@ -136,13 +136,17 @@ export class WorkspaceInvitationTokenController {
     @Param('token') token: string,
     @Req() request: Request,
   ): Promise<{ workspaceId: string; role: string }> {
-    const { userId, email, displayName } = await this.requireSession(request);
-    return this.invitations.accept(token, userId, email, {
-      subject: `user:${userId}`,
-      displayName,
-      kind: 'human',
-      roles: [],
-    });
+    const { userId, sessionId, displayName } = await this.requireSession(request);
+    return this.invitations.accept(
+      token,
+      { userId, sessionId },
+      {
+        subject: `user:${userId}`,
+        displayName,
+        kind: 'human',
+        roles: [],
+      },
+    );
   }
 
   /** No authentication required — declining needs no proof of identity. */
@@ -154,7 +158,7 @@ export class WorkspaceInvitationTokenController {
 
   private async requireSession(
     request: Request,
-  ): Promise<{ userId: string; email: string; displayName: string }> {
+  ): Promise<{ userId: string; sessionId: string; displayName: string }> {
     const token = sessionToken(request);
     if (token === null) {
       throw new UnauthorizedException({
@@ -169,7 +173,7 @@ export class WorkspaceInvitationTokenController {
     }
     const user = await this.prisma.user.findUnique({
       where: { id: session.userId },
-      select: { email: true, displayName: true, accountState: true },
+      select: { displayName: true, accountState: true },
     });
     if (user === null) {
       throw new NotFoundException({
@@ -189,6 +193,7 @@ export class WorkspaceInvitationTokenController {
         },
       });
     }
-    return { userId: session.userId, email: user.email, displayName: user.displayName };
+    const { userId, sessionId } = session;
+    return { userId, sessionId, displayName: user.displayName };
   }
 }

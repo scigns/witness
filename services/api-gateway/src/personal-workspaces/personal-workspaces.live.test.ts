@@ -14,6 +14,8 @@ import { SessionService } from '../authn/session.service.js';
 import { ROLE_GRANTS } from '../authz/role-grants.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { WHOLE_ACCOUNT } from '../infrastructure/sign-in-reach.helper.js';
+import { endSignIns, liveSession } from '../../test/live-session.js';
 import { OrganisationMembershipsService } from '../organisation-memberships/organisation-memberships.service.js';
 import { PersonalWorkspacesService } from './personal-workspaces.service.js';
 
@@ -46,15 +48,20 @@ describe.skipIf(prisma === null)('personal workspaces (live PostgreSQL)', () => 
   const employerId = randomUUID();
   const owner = { id: randomUUID(), displayName: 'Owner' };
   const employer = { id: randomUUID(), displayName: 'Employer' };
+  const sessionOf = new Map<string, string>();
   let containerId = '';
   let workspaceId = '';
 
   const actionsOf = async (userId: string) => {
-    const tiers = await roles.scopedGrantTiers(userId, { type: 'workspace', workspaceId });
+    const tiers = await roles.scopedGrantTiers(
+      userId,
+      { type: 'workspace', workspaceId },
+      WHOLE_ACCOUNT,
+    );
     return new Set(tiers.flatMap((tier) => ROLE_GRANTS[tier] ?? []));
   };
   const viewOf = async (userId: string) => {
-    const result = await authentication.getCurrentUser(userId);
+    const result = await authentication.getCurrentUser(userId, sessionOf.get(userId)!);
     if (result.status !== 'ok') throw new Error(result.status);
     return result.view;
   };
@@ -68,6 +75,7 @@ describe.skipIf(prisma === null)('personal workspaces (live PostgreSQL)', () => 
       await db.user.create({
         data: { ...person, email: `${person.id}@test.example`, accountState: 'active' },
       });
+      sessionOf.set(person.id, (await liveSession(db, person.id, { personal: true })).sessionId);
       await db.organisationMembership.create({
         data: {
           id: randomUUID(),
@@ -110,6 +118,7 @@ describe.skipIf(prisma === null)('personal workspaces (live PostgreSQL)', () => 
     await db.billingAccount.deleteMany({ where: { organisationId: organisations } });
     await db.workspace.deleteMany({ where: { organisationId: organisations } });
     await db.organisation.deleteMany({ where: { id: organisations } });
+    await endSignIns(db, [owner.id, employer.id]);
     await db.user.deleteMany({ where: { id: users } });
     await db.actor.deleteMany({
       where: { subject: { in: [`user:${owner.id}`, `user:${employer.id}`] } },

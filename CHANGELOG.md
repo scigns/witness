@@ -20,7 +20,7 @@ own subsection, regardless of size — those changes carry obligations for opera
   organisations, and always sees the active workspace, organisation and role.
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).
-  Ownership continuity is required and not yet built.
+  Help from Witness staff for someone who has lost every sign-in is required and not yet built.
 - Personal data export: anyone signed in can download their account, memberships and profiles, and
   everything in their personal workspace, from My profile. Organisations' content is not included.
   What participants gave is included only while they consent to its use (ADR-0036).
@@ -48,12 +48,26 @@ own subsection, regardless of size — those changes carry obligations for opera
 - The owner of a personal workspace can delete any record, or any session that is not open, at any time.
   They can also set a period in My profile that lists old items as a reminder. No administrator can do
   either for them. It erases the same things, and is refused behind community-restricted knowledge.
+- A second sign-in: anyone can add another verified address to their account from My profile, say which
+  one is personal, choose where Witness writes to them, and remove one they no longer control.
+  **Only a personal sign-in opens a personal workspace, its export, deletion and retention, or changes
+  the account's settings.** Beside one, a work sign-in reaches only the memberships given to it. With
+  only a work sign-in, an existing personal workspace is kept and stays closed until its owner sets up
+  a personal one. A sign-in that an organisation provided or invited stays a work one for good, and a
+  personal one needs a verified address separate from work: if that changes, what is private closes.
+  A removed identity never opens an account again, and its address is invited by nobody for 90 days
+  (`WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS`). An address belongs to one account at most. Removing one signs the account out
+  everywhere else, ends its recording links and the invitations sent to it, and Witness never writes
+  there again, apart from one notice without details. Migration `20261225120000_second_sign_in`:
+  **stop the older API first and never return to it**
+  ([plan](docs/operations/SECOND_SIGN_IN_MIGRATION.md), ADR-0036).
 - Optional last day of access on a workspace membership, set from the program's Manage page.
 - Ending an organisation membership first shows what the person answers for. Their sessions can be
   given to a colleague, and an administrator can take over their pending invitations.
 
 ### Security and migration
 
+- Mail logs no longer hold the recipient's address, or the mail server's own error text.
 - **Item histories identified participants.** Anyone who could read a piece of evidence could learn
   from its history which participant gave it, even when it was anonymous. A participant's history
   named the account behind a pseudonym or a restricted identity, and the reason they withdrew. All

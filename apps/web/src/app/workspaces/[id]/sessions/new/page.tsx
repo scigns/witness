@@ -294,7 +294,8 @@ export default function NewSessionPage({ params }: { params: Promise<{ id: strin
                   {loadingMembers && <option value="">Loading…</option>}
                   {members.map((member) => (
                     <option key={member.userId} value={member.userId}>
-                      {member.userDisplayName} ({member.userEmail})
+                      {member.userDisplayName}
+                      {member.userEmail !== null && ` (${member.userEmail})`}
                     </option>
                   ))}
                 </select>

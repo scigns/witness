@@ -94,13 +94,18 @@ export class PolicyEnforcementService {
 
     let tiers: string[];
     try {
+      const reach = await this.roleResolution.reachOf(userId, principal.sessionId);
+      if (reach === null) {
+        return { allowed: false, reason: 'the session behind this principal is not live' };
+      }
       tiers = PLATFORM_ONLY_ACTIONS.has(action)
-        ? await this.roleResolution.platformGrantTiers(userId)
+        ? await this.roleResolution.platformGrantTiers(userId, reach)
         : scope.type === 'global'
-          ? await this.roleResolution.globalGrantTiers(userId)
-          : await this.roleResolution.scopedGrantTiers(userId, scope);
+          ? await this.roleResolution.globalGrantTiers(userId, reach)
+          : await this.roleResolution.scopedGrantTiers(userId, scope, reach);
       if (PLATFORM_BILLING_READ_ACTIONS.has(action)) {
-        tiers = [...new Set([...tiers, ...(await this.roleResolution.platformGrantTiers(userId))])];
+        const platform = await this.roleResolution.platformGrantTiers(userId, reach);
+        tiers = [...new Set([...tiers, ...platform])];
       }
     } catch (error) {
       this.logger.error(

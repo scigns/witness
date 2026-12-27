@@ -16,6 +16,12 @@ export interface IssuedSession {
   readonly expiresAt: Date;
 }
 
+/** The sign-in a session came from, and when the provider last checked who it was. */
+export interface SessionOrigin {
+  readonly identityLinkId: string;
+  readonly authenticatedAt: Date | null;
+}
+
 /**
  * "Unknown" (no such token — never issued, or already signed out) and
  * "expired" (a real session, but past `expiresAt`) are different situations
@@ -24,7 +30,7 @@ export interface IssuedSession {
  * them for callers (`SessionAuthenticator`) that only need a yes/no.
  */
 export type SessionLookupResult =
-  | { readonly status: 'valid'; readonly userId: string }
+  | { readonly status: 'valid'; readonly userId: string; readonly sessionId: string }
   | { readonly status: 'not_found' }
   | { readonly status: 'expired' };
 
@@ -32,7 +38,7 @@ export type SessionLookupResult =
 export class SessionService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async issue(userId: string, ttlMinutes: number): Promise<IssuedSession> {
+  async issue(userId: string, ttlMinutes: number, from?: SessionOrigin): Promise<IssuedSession> {
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + ttlMinutes * 60_000);
 
@@ -41,6 +47,7 @@ export class SessionService {
         id: randomUUID(),
         tokenHash: sha256(token),
         userId,
+        ...from,
         expiresAt,
       },
     });
@@ -51,12 +58,12 @@ export class SessionService {
   async resolveSession(rawToken: string): Promise<SessionLookupResult> {
     const session = await this.prisma.authSession.findUnique({
       where: { tokenHash: sha256(rawToken) },
-      select: { userId: true, expiresAt: true },
+      select: { id: true, userId: true, expiresAt: true },
     });
 
     if (session === null) return { status: 'not_found' };
     if (session.expiresAt.getTime() < Date.now()) return { status: 'expired' };
-    return { status: 'valid', userId: session.userId };
+    return { status: 'valid', userId: session.userId, sessionId: session.id };
   }
 
   /** Returns the session's user id, or `null` if the token is unknown or expired. */

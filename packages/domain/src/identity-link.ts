@@ -73,7 +73,7 @@ export function recordSignIn(link: IdentityLink, at: Date): IdentityLink {
 }
 
 /**
- * Administrator-controlled removal — the identity can no longer sign in as
+ * Removal by the account's owner, who always keeps another — the identity can no longer sign in as
  * this user until a new link is created. Does not touch the `User` row
  * itself; a user with no link is simply a user nobody can currently sign in
  * as, the same as one who has never signed in.

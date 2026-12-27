@@ -24,6 +24,7 @@ import type {
   OrganisationMembershipView,
 } from '@witness/contracts';
 
+import { signInGivenTo } from '../infrastructure/addresses.helper.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
@@ -43,7 +44,7 @@ type MembershipRowWithUser = {
   state: string;
   createdAt: Date;
   updatedAt: Date;
-  user: { email: string; displayName: string; bio: string | null };
+  user: { email: string | null; displayName: string; bio: string | null };
 };
 
 /**
@@ -108,6 +109,7 @@ export class OrganisationMembershipsService {
           organisationId: outcome.membership.organisationId,
           userId: outcome.membership.userId,
           state: outcome.membership.state,
+          identityLinkId: await signInGivenTo(tx, userId),
           createdAt: outcome.membership.createdAt,
           updatedAt: outcome.membership.updatedAt,
         },
@@ -130,7 +132,7 @@ export class OrganisationMembershipsService {
             organisationId,
             userId,
             membershipId: outcome.membership.id,
-            recipientEmail: user.email,
+            recipientEmail: user.email ?? '',
             accountableUserId: principalUserId(principal),
             status: 'pending',
             attemptCount: 0,
@@ -232,9 +234,12 @@ export class OrganisationMembershipsService {
     }
   }
 
-  private async requireUser(
-    userId: string,
-  ): Promise<{ email: string; displayName: string; bio: string | null; accountState: string }> {
+  private async requireUser(userId: string): Promise<{
+    email: string | null;
+    displayName: string;
+    bio: string | null;
+    accountState: string;
+  }> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { email: true, displayName: true, bio: true, accountState: true },

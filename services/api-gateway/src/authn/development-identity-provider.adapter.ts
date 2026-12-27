@@ -32,6 +32,7 @@ import { randomUUID } from 'node:crypto';
 import {
   IdentityProviderPort,
   type AuthorizationRequest,
+  type SignInPrompt,
   type VerifiedIdentity,
 } from './identity-provider.port.js';
 
@@ -127,7 +128,7 @@ export class DevelopmentIdentityProviderAdapter extends IdentityProviderPort {
     nonce: string;
     codeChallenge: string;
     redirectUri: string;
-    prompt?: 'create';
+    prompt?: SignInPrompt;
   }): Promise<AuthorizationRequest> {
     const url = new URL(`${this.issuer}/authorize`);
     url.searchParams.set('state', input.state);
@@ -173,6 +174,7 @@ export class DevelopmentIdentityProviderAdapter extends IdentityProviderPort {
       email_verified: true,
       name: attempt.name,
       nonce: attempt.nonce,
+      auth_time: Math.floor(Date.now() / 1000),
     })
       .setProtectedHeader({ alg: 'RS256' })
       .setSubject(attempt.subject)
@@ -207,6 +209,8 @@ export class DevelopmentIdentityProviderAdapter extends IdentityProviderPort {
       email: typeof payload['email'] === 'string' ? payload['email'] : null,
       emailVerified: payload['email_verified'] === true,
       name: typeof payload['name'] === 'string' ? payload['name'] : null,
+      authenticatedAt:
+        typeof payload['auth_time'] === 'number' ? new Date(payload['auth_time'] * 1000) : null,
     };
   }
 }

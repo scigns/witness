@@ -19,6 +19,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   HttpCode,
@@ -37,17 +38,23 @@ import {
 import type { Request, Response } from 'express';
 
 import {
+  addSignInRequestSchema,
   confirmErasureRequestSchema,
+  confirmPersonalSignInRequestSchema,
+  setNotificationAddressRequestSchema,
   setRetentionPeriodRequestSchema,
   updateOwnProfileRequestSchema,
+  type AddSignInView,
   type CurrentUserView,
   type ErasurePreviewView,
   type RetainedType,
   type RetentionView,
+  type SignInsView,
 } from '@witness/contracts';
 import type { WitnessConfig } from '@witness/config';
 
 import type { Principal } from '../authz/authorization.port.js';
+import { notPersonal, sessionEnded } from '../infrastructure/sign-in-reach.helper.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 import {
   AuthenticationDeniedError,
@@ -63,7 +70,8 @@ import { ErasureService } from '../retention/erasure.service.js';
 import { RETAINED_TYPE_PARAM } from '../retention/retention.controller.js';
 import { RetentionService } from '../retention/retention.service.js';
 import { SessionService } from './session.service.js';
-import { BROWSER_SESSION_COOKIE, sessionToken } from './browser-session.js';
+import { SignInsService } from './sign-ins.service.js';
+import { BROWSER_SESSION_COOKIE, cookieToken, sessionToken } from './browser-session.js';
 
 @Controller('api/v1/auth')
 export class AuthenticationController {
@@ -79,15 +87,12 @@ export class AuthenticationController {
     @Query('returnTo') returnTo: string | undefined,
     @Res() response: Response,
   ): Promise<void> {
-    if (prompt !== undefined && prompt !== 'create') {
+    if (prompt !== undefined && prompt !== 'create' && prompt !== 'login') {
       throw new BadRequestException({
         error: { code: 'INVALID_PROMPT', message: 'Unsupported sign-in prompt.' },
       });
     }
-    const { redirectUrl } = await this.authentication.startLogin(
-      prompt as 'create' | undefined,
-      returnTo,
-    );
+    const { redirectUrl } = await this.authentication.startLogin(prompt, returnTo);
     response.redirect(302, redirectUrl);
   }
 
@@ -107,17 +112,24 @@ export class AuthenticationController {
   async callback(
     @Query('code') code: string | undefined,
     @Query('state') state: string | undefined,
+    @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
     try {
-      const session = await this.authentication.handleCallback(code ?? '', state ?? '');
-      response.cookie(BROWSER_SESSION_COOKIE, session.token, {
-        httpOnly: true,
-        secure: this.config.profile !== 'development',
-        sameSite: 'lax',
-        path: '/',
-        expires: session.expiresAt,
-      });
+      const session = await this.authentication.handleCallback(
+        code ?? '',
+        state ?? '',
+        cookieToken(request),
+      );
+      if (session.token !== null) {
+        response.cookie(BROWSER_SESSION_COOKIE, session.token, {
+          httpOnly: true,
+          secure: this.config.profile !== 'development',
+          sameSite: 'lax',
+          path: '/',
+          expires: session.expiresAt,
+        });
+      }
       // The opaque Witness session never enters a URL or frontend JavaScript.
       response.redirect(302, applicationReturnUrl(this.config.webBaseUrl, session.returnPath));
     } catch (error) {
@@ -240,8 +252,7 @@ export class CurrentUserController {
 
   @Get()
   async me(@Req() request: Request): Promise<CurrentUserView> {
-    const userId = await this.requireSessionUserId(request);
-    return toCurrentUserView(await this.authentication.getCurrentUser(userId));
+    return (await this.requireAccount(request)).view;
   }
 
   /**
@@ -252,7 +263,7 @@ export class CurrentUserController {
    */
   @Patch()
   async updateProfile(@Req() request: Request, @Body() body: unknown): Promise<CurrentUserView> {
-    const userId = await this.requireSessionUserId(request);
+    const { userId, sessionId } = await requireSession(this.sessions, request);
     const parsed = updateOwnProfileRequestSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -265,30 +276,30 @@ export class CurrentUserController {
       });
     }
 
-    return toCurrentUserView(await this.authentication.updateProfile(userId, parsed.data));
+    return toCurrentUserView(
+      await this.authentication.updateProfile(userId, sessionId, parsed.data),
+    );
   }
 
   /** Create the signed-in person's own workspace, once. It has no input: it can only ever be theirs. */
   @Post('personal-workspace')
   @HttpCode(200)
   async createPersonalWorkspace(@Req() request: Request): Promise<CurrentUserView> {
-    const userId = await this.requireSessionUserId(request);
-    const owner = toCurrentUserView(await this.authentication.getCurrentUser(userId));
-    await this.personalWorkspaces.ensure(owner);
-    return toCurrentUserView(await this.authentication.getCurrentUser(userId));
+    await this.personalWorkspaces.ensure((await this.requireOwner(request)).owner);
+    return (await this.requireAccount(request)).view;
   }
 
   /** The signed-in person's copy of their own data. It has no input: it can only ever be theirs. */
   @Get('export')
   async exportPersonalData(@Req() request: Request, @Res() response: Response): Promise<void> {
-    const owner = await this.requireOwner(request);
+    const { owner } = await this.requireOwner(request);
     await this.personalExport.write(owner, () => startDownload(response, 'witness-my-data'));
   }
 
   /** What is past the period the owner set for themselves. */
   @Get('personal-workspace/retention')
   async personalRetention(@Req() request: Request): Promise<RetentionView> {
-    return this.retention.view({ ownerId: (await this.requireOwner(request)).id });
+    return this.retention.view({ ownerId: (await this.requireOwner(request)).owner.id });
   }
 
   @Put('personal-workspace/retention')
@@ -296,7 +307,7 @@ export class CurrentUserController {
     @Req() request: Request,
     @Body() body: unknown,
   ): Promise<RetentionView> {
-    const owner = await this.requireOwner(request);
+    const { owner, principal } = await this.requireOwner(request);
     const parsed = setRetentionPeriodRequestSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException({
@@ -306,7 +317,7 @@ export class CurrentUserController {
         },
       });
     }
-    return this.retention.setPeriod({ ownerId: owner.id }, parsed.data.months, principalOf(owner));
+    return this.retention.setPeriod({ ownerId: owner.id }, parsed.data.months, principal);
   }
 
   /** What would go, for the owner about to confirm it. Refused if it may not. */
@@ -316,8 +327,8 @@ export class CurrentUserController {
     @Param('type', new ParseEnumPipe(RETAINED_TYPE_PARAM)) type: RetainedType,
     @Param('itemId', ParseUUIDPipe) itemId: string,
   ): Promise<ErasurePreviewView> {
-    const owner = await this.requireOwner(request);
-    return this.erasure.preview({ ownerId: owner.id }, type, itemId, principalOf(owner));
+    const { owner, principal } = await this.requireOwner(request);
+    return this.erasure.preview({ ownerId: owner.id }, type, itemId, principal);
   }
 
   /** The owner's confirmation of what they were shown. It cannot be undone, and needs no period to have ended. */
@@ -329,7 +340,7 @@ export class CurrentUserController {
     @Param('itemId', ParseUUIDPipe) itemId: string,
     @Body() body: unknown,
   ): Promise<RetentionView> {
-    const owner = await this.requireOwner(request);
+    const { owner, principal } = await this.requireOwner(request);
     const parsed = confirmErasureRequestSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException({
@@ -340,48 +351,152 @@ export class CurrentUserController {
       });
     }
     const place = { ownerId: owner.id };
-    await this.erasure.erase(place, type, itemId, parsed.data.plan, principalOf(owner));
+    await this.erasure.erase(place, type, itemId, parsed.data.plan, principal);
     return this.retention.view({ ownerId: owner.id });
   }
 
-  /** The account signed in, refused if it is suspended or closed. */
-  private async requireOwner(request: Request): Promise<CurrentUserView> {
-    const userId = await this.requireSessionUserId(request);
-    return toCurrentUserView(await this.authentication.getCurrentUser(userId));
+  /**
+   * The owner, for what is private to them: refused if the account is
+   * suspended or closed, and unless a personal sign-in is asking (ADR-0036).
+   */
+  private async requireOwner(
+    request: Request,
+  ): Promise<{ owner: CurrentUserView; principal: Principal }> {
+    const { view, sessionId } = await this.requireAccount(request);
+    if (view.personalAccess !== 'open') {
+      throw notPersonal({
+        limited: view.personalAccess === 'use_personal_sign_in',
+        lapsed: view.personalAccess === 'verify_personal_address',
+      });
+    }
+    const { id, displayName } = view;
+    return {
+      owner: view,
+      principal: { subject: `user:${id}`, displayName, kind: 'human', roles: [], sessionId },
+    };
   }
 
-  private async requireSessionUserId(request: Request): Promise<string> {
-    const token = sessionToken(request);
-    if (token === null) {
-      throw new UnauthorizedException({
-        error: { code: 'UNAUTHENTICATED', message: 'No valid session. Sign in first.' },
-      });
-    }
-
-    const session = await this.sessions.resolveSession(token);
-    if (session.status === 'not_found') {
-      throw new UnauthorizedException({
-        error: { code: 'UNAUTHENTICATED', message: 'No valid session. Sign in first.' },
-      });
-    }
-    if (session.status === 'expired') {
-      throw new UnauthorizedException({
-        error: { code: 'SESSION_EXPIRED', message: 'Your session has expired. Sign in again.' },
-      });
-    }
-
-    return session.userId;
+  private async requireAccount(
+    request: Request,
+  ): Promise<{ view: CurrentUserView; sessionId: string }> {
+    const { userId, sessionId } = await requireSession(this.sessions, request);
+    const view = toCurrentUserView(await this.authentication.getCurrentUser(userId, sessionId));
+    return { view, sessionId };
   }
 }
 
-function principalOf({ id, displayName }: CurrentUserView): Principal {
-  return { subject: `user:${id}`, displayName, kind: 'human', roles: [] };
+/** The sign-ins on the signed-in person's own account. No route names anybody else's. */
+@Controller('api/v1/me/sign-ins')
+export class SignInsController {
+  constructor(
+    private readonly authentication: AuthenticationService,
+    private readonly sessions: SessionService,
+    private readonly signIns: SignInsService,
+  ) {}
+
+  @Get()
+  async list(@Req() request: Request): Promise<SignInsView> {
+    const { userId, token } = await this.requireAccount(request);
+    return this.signIns.list(userId, token);
+  }
+
+  /** Where to go to prove the other sign-in. Nothing is added until that is done. */
+  @Post()
+  @HttpCode(200)
+  async add(@Req() request: Request, @Body() body: unknown): Promise<AddSignInView> {
+    const { userId, token } = await this.requireAccount(request);
+    const parsed = addSignInRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: 'Say which sign-in you will keep, whoever you work for.',
+        },
+      });
+    }
+    const { sessionId } = await this.signIns.assertMayChange(userId, token);
+    return this.authentication.startLogin('login', undefined, {
+      linkingSessionId: sessionId,
+      linkingPersonal: parsed.data.personal === 'new',
+    });
+  }
+
+  /** The owner's word that the sign-in in use is theirs alone, whoever employs them. */
+  @Put('personal')
+  async confirmPersonal(@Req() request: Request, @Body() body: unknown): Promise<SignInsView> {
+    const { userId, token } = await this.requireAccount(request);
+    if (!confirmPersonalSignInRequestSchema.safeParse(body).success) {
+      throw new BadRequestException({
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: 'Confirm that you alone control this sign-in, whoever you work for.',
+        },
+      });
+    }
+    return this.signIns.confirmPersonal(userId, token);
+  }
+
+  /** Where Witness writes to: only ever an address already on the account. */
+  @Put('notified')
+  async setNotified(@Req() request: Request, @Body() body: unknown): Promise<SignInsView> {
+    const { userId, token } = await this.requireAccount(request);
+    const parsed = setNotificationAddressRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        error: { code: 'VALIDATION_FAILED', message: 'Choose one of your sign-ins.' },
+      });
+    }
+    return this.signIns.setNotified(userId, token, parsed.data.signInId);
+  }
+
+  @Delete(':signInId')
+  async remove(
+    @Req() request: Request,
+    @Param('signInId', ParseUUIDPipe) signInId: string,
+  ): Promise<SignInsView> {
+    const { userId, token } = await this.requireAccount(request);
+    return this.signIns.remove(userId, token, signInId);
+  }
+
+  private async requireAccount(request: Request): Promise<{ userId: string; token: string }> {
+    const session = await requireSession(this.sessions, request);
+    toCurrentUserView(await this.authentication.getCurrentUser(session.userId, session.sessionId));
+    return session;
+  }
+}
+
+async function requireSession(
+  sessions: SessionService,
+  request: Request,
+): Promise<{ userId: string; sessionId: string; token: string }> {
+  const token = sessionToken(request);
+  if (token === null) {
+    throw new UnauthorizedException({
+      error: { code: 'UNAUTHENTICATED', message: 'No valid session. Sign in first.' },
+    });
+  }
+
+  const session = await sessions.resolveSession(token);
+  if (session.status === 'not_found') {
+    throw new UnauthorizedException({
+      error: { code: 'UNAUTHENTICATED', message: 'No valid session. Sign in first.' },
+    });
+  }
+  if (session.status === 'expired') {
+    throw new UnauthorizedException({
+      error: { code: 'SESSION_EXPIRED', message: 'Your session has expired. Sign in again.' },
+    });
+  }
+
+  return { userId: session.userId, sessionId: session.sessionId, token };
 }
 
 function toCurrentUserView(currentUser: CurrentUserResult): CurrentUserView {
   switch (currentUser.status) {
     case 'ok':
       return currentUser.view;
+    case 'signed_out':
+      throw sessionEnded();
     case 'not_found':
       // The session token was valid, but its account no longer is —
       // defensive only: `AuthSession.user` has `onDelete: Restrict`, so a

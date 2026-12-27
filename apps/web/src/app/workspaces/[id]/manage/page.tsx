@@ -665,7 +665,8 @@ export default function ManageWorkspacePage({ params }: { params: Promise<{ id: 
                 <option value="">Choose a user…</option>
                 {eligibleOrganisationMembers.map((member) => (
                   <option key={member.userId} value={member.userId}>
-                    {member.userDisplayName} ({member.userEmail})
+                    {member.userDisplayName}
+                    {member.userEmail !== null && ` (${member.userEmail})`}
                   </option>
                 ))}
               </select>

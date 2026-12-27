@@ -85,6 +85,9 @@ const schema = z.object({
   // when empty, same pattern as WITNESS_WEB_ORIGIN below.
   WITNESS_OIDC_REDIRECT_URI: z.string().optional().default(''),
   WITNESS_SESSION_TTL_MINUTES: z.coerce.number().int().min(1).default(480),
+  // How long an address that somebody took off their account is invited by
+  // nobody. Applies to addresses removed from then on.
+  WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
 
   // Application notifications use the same approved Brevo relay as Keycloak.
   // Credentials are optional in development so local tests do not need mail;
@@ -197,6 +200,7 @@ export interface WitnessConfig {
   readonly jwtAudience: string;
   readonly oidcRedirectUri: string;
   readonly sessionTtlMinutes: number;
+  readonly removedAddressQuarantineDays: number;
   readonly smtp: {
     readonly host: string;
     readonly port: number;
@@ -608,6 +612,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WitnessConfig 
         ? value.WITNESS_OIDC_REDIRECT_URI.trim()
         : `http://localhost:${value.WITNESS_API_PORT}/api/v1/auth/callback`,
     sessionTtlMinutes: value.WITNESS_SESSION_TTL_MINUTES,
+    removedAddressQuarantineDays: value.WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS,
     smtp: {
       host: value.KEYCLOAK_SMTP_HOST,
       port: value.KEYCLOAK_SMTP_PORT,

@@ -45,8 +45,9 @@ export class SessionAuthenticator {
         : sessionToken(request);
     if (token === null) return null;
 
-    const userId = await this.sessions.resolveUserId(token);
-    if (userId === null) return null;
+    const session = await this.sessions.resolveSession(token);
+    if (session.status !== 'valid') return null;
+    const { userId, sessionId } = session;
 
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -59,13 +60,16 @@ export class SessionAuthenticator {
     // technically valid.
     if (user === null || user.accountState !== 'active') return null;
 
-    const roles = await this.roleResolution.globalGrantTiers(userId);
+    const reach = await this.roleResolution.reachOf(userId, sessionId);
+    if (reach === null) return null;
+    const roles = await this.roleResolution.globalGrantTiers(userId, reach);
 
     return {
       subject: `user:${user.id}`,
       displayName: user.displayName,
       kind: 'human',
       roles,
+      sessionId,
     };
   }
 }

@@ -23,6 +23,11 @@ export interface Principal {
   /** `human` for a person; a service account authenticates as `system`. */
   readonly kind: 'human' | 'model' | 'system';
   readonly roles: readonly string[];
+  /**
+   * The session a request came with. What it may do is judged from the sign-in
+   * behind it, so an account named without one is allowed nothing.
+   */
+  readonly sessionId?: string;
 }
 
 export type Action =

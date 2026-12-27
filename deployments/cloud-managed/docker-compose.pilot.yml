@@ -213,6 +213,7 @@ services:
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-witness-api}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-witness-api}
       WITNESS_SESSION_TTL_MINUTES: ${WITNESS_SESSION_TTL_MINUTES:-480}
+      WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS: ${WITNESS_REMOVED_ADDRESS_QUARANTINE_DAYS:-90}
       # Application invitation mail shares the approved Keycloak/Brevo relay.
       # Secrets are supplied only through the operator environment.
       KEYCLOAK_SMTP_HOST: ${KEYCLOAK_SMTP_HOST:-smtp-relay.brevo.com}

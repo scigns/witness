@@ -168,6 +168,58 @@ export const updateOwnProfileRequestSchema = z.object({
 });
 export type UpdateOwnProfileRequest = z.infer<typeof updateOwnProfileRequestSchema>;
 
+// ─── Sign-ins ────────────────────────────────────────────────────────────────
+
+/** One way of signing in to the reader's own account. */
+export interface SignInView {
+  id: string;
+  /** `null` until it is next used, for one from before addresses were kept. */
+  email: string | null;
+  addedAt: string;
+  lastUsedAt: string | null;
+  /** The one the reader is signed in with now. */
+  current: boolean;
+  /** Whether the provider vouches for that address now, so that it can be used. */
+  emailConfirmed: boolean;
+  /** An organisation provided it, so it can never be called personal. */
+  institutional: boolean;
+  /** Theirs alone, they say. Only a sign-in like this can change the others. */
+  personal: boolean;
+  /** Where Witness writes to them. */
+  notified: boolean;
+}
+
+export interface SignInsView {
+  signIns: SignInView[];
+  /** Whether the reader proved who they are recently enough to change these. */
+  confirmed: boolean;
+  /** Whether one of the others is personal, so that only it can change these. */
+  readOnly: boolean;
+  /** Whether the one in use may be called personal as it is, or another is needed. */
+  mayConfirmPersonal: boolean;
+  /** Whether a work one may be added, with the one in use as the personal one. */
+  mayAddWork: boolean;
+}
+
+/** Which of the two will still be theirs, whoever employs them. */
+export const addSignInRequestSchema = z.object({ personal: z.enum(['new', 'current']) }).strict();
+export type AddSignInRequest = z.infer<typeof addSignInRequestSchema>;
+
+/** They alone control it: no employer can read its mailbox or reset its password. */
+export const confirmPersonalSignInRequestSchema = z
+  .object({ controlledByMeAlone: z.literal(true) })
+  .strict();
+
+/** Where Witness writes to: the address of one of the account's own sign-ins. */
+export const setNotificationAddressRequestSchema = z
+  .object({ signInId: z.string().uuid() })
+  .strict();
+export type SetNotificationAddressRequest = z.infer<typeof setNotificationAddressRequestSchema>;
+
+export interface AddSignInView {
+  redirectUrl: string;
+}
+
 // ─── Retention ───────────────────────────────────────────────────────────────
 
 export const RETAINED_TYPES = ['co_design_session', 'record'] as const;
@@ -1988,7 +2040,8 @@ export type WorkspaceTransitionRequest = z.infer<typeof workspaceTransitionReque
 
 export interface UserSummary {
   id: string;
-  email: string;
+  /** `null` once its owner has removed it from the account. The same everywhere below. */
+  email: string | null;
   displayName: string;
   accountState: AccountState;
   createdAt: string;
@@ -1999,7 +2052,7 @@ export interface OrganisationMembershipView {
   id: string;
   organisationId: string;
   userId: string;
-  userEmail: string;
+  userEmail: string | null;
   userDisplayName: string;
   userBio: string | null;
   state: MembershipState;
@@ -2062,7 +2115,7 @@ export interface OffboardingReview {
  */
 export interface OrganisationInvitationView {
   userId: string;
-  email: string;
+  email: string | null;
   displayName: string;
   accountState: AccountState;
   organisationId: string;
@@ -2082,7 +2135,7 @@ export interface WorkspaceMembershipView {
   id: string;
   workspaceId: string;
   userId: string;
-  userEmail: string;
+  userEmail: string | null;
   userDisplayName: string;
   userBio: string | null;
   /**
@@ -2128,7 +2181,7 @@ export interface RoleDefinition {
 export interface RoleAssignmentView {
   membershipId: string;
   userId: string;
-  userEmail: string;
+  userEmail: string | null;
   userDisplayName: string;
   role: WitnessRole | null;
   roleLabel: string | null;
@@ -2232,7 +2285,17 @@ export interface CurrentUserView {
   operatorAccess?: boolean;
   id: string;
   displayName: string;
+  /**
+   * Whether the sign-in in use may open what is private to the account. If it
+   * may not, either another one may, or the owner has yet to set one up, or
+   * this is the one and has no verified address separate from work now.
+   */
+  personalAccess:
+    'open' | 'use_personal_sign_in' | 'set_up_personal_sign_in' | 'verify_personal_address';
+  /** Where Witness writes to them. For a work sign-in beside a personal one, its own address. */
   email: string;
+  /** Every address this sign-in may answer for. An invitation to any of them is for them. */
+  addresses: string[];
   bio: string | null;
   accountState: AccountState;
   organisations: CurrentUserOrganisationView[];
@@ -3199,7 +3262,7 @@ export type RevokePlatformRoleRequest = z.infer<typeof revokePlatformRoleRequest
 export interface PlatformRoleAssignmentView {
   id: string;
   userId: string;
-  email: string;
+  email: string | null;
   displayName: string;
   accountState: string;
   oidcLinked: boolean;

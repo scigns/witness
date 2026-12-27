@@ -8,6 +8,10 @@ Witness password recovery is provider-native. The API redirects the user into Ke
 not the Witness API, generates the reset action email. Cloudflare Email Routing only receives and
 forwards mail after the sender has successfully submitted it.
 
+A reset email goes to the address of the Keycloak identity, not to the notification address a person
+chose in Witness. If they removed that sign-in from their account, the reset still works at Keycloak
+and opens nothing in Witness. See `IDENTITY_ENTRY_RUNBOOK.md`.
+
 ## Current production finding
 
 As of 2026-09-02, `hello@buildwithwitness.com` receives independently sent email correctly, but a

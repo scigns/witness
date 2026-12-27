@@ -22,6 +22,7 @@ import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import type { Principal } from '../authz/authorization.port.js';
 import type { RequestWithPrincipal } from '../authz/authorization.guard.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
+import { ONE_SIGN_IN, SESSION_ID } from '../../test/one-sign-in.js';
 import { KnowledgeGraphQueryController } from './knowledge-graph-query.controller.js';
 import type { KnowledgeGraphQueryService } from './knowledge-graph-query.service.js';
 
@@ -31,6 +32,7 @@ const USER = 'user-1';
 
 function fakePrismaWithWorkspaceRole(role: string): PrismaService {
   return {
+    ...ONE_SIGN_IN,
     roleAssignment: {
       findMany: async ({
         where,
@@ -52,7 +54,10 @@ function fakePrismaWithWorkspaceRole(role: string): PrismaService {
       findMany: async () => [{ workspaceId: WORKSPACE, state: 'active' }],
     },
     workspace: {
-      findUnique: async () => ({ organisationId: ORGANISATION }),
+      findUnique: async () => ({
+        organisationId: ORGANISATION,
+        organisation: { personalOwnerId: null },
+      }),
     },
   } as unknown as PrismaService;
 }
@@ -67,6 +72,7 @@ async function realAuthorization(role: string): Promise<PolicyEnforcementService
 
 const PRINCIPAL: Principal = {
   subject: `user:${USER}`,
+  sessionId: SESSION_ID,
   displayName: 'Test User',
   kind: 'human',
   roles: [],

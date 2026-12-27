@@ -167,7 +167,14 @@ export class PersonalExportService {
     const account = await tx.user.findUniqueOrThrow({ where: { id: userId } });
     const signIn = await tx.identityLink.findMany({
       where: { userId },
-      select: { provider: true, linkedAt: true, lastSignInAt: true },
+      select: {
+        provider: true,
+        email: true,
+        personal: true,
+        institutional: true,
+        linkedAt: true,
+        lastSignInAt: true,
+      },
     });
     const organisations = await tx.organisationMembership.findMany({
       where: { userId, organisation: institutional },

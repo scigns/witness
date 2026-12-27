@@ -38,7 +38,7 @@ type MembershipRow = {
   workspaceId: string;
   userId: string;
   state: string;
-  user: { email: string; displayName: string };
+  user: { email: string | null; displayName: string };
 };
 
 @Injectable()

@@ -22,6 +22,7 @@ import { PolicyEnforcementService } from './policy-enforcement.service.js';
 import { PolicyEngineService } from './policy-engine.service.js';
 import { RoleResolutionService } from './role-resolution.service.js';
 import type { PrismaService } from '../infrastructure/prisma.service.js';
+import { ONE_SIGN_IN, SESSION_ID } from '../../test/one-sign-in.js';
 
 const ORGANISATION_A = 'org-a';
 const ORGANISATION_B = 'org-b';
@@ -31,6 +32,7 @@ const ADMIN_USER = 'admin-1';
 /** A user holding exactly one organisation-scoped `billing_manager` `RoleAssignment` in Organisation A, in good standing. */
 function billingManagerPrisma(): PrismaService {
   return {
+    ...ONE_SIGN_IN,
     roleAssignment: {
       findMany: async ({
         where,
@@ -54,7 +56,7 @@ function billingManagerPrisma(): PrismaService {
           where.organisationId_userId.userId === BILLING_MANAGER_USER &&
           where.organisationId_userId.organisationId === ORGANISATION_A
         ) {
-          return { state: 'active' };
+          return { state: 'active', organisation: { personalOwnerId: null } };
         }
         return null;
       },
@@ -68,6 +70,7 @@ function billingManagerPrisma(): PrismaService {
 /** A user holding an organisation-scoped `admin` `RoleAssignment` in Organisation A — the superset regression check. */
 function adminPrisma(): PrismaService {
   return {
+    ...ONE_SIGN_IN,
     roleAssignment: {
       findMany: async ({
         where,
@@ -91,7 +94,7 @@ function adminPrisma(): PrismaService {
           where.organisationId_userId.userId === ADMIN_USER &&
           where.organisationId_userId.organisationId === ORGANISATION_A
         ) {
-          return { state: 'active' };
+          return { state: 'active', organisation: { personalOwnerId: null } };
         }
         return null;
       },
@@ -113,6 +116,7 @@ function adminPrisma(): PrismaService {
  */
 function platformAdminPrisma(): PrismaService {
   return {
+    ...ONE_SIGN_IN,
     roleAssignment: {
       findMany: async ({
         where,
@@ -154,6 +158,7 @@ function platformAdminPrisma(): PrismaService {
  */
 function platformBillingManagerPrisma(): PrismaService {
   return {
+    ...ONE_SIGN_IN,
     roleAssignment: {
       findMany: async ({
         where,
@@ -192,6 +197,7 @@ async function realService(prisma: PrismaService): Promise<PolicyEnforcementServ
 
 const BILLING_MANAGER_PRINCIPAL: Principal = {
   subject: `user:${BILLING_MANAGER_USER}`,
+  sessionId: SESSION_ID,
   displayName: 'Finance Officer',
   kind: 'human',
   roles: [],
@@ -199,6 +205,7 @@ const BILLING_MANAGER_PRINCIPAL: Principal = {
 
 const ADMIN_PRINCIPAL: Principal = {
   subject: `user:${ADMIN_USER}`,
+  sessionId: SESSION_ID,
   displayName: 'Org Admin',
   kind: 'human',
   roles: [],

@@ -239,7 +239,8 @@ export default function OrganisationPeoplePage({ params }: { params: Promise<{ i
                 <option value="">Choose a user…</option>
                 {eligibleUsers.map((candidate) => (
                   <option key={candidate.id} value={candidate.id}>
-                    {candidate.displayName} ({candidate.email})
+                    {candidate.displayName}
+                    {candidate.email !== null && ` (${candidate.email})`}
                   </option>
                 ))}
               </select>

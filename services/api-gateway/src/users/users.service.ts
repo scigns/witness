@@ -14,6 +14,7 @@ import { createUser, normaliseEmail, toUserId } from '@witness/domain';
 import type { CreateUserRequest, UserSummary } from '@witness/contracts';
 
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { assertMayOpenAccount, lockAddresses } from '../infrastructure/addresses.helper.js';
 import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import type { Principal } from '../authz/authorization.port.js';
@@ -68,6 +69,8 @@ export class UsersService {
     });
 
     await this.prisma.$transaction(async (tx) => {
+      await lockAddresses(tx, [email]);
+      await assertMayOpenAccount(tx, email);
       await tx.user.create({
         data: {
           id: outcome.user.id,
@@ -95,7 +98,7 @@ export class UsersService {
 
 function toSummary(row: {
   id: string;
-  email: string;
+  email: string | null;
   displayName: string;
   accountState: string;
   createdAt: Date;

@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { PrismaService } from '../infrastructure/prisma.service.js';
 import { RoleResolutionService } from './role-resolution.service.js';
+import { REACHES_ALL } from '../../test/one-sign-in.js';
 
 const USER_1 = 'user-1';
 const ORG_1 = 'org-1';
@@ -63,14 +64,20 @@ function fakePrisma(options: {
         const m = organisationMemberships.find(
           (om) => om.organisationId === where.organisationId_userId.organisationId,
         );
-        return m === undefined ? null : { state: m.state };
+        return m === undefined
+          ? null
+          : { state: m.state, identityLinkId: null, organisation: { personalOwnerId: null } };
       },
       // `globalGrantTiers` batches its good-standing check rather than asking
       // per assignment, so the double needs both shapes.
       findMany: async ({ where }: { where: { organisationId: { in: string[] } } }) =>
         organisationMemberships
           .filter((om) => where.organisationId.in.includes(om.organisationId))
-          .map((om) => ({ organisationId: om.organisationId, state: om.state })),
+          .map((om) => ({
+            organisationId: om.organisationId,
+            state: om.state,
+            organisation: { personalOwnerId: null },
+          })),
     },
     workspaceMembership: {
       findUnique: async ({
@@ -92,6 +99,7 @@ function fakePrisma(options: {
             ...directRow(wm),
             workspace: {
               organisation: {
+                personalOwnerId: null,
                 memberships: organisationMemberships.filter(
                   (om) =>
                     om.organisationId ===
@@ -104,7 +112,9 @@ function fakePrisma(options: {
     workspace: {
       findUnique: async ({ where }: { where: { id: string } }) => {
         const w = workspaces.find((ws) => ws.id === where.id);
-        return w === undefined ? null : { organisationId: w.organisationId };
+        return w === undefined
+          ? null
+          : { organisationId: w.organisationId, organisation: { personalOwnerId: null } };
       },
     },
   };
@@ -120,10 +130,14 @@ describe('RoleResolutionService.scopedGrantTiers — organisation scope', () => 
     });
     const service = new RoleResolutionService(prisma);
 
-    const tiers = await service.scopedGrantTiers(USER_1, {
-      type: 'organisation',
-      organisationId: ORG_1,
-    });
+    const tiers = await service.scopedGrantTiers(
+      USER_1,
+      {
+        type: 'organisation',
+        organisationId: ORG_1,
+      },
+      REACHES_ALL,
+    );
 
     expect(tiers).toEqual(['admin']);
   });
@@ -138,10 +152,14 @@ describe('RoleResolutionService.scopedGrantTiers — organisation scope', () => 
     });
     const service = new RoleResolutionService(prisma);
 
-    const tiers = await service.scopedGrantTiers(USER_1, {
-      type: 'organisation',
-      organisationId: ORG_2,
-    });
+    const tiers = await service.scopedGrantTiers(
+      USER_1,
+      {
+        type: 'organisation',
+        organisationId: ORG_2,
+      },
+      REACHES_ALL,
+    );
 
     expect(tiers).toEqual([]);
   });
@@ -153,10 +171,14 @@ describe('RoleResolutionService.scopedGrantTiers — organisation scope', () => 
     });
     const service = new RoleResolutionService(prisma);
 
-    const tiers = await service.scopedGrantTiers(USER_1, {
-      type: 'organisation',
-      organisationId: ORG_1,
-    });
+    const tiers = await service.scopedGrantTiers(
+      USER_1,
+      {
+        type: 'organisation',
+        organisationId: ORG_1,
+      },
+      REACHES_ALL,
+    );
 
     expect(tiers).toEqual([]);
   });
@@ -168,10 +190,14 @@ describe('RoleResolutionService.scopedGrantTiers — organisation scope', () => 
     });
     const service = new RoleResolutionService(prisma);
 
-    const tiers = await service.scopedGrantTiers(USER_1, {
-      type: 'organisation',
-      organisationId: ORG_1,
-    });
+    const tiers = await service.scopedGrantTiers(
+      USER_1,
+      {
+        type: 'organisation',
+        organisationId: ORG_1,
+      },
+      REACHES_ALL,
+    );
 
     expect(tiers).toEqual([]);
   });
@@ -186,10 +212,14 @@ describe('RoleResolutionService.scopedGrantTiers — workspace scope', () => {
     });
     const service = new RoleResolutionService(prisma);
 
-    const tiers = await service.scopedGrantTiers(USER_1, {
-      type: 'workspace',
-      workspaceId: WORKSPACE_1,
-    });
+    const tiers = await service.scopedGrantTiers(
+      USER_1,
+      {
+        type: 'workspace',
+        workspaceId: WORKSPACE_1,
+      },
+      REACHES_ALL,
+    );
 
     expect(tiers).toEqual(['reviewer']);
   });
@@ -202,10 +232,14 @@ describe('RoleResolutionService.scopedGrantTiers — workspace scope', () => {
     });
     const service = new RoleResolutionService(prisma);
 
-    const tiers = await service.scopedGrantTiers(USER_1, {
-      type: 'workspace',
-      workspaceId: WORKSPACE_1,
-    });
+    const tiers = await service.scopedGrantTiers(
+      USER_1,
+      {
+        type: 'workspace',
+        workspaceId: WORKSPACE_1,
+      },
+      REACHES_ALL,
+    );
 
     expect(tiers).toEqual(['admin']);
   });
@@ -218,10 +252,14 @@ describe('RoleResolutionService.scopedGrantTiers — workspace scope', () => {
     });
     const service = new RoleResolutionService(prisma);
 
-    const tiers = await service.scopedGrantTiers(USER_1, {
-      type: 'workspace',
-      workspaceId: WORKSPACE_2,
-    });
+    const tiers = await service.scopedGrantTiers(
+      USER_1,
+      {
+        type: 'workspace',
+        workspaceId: WORKSPACE_2,
+      },
+      REACHES_ALL,
+    );
 
     expect(tiers).toEqual([]);
   });
@@ -240,10 +278,14 @@ describe('RoleResolutionService.scopedGrantTiers — workspace scope', () => {
     });
     const service = new RoleResolutionService(prisma);
 
-    const tiers = await service.scopedGrantTiers(USER_1, {
-      type: 'workspace',
-      workspaceId: WORKSPACE_2,
-    });
+    const tiers = await service.scopedGrantTiers(
+      USER_1,
+      {
+        type: 'workspace',
+        workspaceId: WORKSPACE_2,
+      },
+      REACHES_ALL,
+    );
 
     expect(tiers).toEqual([]);
   });
@@ -260,10 +302,14 @@ describe('RoleResolutionService.scopedGrantTiers — workspace scope', () => {
     });
     const service = new RoleResolutionService(prisma);
 
-    const tiers = await service.scopedGrantTiers(USER_1, {
-      type: 'workspace',
-      workspaceId: WORKSPACE_1,
-    });
+    const tiers = await service.scopedGrantTiers(
+      USER_1,
+      {
+        type: 'workspace',
+        workspaceId: WORKSPACE_1,
+      },
+      REACHES_ALL,
+    );
 
     expect(new Set(tiers)).toEqual(new Set(['reviewer', 'contributor']));
   });
@@ -272,10 +318,14 @@ describe('RoleResolutionService.scopedGrantTiers — workspace scope', () => {
     const prisma = fakePrisma({ workspaces: [] });
     const service = new RoleResolutionService(prisma);
 
-    const tiers = await service.scopedGrantTiers(USER_1, {
-      type: 'workspace',
-      workspaceId: 'ghost',
-    });
+    const tiers = await service.scopedGrantTiers(
+      USER_1,
+      {
+        type: 'workspace',
+        workspaceId: 'ghost',
+      },
+      REACHES_ALL,
+    );
 
     expect(tiers).toEqual([]);
   });
@@ -289,7 +339,7 @@ describe('globalGrantTiers', () => {
     });
     const service = new RoleResolutionService(prisma);
 
-    expect(await service.globalGrantTiers(USER_1)).not.toContain('admin');
+    expect(await service.globalGrantTiers(USER_1, REACHES_ALL)).not.toContain('admin');
   });
 
   it('a platform-scope admin assignment grants the global admin tier — organisation:create and user:create become reachable', async () => {
@@ -298,7 +348,7 @@ describe('globalGrantTiers', () => {
     });
     const service = new RoleResolutionService(prisma);
 
-    expect(await service.globalGrantTiers(USER_1)).toEqual(['admin']);
+    expect(await service.globalGrantTiers(USER_1, REACHES_ALL)).toEqual(['admin']);
   });
 
   it('a platform-scope admin assignment needs no backing membership — there is no scope to hold membership in', async () => {
@@ -309,7 +359,7 @@ describe('globalGrantTiers', () => {
     });
     const service = new RoleResolutionService(prisma);
 
-    expect(await service.globalGrantTiers(USER_1)).toEqual(['admin']);
+    expect(await service.globalGrantTiers(USER_1, REACHES_ALL)).toEqual(['admin']);
   });
 
   it('counts an admin assignment as reader, so an organisation administrator is not locked out of the membership-filtered lists', async () => {
@@ -324,7 +374,7 @@ describe('globalGrantTiers', () => {
     });
     const service = new RoleResolutionService(prisma);
 
-    expect(await service.globalGrantTiers(USER_1)).toEqual(['reader']);
+    expect(await service.globalGrantTiers(USER_1, REACHES_ALL)).toEqual(['reader']);
   });
 
   it('ATTACK — an admin assignment with no backing membership in good standing grants nothing globally', async () => {
@@ -334,14 +384,14 @@ describe('globalGrantTiers', () => {
     });
     const service = new RoleResolutionService(prisma);
 
-    expect(await service.globalGrantTiers(USER_1)).toEqual([]);
+    expect(await service.globalGrantTiers(USER_1, REACHES_ALL)).toEqual([]);
   });
 
   it('a user with no role assignments anywhere holds no global tier', async () => {
     const prisma = fakePrisma({ roleAssignments: [], organisationMemberships: [] });
     const service = new RoleResolutionService(prisma);
 
-    expect(await service.globalGrantTiers(USER_1)).toEqual([]);
+    expect(await service.globalGrantTiers(USER_1, REACHES_ALL)).toEqual([]);
   });
 });
 
@@ -357,14 +407,14 @@ describe('RoleResolutionService — time-limited workspace membership', () => {
 
   it('grants the role until the end date', async () => {
     const service = withEndDate(new Date(Date.now() + 60_000));
-    expect(await service.scopedGrantTiers(USER_1, scope)).toEqual(['reviewer']);
-    expect(await service.globalGrantTiers(USER_1)).toEqual(['reviewer']);
+    expect(await service.scopedGrantTiers(USER_1, scope, REACHES_ALL)).toEqual(['reviewer']);
+    expect(await service.globalGrantTiers(USER_1, REACHES_ALL)).toEqual(['reviewer']);
   });
 
   it('ATTACK — grants nothing once it has passed, though the row still says active', async () => {
     const service = withEndDate(new Date(Date.now() - 1));
-    expect(await service.scopedGrantTiers(USER_1, scope)).toEqual([]);
-    expect(await service.globalGrantTiers(USER_1)).toEqual([]);
+    expect(await service.scopedGrantTiers(USER_1, scope, REACHES_ALL)).toEqual([]);
+    expect(await service.globalGrantTiers(USER_1, REACHES_ALL)).toEqual([]);
   });
 });
 
@@ -388,30 +438,42 @@ describe('RoleResolutionService — a direct restriction overrides an inherited 
     ['revoked', { state: 'revoked' }],
     ['expired', { state: 'active', expiresAt: PAST }],
   ])('ATTACK — %s closes the workspace even to an organisation administrator', async (_n, m) => {
-    expect(await withDirect([m]).scopedGrantTiers(USER_1, scope)).toEqual([]);
+    expect(await withDirect([m]).scopedGrantTiers(USER_1, scope, REACHES_ALL)).toEqual([]);
   });
 
   it('leaves the organisation scope itself untouched', async () => {
     const service = withDirect([{ state: 'revoked' }]);
     expect(
-      await service.scopedGrantTiers(USER_1, { type: 'organisation', organisationId: ORG_1 }),
+      await service.scopedGrantTiers(
+        USER_1,
+        { type: 'organisation', organisationId: ORG_1 },
+        REACHES_ALL,
+      ),
     ).toEqual(['admin']);
   });
 
   it('no direct membership is not a restriction, and a usable one combines both roles', async () => {
-    expect(await withDirect([]).scopedGrantTiers(USER_1, scope)).toEqual(['admin']);
+    expect(await withDirect([]).scopedGrantTiers(USER_1, scope, REACHES_ALL)).toEqual(['admin']);
     expect(
-      (await withDirect([{ state: 'active' }]).scopedGrantTiers(USER_1, scope)).sort(),
+      (await withDirect([{ state: 'active' }]).scopedGrantTiers(USER_1, scope, REACHES_ALL)).sort(),
     ).toEqual(['admin', 'reviewer']);
   });
 
   it('ATTACK — a workspace named beside an organisation it does not belong to grants nothing', async () => {
     const service = withDirect([]);
     expect(
-      await service.scopedGrantTiers(USER_1, { ...scope, withinOrganisationId: ORG_2 }),
+      await service.scopedGrantTiers(
+        USER_1,
+        { ...scope, withinOrganisationId: ORG_2 },
+        REACHES_ALL,
+      ),
     ).toEqual([]);
     expect(
-      await service.scopedGrantTiers(USER_1, { ...scope, withinOrganisationId: ORG_1 }),
+      await service.scopedGrantTiers(
+        USER_1,
+        { ...scope, withinOrganisationId: ORG_1 },
+        REACHES_ALL,
+      ),
     ).toEqual(['admin']);
   });
 });
@@ -427,8 +489,12 @@ describe('RoleResolutionService — access derived from an organisation membersh
       }),
     );
     return Promise.all([
-      service.scopedGrantTiers(USER_1, { type: 'workspace', workspaceId: WORKSPACE_1 }),
-      service.globalGrantTiers(USER_1),
+      service.scopedGrantTiers(
+        USER_1,
+        { type: 'workspace', workspaceId: WORKSPACE_1 },
+        REACHES_ALL,
+      ),
+      service.globalGrantTiers(USER_1, REACHES_ALL),
     ]);
   };
 

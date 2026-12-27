@@ -85,7 +85,7 @@ export class PlatformRolesService {
           actor,
           metadata: {
             targetUserId: user.id,
-            targetEmail: user.email,
+            targetEmail: request.email,
             role: request.role,
             previousState: 'absent',
             resultingState: 'active',
@@ -148,7 +148,7 @@ export class PlatformRolesService {
           actor,
           metadata: {
             targetUserId: existing.userId,
-            targetEmail: existing.user.email,
+            targetEmail: existing.user.email ?? '',
             role: existing.role,
             previousState: 'active',
             resultingState: 'absent',
@@ -169,7 +169,7 @@ type PlatformRow = {
   updatedAt: Date;
   user: {
     id: string;
-    email: string;
+    email: string | null;
     displayName: string;
     accountState: string;
     identityLinks: { id: string }[];

@@ -321,7 +321,8 @@ async function membersOf(
     where,
     select: { id: true, userId: true, role: true, createdAt: true },
   });
-  return memberships.map(({ user, ...membership }) => ({
+  // Which sign-in it was given to is between the person and Witness.
+  return memberships.map(({ user, identityLinkId: _identityLinkId, ...membership }) => ({
     ...membership,
     ...user,
     roles: roles

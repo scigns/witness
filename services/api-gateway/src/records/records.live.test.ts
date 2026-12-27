@@ -18,6 +18,8 @@ import type { CreateRecordRequest } from '@witness/contracts';
 import type { Principal } from '../authz/authorization.port.js';
 import { RoleResolutionService } from '../authz/role-resolution.service.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
+import { WHOLE_ACCOUNT } from '../infrastructure/sign-in-reach.helper.js';
+import { endSignIns, liveSession } from '../../test/live-session.js';
 import { WorkspacesService } from '../workspaces/workspaces.service.js';
 import { RecordsService } from './records.service.js';
 
@@ -62,14 +64,14 @@ describe.skipIf(prisma === null)('records are workspace-scoped (live PostgreSQL)
   const membershipA = randomUUID();
   const recordIds: string[] = [];
 
-  const principal: Principal = {
+  let principal: Principal = {
     subject: `user:${userId}`,
     displayName: `Records Live ${userId}`,
     kind: 'human',
     roles: [],
   };
   const tiersIn = (workspaceId: string) =>
-    roles.scopedGrantTiers(userId, { type: 'workspace', workspaceId });
+    roles.scopedGrantTiers(userId, { type: 'workspace', workspaceId }, WHOLE_ACCOUNT);
 
   beforeAll(async () => {
     await db.organisation.createMany({
@@ -92,6 +94,8 @@ describe.skipIf(prisma === null)('records are workspace-scoped (live PostgreSQL)
         accountState: 'active',
       },
     });
+    const { sessionId } = await liveSession(db, userId);
+    principal = { ...principal, sessionId };
     await db.organisationMembership.createMany({
       data: [orgA, orgB].map((organisationId) => ({
         id: randomUUID(),
@@ -130,6 +134,7 @@ describe.skipIf(prisma === null)('records are workspace-scoped (live PostgreSQL)
     await db.organisationMembership.deleteMany({ where: { userId } });
     await db.workspace.deleteMany({ where: { id: { in: [workspaceA, workspaceB] } } });
     await db.organisation.deleteMany({ where: { id: { in: [orgA, orgB] } } });
+    await endSignIns(db, [userId]);
     await db.user.delete({ where: { id: userId } });
     await db.$disconnect();
   });
