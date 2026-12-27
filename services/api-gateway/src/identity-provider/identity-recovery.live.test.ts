@@ -236,9 +236,11 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     ids[name] = found!.id;
   }
   async function invite(name: string): Promise<void> {
-    const db = connect(live);
+    // Closed again, or by the end there are more than the server lets in.
+    const db = new PrismaClient({ datasourceUrl: at(live), log: [] });
     const data = { id: randomUUID(), email: mail(name), displayName: name };
     await db.user.create({ data: { ...data, accountState: 'invited' } });
+    await db.$disconnect();
   }
 
   const answer = (path: string, init: RequestInit = {}) =>
