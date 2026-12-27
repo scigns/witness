@@ -696,8 +696,8 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
        VALUES (${id('a2')}, repeat('a', 64), repeat('b', 64), now())`,
       `UPDATE witness_user SET notification_email = 'admin@home.example' WHERE id = ${id('a1')}`,
       `UPDATE identity_provider_state SET binding = ${id('f6')}, rules = repeat('d', 64), settled = true`,
-      `INSERT INTO provider_identity (id, enabled, removed, second_factors, second_factor_required, changed_at)
-       VALUES ('someone', false, false, '{otp:aa,otp:bb}', true, now())`,
+      `INSERT INTO provider_identity (id, enabled, removed, second_factors, second_factor_required, unsettled, changed_at)
+       VALUES ('someone', false, false, '{otp:aa,otp:bb}', true, true, now())`,
       `INSERT INTO identity_backup (id, sha256) VALUES (${id('f7')}, repeat('c', 64))`,
     ]);
     const journal = await db.securityJournalEntry.findMany({ select: { body: true } });
@@ -737,7 +737,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       `(SELECT notification_withheld_at IS NOT NULL FROM witness_user WHERE id = ${id('a1')})`,
       `(SELECT email IS DISTINCT FROM 'ana@agency.example' FROM witness_user WHERE id = ${id('a2')})`,
       `(SELECT binding = ${id('f6')} AND rules = repeat('d', 64) AND NOT settled FROM identity_provider_state)`,
-      `(SELECT NOT enabled AND second_factors = '{otp:aa,otp:bb}' AND second_factor_required FROM provider_identity WHERE id = 'someone')`,
+      `(SELECT NOT enabled AND second_factors = '{otp:aa,otp:bb}' AND second_factor_required AND unsettled FROM provider_identity WHERE id = 'someone')`,
       `(SELECT sha256 = repeat('c', 64) FROM identity_backup WHERE id = ${id('f7')})`,
     ]) {
       expect(await holds(what), what).toBe(true);

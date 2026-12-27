@@ -71,6 +71,7 @@ export const DETAIL = {
     address_hash: maybe,
     second_factors: z.array(text),
     second_factor_required: z.boolean(),
+    unsettled: z.boolean(),
     changed_at: at,
   }),
   identity_backup: z.object({ sha256: text, taken_at: at }),
@@ -234,6 +235,7 @@ export async function importProvider(tx: Tx, changes: Changes, lastSegment: numb
       addressHash: detail.address_hash,
       secondFactors: detail.second_factors,
       secondFactorRequired: detail.second_factor_required,
+      unsettled: detail.unsettled,
       changedAt: new Date(detail.changed_at),
     };
     await tx.providerIdentity.upsert({ where: { id }, create: { id, ...data }, update: data });

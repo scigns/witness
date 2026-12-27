@@ -80,7 +80,7 @@ function oneTimeCode(secret: string): string {
 }
 
 /** All that Keycloak tells its administrator when its database refuses something. */
-const REFUSED = /: (400|500) /u;
+const REFUSED = /: (400|409|500) /u;
 
 /** Made for each run, and good for nothing else. */
 const newPassword = () => `Aa1-${randomUUID()}`;
@@ -100,7 +100,11 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
   const provider = `witness_idp_${run}`;
   const [keycloakRole, serviceRole] = [`idp_owner_${run}`, `idp_service_${run}`];
   /** Witness's own, and what it becomes when that is recovered. */
-  const [first, second] = [`witness_id_a_${run}`, `witness_id_b_${run}`];
+  const [first, second, third] = [
+    `witness_id_a_${run}`,
+    `witness_id_b_${run}`,
+    `witness_id_c_${run}`,
+  ];
   const [signingKey, keepersKey] = [newKey(), newKey()];
   const [certificate, privateKey] = [join(folder, 'backup.crt'), join(folder, 'backup.key')];
   const mailbox = new Mailbox();
@@ -108,10 +112,15 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
   const running: ChildProcess[] = [];
   const ADMIN = { username: 'first-administrator', password: newPassword() };
   const SECOND = { username: 'second-administrator', password: newPassword() };
+  const THIRD = { username: 'third-administrator', password: newPassword() };
 
   let keycloak: Keycloak;
   let admin: AdminApi;
-  let api: { base: string; stop: () => Promise<void>; said: () => string };
+  let api: {
+    base: string;
+    stop: (signal?: NodeJS.Signals) => Promise<void>;
+    said: () => string;
+  };
   let live = first;
 
   const at = (name: string, role?: string) => {
@@ -193,10 +202,10 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     server.stdout.on('data', (chunk: Buffer) => (said += chunk.toString()));
     server.stderr.on('data', (chunk: Buffer) => (said += chunk.toString()));
     const base = `http://127.0.0.1:${port}`;
-    const stop = async () => {
+    const stop = async (signal?: NodeJS.Signals) => {
       if (server.exitCode !== null || server.signalCode !== null) return;
       const ended = new Promise((resolve) => server.once('exit', resolve));
-      server.kill();
+      server.kill(signal);
       await ended;
     };
     api = { base, stop, said: () => said };
@@ -343,10 +352,37 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
       live,
       `SELECT enabled, cardinality(second_factors) AS factors, second_factor_required AS required
        FROM provider_identity, security_journal_state WHERE provider_identity.id = '${ids[name]}'
-         AND archived_sequence = sequence`,
+         AND archived_sequence = sequence AND NOT unsettled`,
     );
     return row;
   }
+
+  /** Witness's own database, from its backup and the archive. The service is stopped. */
+  function recoverWitness(name: string): void {
+    live = name;
+    succeeded(command('restore.sh', [witnessDump]));
+    // Recovered itself first, or nothing can be said of the other.
+    expect(command('recover-identity.js').ok).toBe(false);
+    const then = new Date(Date.now() - 30 * 60_000);
+    for (const file of readdirSync(join(archive, ENVIRONMENT))) {
+      utimesSync(join(archive, ENVIRONMENT, file), then, then);
+    }
+    command('checkpoint-archive.js', ['--retention-days', '30', '--service-stopped'], {
+      WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: '',
+      WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: publicOf(signingKey),
+      WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY: keepersKey,
+    });
+    succeeded(command('recover-database.js'));
+  }
+  const loseArchive = () => {
+    renameSync(archive, `${archive}-away`);
+    writeFileSync(archive, '');
+  };
+  const findArchive = () => {
+    rmSync(archive);
+    renameSync(`${archive}-away`, archive);
+  };
+  const tellToSetUpAFactor = { requiredActions: ['CONFIGURE_TOTP'] };
 
   const isAllHeard = async () =>
     (await sql(provider, 'SELECT 1 FROM witness_identity.change')).length === 0;
@@ -362,7 +398,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
   beforeAll(async () => {
     await onServer(`CREATE ROLE "${keycloakRole}" LOGIN PASSWORD 'only-for-tests'`);
     await onServer(`CREATE DATABASE "${provider}" OWNER "${keycloakRole}"`);
-    for (const name of [first, second]) await onServer(`CREATE DATABASE "${name}"`);
+    for (const name of [first, second, third]) await onServer(`CREATE DATABASE "${name}"`);
     for (const [name, days] of [
       ['backup', '30'],
       ['other', '30'],
@@ -566,7 +602,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     await removeFactors('jo');
     await addFactor('jo', 'jos-other-secret');
     await addFactor('ivan', 'ivans-secret');
-    await change('kim', { requiredActions: ['CONFIGURE_TOTP'] });
+    await change('kim', tellToSetUpAFactor);
     await until(async () => (await heardOf('hana'))?.factors === 0);
     await until(async () => (await heardOf('ivan'))?.factors === 1);
     await until(async () => (await heardOf('kim'))?.required === true);
@@ -605,8 +641,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     await register('lou');
     const ofLou = () => admin('GET', `/users/${ids['lou']}`);
     await until(async () => (await heardOf('lou'))?.enabled === true);
-    renameSync(archive, `${archive}-away`);
-    writeFileSync(archive, '');
+    loseArchive();
     try {
       await expect(change('lou', { enabled: false })).rejects.toThrow(REFUSED);
       await expect(admin('DELETE', `/users/${ids['lou']}`)).rejects.toThrow(REFUSED);
@@ -617,38 +652,29 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
         `SELECT enabled FROM provider_identity WHERE id = '${ids['lou']}'`,
       );
       expect(row).toEqual({ enabled: false });
-      // Once it has been so for a minute, nothing else changes there that would be lost.
-      await sql(
-        provider,
-        `UPDATE witness_identity.change SET at = at - interval '2 minutes' RETURNING 1`,
-      );
-      await sql(
-        provider,
-        `INSERT INTO witness_identity.change (id, at) VALUES ('${ids['lou']}', now() - interval '2 minutes') RETURNING 1`,
-      );
-      for (const what of [
-        { requiredActions: ['CONFIGURE_TOTP'] },
-        { email: mail('lou', 'new.example') },
-      ]) {
-        await expect(change('lou', what)).rejects.toThrow(REFUSED);
-      }
-      await expect(removeFactors('finn')).rejects.toThrow(REFUSED);
-      await expect(
-        admin('PUT', '/authentication/required-actions/CONFIGURE_TOTP', {
-          ...{ alias: 'CONFIGURE_TOTP', name: 'Configure OTP', providerId: 'CONFIGURE_TOTP' },
-          ...{ enabled: false, defaultAction: false, priority: 10, config: {} },
-        }),
-      ).rejects.toThrow(REFUSED);
+      // Nor may anything else change there that a loss of this host would hide.
+      await Promise.all([
+        expect(change('hana', tellToSetUpAFactor)).rejects.toThrow(REFUSED),
+        expect(change('kim', { email: mail('kim', 'new.example') })).rejects.toThrow(REFUSED),
+        expect(removeFactors('finn')).rejects.toThrow(REFUSED),
+        expect(addFactor('ana', 'anas-secret')).rejects.toThrow(REFUSED),
+        expect(admin('PUT', '', { passwordPolicy: 'length(8)' })).rejects.toThrow(REFUSED),
+      ]);
     } finally {
-      rmSync(archive);
-      renameSync(`${archive}-away`, archive);
+      findArchive();
     }
     await until(async () => {
       await change('lou', { enabled: false }).catch(() => undefined);
       return ((await ofLou()) as { enabled: boolean }).enabled === false;
     });
     expect(await heardOf('lou')).toMatchObject({ enabled: false });
+    // What was refused is as it was, and known to be.
     await until(isAllHeard);
+    for (const name of ['hana', 'kim', 'finn', 'ana']) {
+      await until(async () => (await heardOf(name))?.enabled === true);
+    }
+    expect(await heardOf('finn')).toMatchObject({ factors: 1 });
+    expect(await heardOf('ana')).toMatchObject({ factors: 0 });
   }, 120_000);
 
   it('closes while a reset link would get anybody past a second factor', async () => {
@@ -706,21 +732,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     await api.stop();
     // Nobody hears of it now.
     await expect(change('ana', { enabled: false })).rejects.toThrow(REFUSED);
-    live = second;
-    succeeded(command('restore.sh', [witnessDump]));
-
-    // Recovered itself first, or nothing can be said of the other.
-    expect(command('recover-identity.js').ok).toBe(false);
-    const then = new Date(Date.now() - 30 * 60_000);
-    for (const file of readdirSync(join(archive, ENVIRONMENT))) {
-      utimesSync(join(archive, ENVIRONMENT, file), then, then);
-    }
-    command('checkpoint-archive.js', ['--retention-days', '30', '--service-stopped'], {
-      WITNESS_SECURITY_ARCHIVE_SIGNING_KEY: '',
-      WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: publicOf(signingKey),
-      WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY: keepersKey,
-    });
-    succeeded(command('recover-database.js'));
+    recoverWitness(second);
     await startApi();
     expect(await isClosed()).toBe(true);
     expect(api.said()).toMatch(/not reconciled/u);
@@ -855,6 +867,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
       secondFactorsMissing: 2,
       // Hana's, and the one that Jo replaced.
       secondFactorsRevoked: 2,
+      unsettled: 0,
       signInRulesDiffer: false,
       credentialsSetAside: expect.any(Number),
       // Eve's.
@@ -1036,4 +1049,135 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     const refused = await signIn('ana', { password: 'Third-Password-3' });
     expect(refused).toMatchObject({ cookie: undefined, refused: 'sign_in_closed' });
   }, 120_000);
+
+  it('lets nobody in where the rules were lost, until an administrator has seen to them', async () => {
+    await api.stop();
+    await keycloak.stop();
+    keycloak.makeAdministrator(jdbc(provider), THIRD.username, THIRD.password);
+    await keycloak.start(jdbc(provider));
+    await startApi();
+    admin = await keycloak.admin(THIRD.username, THIRD.password);
+    for (const path of ['login', 'forgot-password', 'register']) {
+      const page = await keycloak.browser().open(await begin(path));
+      expect(page.left).toBeNull();
+      expect(page.text).not.toMatch(/<form/u);
+    }
+    expect(command('recover-identity.js').said).toMatch(/Stop Keycloak first/u);
+
+    // The rules ask everybody for a second factor since. Only for these tests, not any more.
+    await admin('PUT', '/authentication/required-actions/CONFIGURE_TOTP', {
+      ...{ alias: 'CONFIGURE_TOTP', name: 'Configure OTP', providerId: 'CONFIGURE_TOTP' },
+      ...{ enabled: true, defaultAction: false, priority: 10, config: {} },
+    });
+    await admin('PUT', '', { enabled: true });
+    for (const name of ['mia', 'ned', 'ola', 'pia', 'quin', 'rae', 'sol', 'tess']) {
+      await register(name);
+      await invite(name);
+      const { cookie, refused, shown } = await signIn(name);
+      expect({ name, refused, shown }).toEqual({ name, refused: null, shown: undefined });
+      before[name] = String(await accountOf(cookie));
+    }
+    for (const name of ['mia', 'ned', 'rae']) await addFactor(name, `${name}s-secret`);
+    await until(isAllHeard);
+    for (const name of ['mia', 'ned', 'rae']) {
+      await until(async () => (await heardOf(name))?.factors === 1);
+    }
+    succeeded(command('identity-backup.sh', [backups]));
+  }, 180_000);
+
+  it('knows of each change that was under way when the host was lost, and of none that was refused', async () => {
+    // From here the archive hears that something is about to change, and never what came of it.
+    await sql(
+      provider,
+      `DO $$ BEGIN REVOKE EXECUTE ON FUNCTION witness_identity.changes() FROM "${serviceRole}"; END $$`,
+    );
+    await removeFactors('mia');
+    await removeFactors('ned');
+    await addFactor('ned', 'neds-other-secret');
+    await addFactor('ola', 'olas-secret');
+    await change('pia', { email: mail('pia', 'new.example') });
+    await change('quin', tellToSetUpAFactor);
+    await admin('PUT', '', { passwordPolicy: 'length(12)' });
+    expect(await admin('GET', `/users/${ids['pia']}`)).toMatchObject({
+      email: mail('pia', 'new.example'),
+    });
+
+    // Then the archive cannot be reached either, and Keycloak changes nothing more.
+    loseArchive();
+    await Promise.all([
+      expect(removeFactors('rae')).rejects.toThrow(REFUSED),
+      expect(change('sol', { email: mail('sol', 'new.example') })).rejects.toThrow(REFUSED),
+    ]);
+    // One more is waiting when the power goes. Nothing is shut down in order.
+    const waiting = change('tess', tellToSetUpAFactor).catch(() => 'cut off');
+    await pause(1500);
+    await Promise.all([api.stop('SIGKILL'), keycloak.kill()]);
+    expect(await waiting).toBe('cut off');
+    findArchive();
+
+    recoverWitness(third);
+    const unsettled = await sql<{ id: string }>(
+      live,
+      'SELECT id FROM provider_identity WHERE unsettled',
+    );
+    const changing = ['mia', 'ned', 'ola', 'pia', 'quin'];
+    expect(unsettled.map(({ id }) => id).sort()).toEqual(changing.map((name) => ids[name]).sort());
+    expect(await sql(live, 'SELECT rules FROM identity_provider_state')).toEqual([{ rules: null }]);
+  }, 180_000);
+
+  it('locks whoever’s last state is not known, and nobody else, and keeps the rest as it was', async () => {
+    // Whatever PostgreSQL was still doing for the Keycloak that is gone.
+    await until(
+      async () =>
+        (await onServer(`SELECT 1 FROM pg_stat_activity WHERE usename = '${keycloakRole}'`))
+          .length === 0,
+    );
+    succeeded(command('identity-restore.sh', [latestBackup(), privateKey]));
+    const recovered = command('recover-identity.js');
+    succeeded(recovered);
+    expect(JSON.parse(recovered.out)).toMatchObject({
+      ...{ copy: 'restored', unsettled: 5, signInRulesDiffer: true },
+      ...{ secondFactorsMissing: 0, secondFactorsRevoked: 0, addressesInDoubt: 0, unheard: 0 },
+    });
+    const FOURTH = { username: 'fourth-administrator', password: newPassword() };
+    keycloak.makeAdministrator(jdbc(provider), FOURTH.username, FOURTH.password);
+    await keycloak.start(jdbc(provider));
+    await startApi();
+    admin = await keycloak.admin(FOURTH.username, FOURTH.password);
+    expect((await keycloak.browser().open(await begin())).text).not.toMatch(/<form/u);
+    await admin('PUT', '', { enabled: true });
+
+    const sentBefore = mailbox.messages.length;
+    for (const name of ['mia', 'ned', 'ola', 'pia', 'quin']) {
+      // The address stays taken, so that nobody else gets it.
+      expect(await admin('GET', `/users/${ids[name]}`)).toMatchObject({
+        ...{ enabled: false, email: mail(name) },
+      });
+      expect(await admin('GET', `/users/${ids[name]}/credentials`)).toEqual([]);
+      expect((await signIn(name)).shown).toMatch(/invalid|disabled/iu);
+      const browser = keycloak.browser();
+      await browser.submit(await browser.open(await begin('forgot-password')), {
+        username: mail(name),
+      });
+    }
+    await pause(1000);
+    expect(mailbox.messages).toHaveLength(sentBefore);
+
+    // Rae's second factor could not be removed, so it is still asked for.
+    const raes = keycloak.browser();
+    const asked = await follow(await askForLink(mail('rae'), raes), raes);
+    expect(asked.text).toMatch(/name="otp"/u);
+    expect(asked.text).not.toMatch(/password-new|totpSecret/u);
+    // Sol's address could not be changed, so the link goes to the one there was.
+    const sols = keycloak.browser();
+    const page = await setPassword(
+      await follow(await askForLink(mail('sol'), sols), sols),
+      'Third-Password-3',
+      sols,
+    );
+    // The rules are not known, so everybody else sets up a second factor.
+    expect(page.left).toBeNull();
+    expect(page.text).toMatch(/totpSecret/u);
+    expect(await admin('GET', `/users/${ids['tess']}`)).toMatchObject({ enabled: true });
+  }, 180_000);
 });

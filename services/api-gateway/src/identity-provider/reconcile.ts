@@ -122,7 +122,9 @@ export interface Reconciled {
   readonly secondFactorsMissing: number;
   /** Second factors that were taken away after the backup. */
   readonly secondFactorsRevoked: number;
-  /** The rules for signing in were changed after the backup, so everybody needs a second factor. */
+  /** Closed, because an address or second factor was changing when the host was lost. */
+  readonly unsettled: number;
+  /** The rules for signing in are not known to be the last ones, so the realm is switched off. */
   readonly signInRulesDiffer: boolean;
   readonly credentialsSetAside: number;
 }
@@ -185,7 +187,7 @@ export async function reconcileCurrent(
   return {
     ...{ identities: identities.length, retired: gone.length },
     ...{ revoked: 0, addressesInDoubt: 0, credentialsSetAside: 0, unheard: 0 },
-    ...{ secondFactorsMissing: 0, secondFactorsRevoked: 0, signInRulesDiffer: false },
+    ...{ secondFactorsMissing: 0, secondFactorsRevoked: 0, unsettled: 0, signInRulesDiffer: false },
   };
 }
 
@@ -210,7 +212,7 @@ async function settleSecondFactors(
   identities: readonly Identity[],
   closed: Readonly<Record<string, readonly string[]>>,
   { known }: Evidence,
-): Promise<Pick<Reconciled, 'secondFactorsMissing' | 'secondFactorsRevoked'>> {
+): Promise<Pick<Reconciled, 'secondFactorsMissing' | 'secondFactorsRevoked' | 'unsettled'>> {
   const all = await tx.$queryRaw<(Factor & { readonly userId: string })[]>`
     SELECT "id", "type", "user_id" AS "userId",
            witness_identity.factor("type", "id", "secret_data") AS "name"
@@ -220,33 +222,45 @@ async function settleSecondFactors(
 
   const gone = new Set(Object.values(closed).flat());
   const [revoked, lost, required]: [string[], string[], string[]] = [[], [], []];
+  const unsettled: string[] = [];
   for (const { id } of identities) {
     const now = known.get(id);
     if (now === undefined || gone.has(id)) continue;
+    if (now.unsettled) {
+      unsettled.push(id);
+      continue;
+    }
     const settled = settleFactors(byUser.get(id) ?? [], now);
     revoked.push(...settled.revoked);
     if (settled.lost) lost.push(id);
     else if (now.secondFactorRequired) required.push(id);
   }
   await tx.$executeRaw`DELETE FROM public.credential WHERE "id" = ANY (${revoked})`;
-  // It keeps its address, so that nobody else takes that, and may be opened again by a person.
-  await tx.$executeRaw`DELETE FROM public.credential WHERE "user_id" = ANY (${lost})`;
-  await tx.$executeRaw`UPDATE public.user_entity SET "enabled" = false WHERE "id" = ANY (${lost})`;
+  // They keep their address, so that nobody else takes that, and may be opened again by a person.
+  const locked = [...lost, ...unsettled];
+  await tx.$executeRaw`DELETE FROM public.credential WHERE "user_id" = ANY (${locked})`;
+  await tx.$executeRaw`UPDATE public.user_entity SET "enabled" = false WHERE "id" = ANY (${locked})`;
   await tx.$executeRaw`
     INSERT INTO public.user_required_action ("user_id", "required_action")
     SELECT unnest(${required}::text[]), 'CONFIGURE_TOTP' ON CONFLICT DO NOTHING`;
-  return { secondFactorsMissing: lost.length, secondFactorsRevoked: revoked.length };
+  return {
+    secondFactorsMissing: lost.length,
+    secondFactorsRevoked: revoked.length,
+    unsettled: unsettled.length,
+  };
 }
 
 /**
- * Witness knows that the rules were changed since, but not how. So the strictest
- * is taken: everybody needs a second factor, until an administrator of Keycloak
- * has put the rules right.
+ * Witness knows that the rules were changed since, or were about to be, but not
+ * how. So nobody gets in, nor chooses a password, until an administrator of
+ * Keycloak has put them right and switches the realm on. And everybody needs a
+ * second factor then.
  */
 async function settleRules(tx: ProviderDb, realmId: string, { rules }: Evidence): Promise<boolean> {
   const [{ here }] = await tx.$queryRaw<[{ here: string }]>`
     SELECT witness_identity.rules() AS "here"`;
   if (here === rules) return false;
+  await tx.$executeRaw`UPDATE public.realm SET "enabled" = false WHERE "id" = ${realmId}`;
   await tx.$executeRaw`
     UPDATE public.required_action_provider SET "enabled" = true, "default_action" = true
     WHERE "realm_id" = ${realmId} AND "alias" = 'CONFIGURE_TOTP'`;
@@ -347,7 +361,7 @@ async function settleClients(
       ON CONFLICT ("client_id", "name") DO UPDATE SET "value" = excluded."value"`;
   }
   await tx.$executeRaw`
-    UPDATE public.realm SET "enabled" = true, "verify_email" = true, "reset_password_allowed" = true,
+    UPDATE public.realm SET "verify_email" = true, "reset_password_allowed" = true,
       "duplicate_emails_allowed" = false
     WHERE "id" = ${realmId}`;
 }

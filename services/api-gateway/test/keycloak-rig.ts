@@ -257,7 +257,8 @@ export class Keycloak {
     server.stderr.on('data', (chunk: Buffer) => (this.said += chunk.toString()));
     const browser = this.browser();
     for (let attempt = 0; attempt < 240 && server.exitCode === null; attempt += 1) {
-      const page = await browser.open(this.issuer).catch(() => null);
+      // Not Witness's own realm, which a recovery may have switched off.
+      const page = await browser.open(`${this.origin}/realms/master`).catch(() => null);
       if (page?.status === 200) return;
       await pause(500);
     }
@@ -274,6 +275,16 @@ export class Keycloak {
     const late = setTimeout(() => process.kill(-server.pid!, 'SIGKILL'), 20_000);
     await ended;
     clearTimeout(late);
+  }
+
+  /** As if the power had gone. */
+  async kill(): Promise<void> {
+    const { server } = this;
+    this.server = null;
+    if (server === null || server.exitCode !== null) return;
+    const ended = new Promise((resolve) => server.once('exit', resolve));
+    process.kill(-server.pid!, 'SIGKILL');
+    await ended;
   }
 
   /** As the runbook does it, while the server is stopped. */
