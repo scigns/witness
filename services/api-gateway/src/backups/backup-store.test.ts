@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -6,6 +6,7 @@ import { fakeStore, type FakeStore } from '../../test/backup-bucket.js';
 import { parseBackupName } from './backup-name.js';
 import { BackupStore } from './backup-store.js';
 import { inspectBackups } from './inspection.js';
+import { openReceipt } from './receipt.js';
 
 const DAY_MS = 24 * 60 * 60_000;
 const DAYS = { daily: 30, weekly: 90, monthly: 365 };
@@ -20,6 +21,15 @@ const nameOf = (content: Buffer, system = 'witness', at = TODAY) =>
 async function* inPieces(content: Buffer, size = 7) {
   for (let from = 0; from < content.length; from += size) yield content.subarray(from, from + size);
 }
+
+const newKeys = () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  return {
+    signingKey: privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64'),
+    keys: [publicKey.export({ format: 'der', type: 'spki' }).toString('base64')],
+  };
+};
+const VERIFIER = { environment: 'rehearsal-tests', ...newKeys() };
 
 let bucket: FakeStore;
 let store: BackupStore;
@@ -47,7 +57,7 @@ describe('a backup that is sent off the host', () => {
     const content = encrypted('x'.repeat(length));
     expect(await send(content)).toBe('stored');
     expect(await readBack(nameOf(content))).toEqual(content);
-    // Again, as after an answer that got lost.
+    // Again, as after an answer that got lost. It is not said that this is the same one.
     expect(await send(content)).toBe('exists');
     expect([...bucket.kept.values()]).toHaveLength(1);
   });
@@ -94,13 +104,71 @@ describe('looking at the backups from outside', () => {
       }
     }
   };
-  const problems = async (now = new Date()) => (await inspectBackups(store, DAYS, now)).problems;
+  const look = (now = new Date(), verifier = VERIFIER) =>
+    inspectBackups(store, DAYS, verifier, now);
+  const problems = async (now = new Date()) => (await look(now)).problems;
+  const receiptOf = async (name: string, keys = VERIFIER.keys) => {
+    const { sha256 } = parseBackupName(name)!;
+    const about = { environment: 'rehearsal-tests', period: 'daily', name, sha256 } as const;
+    return openReceipt((await store.receipt('daily', name)) ?? '', about, keys);
+  };
 
-  it('finds nothing wrong, and has read the newest to their end', async () => {
+  it('finds nothing wrong, reads each to its end once, and signs for it', async () => {
     await filled();
-    const { periods, problems } = await inspectBackups(store, DAYS);
-    expect(problems).toEqual([]);
-    expect(periods.daily).toMatchObject({ count: 2, verified: { length: 2 } });
+    const content = encrypted('witness today');
+    expect(await receiptOf(nameOf(content))).toBeNull();
+    const first = await look();
+    expect(first.problems).toEqual([]);
+    expect(first.periods.daily).toMatchObject({ count: 2, verified: { length: 2 }, receipts: 2 });
+    const [kept] = bucket.kept.get(`backups-daily/rehearsal-tests/${nameOf(content)}`)!;
+    expect(await receiptOf(nameOf(content))).toMatchObject({
+      ...{ bytes: content.length, versionId: kept!.id },
+      lockedUntil: kept!.lockedUntil!.toISOString(),
+    });
+
+    bucket.asked.length = 0;
+    const second = await look();
+    expect(second.periods.daily).toMatchObject({ verified: [], receipts: 2 });
+    expect(bucket.asked.filter((what) => /^(PUT|GET .*\.cms$)/u.test(what))).toEqual([]);
+  });
+
+  it('signs for one that was missed, however old, and for none that is not right', async () => {
+    await filled();
+    await look();
+    const then = new Date(Date.now() - 20 * DAY_MS);
+    const old = encrypted('from three weeks ago');
+    await send(old, nameOf(old, 'witness', then));
+    const [version] = bucket.kept.get(
+      `backups-daily/rehearsal-tests/${nameOf(old, 'witness', then)}`,
+    )!;
+    version!.content = encrypted('from three weeks ag0');
+    expect(await problems()).toEqual([expect.stringContaining('cannot be read to its end')]);
+    expect(await receiptOf(nameOf(old, 'witness', then))).toBeNull();
+    version!.content = old;
+    version!.mode = 'GOVERNANCE';
+    expect(await problems()).toEqual([expect.stringContaining('not locked')]);
+    expect(await receiptOf(nameOf(old, 'witness', then))).toBeNull();
+    version!.mode = 'COMPLIANCE';
+    expect((await look()).periods.daily).toMatchObject({ verified: { length: 1 }, receipts: 3 });
+  });
+
+  it('believes only its own word, and that only about the very same one', async () => {
+    await filled();
+    const name = nameOf(encrypted('witness today'));
+    const before = newKeys();
+    // Somebody else's, and one that is about another backup.
+    await look(new Date(), { ...VERIFIER, ...before });
+    expect(await receiptOf(name)).toBeNull();
+    expect(await receiptOf(name, before.keys)).not.toBeNull();
+    expect((await problems()).filter((one) => one.includes('not about it'))).toHaveLength(6);
+    // Unless it is the key that this one replaced.
+    const both = { ...VERIFIER, keys: [...VERIFIER.keys, ...before.keys] };
+    expect((await look(new Date(), both)).problems).toEqual([]);
+
+    const key = `backups-daily/_receipts/rehearsal-tests/${name}.json`;
+    const other = nameOf(encrypted('keycloak today'), 'keycloak');
+    bucket.kept.set(key, bucket.kept.get(key.replace(name, other))!);
+    expect(await receiptOf(name, before.keys)).toBeNull();
   });
 
   it('says when nothing has come, which a lost host cannot', async () => {
@@ -115,6 +183,14 @@ describe('looking at the backups from outside', () => {
 
   it('says when one is damaged, replaced, hidden, not locked, or was never ended', async () => {
     await filled();
+    // None gets a receipt while anything is wrong, so each is looked at afresh.
+    const problems = async () => {
+      const found = await look();
+      for (const key of [...bucket.kept.keys()].slice(1)) {
+        if (key.includes('_receipts')) bucket.kept.delete(key);
+      }
+      return found.problems;
+    };
     const [first] = [...bucket.kept.values()][0]!;
     const versions = [...bucket.kept.values()][0]!;
     const { content, lockedUntil } = first!;

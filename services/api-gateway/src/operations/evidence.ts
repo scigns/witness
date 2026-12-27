@@ -41,9 +41,13 @@ export interface Evidence {
   readonly lastHash: string;
   /** When the store received the last one, by its own clock. */
   readonly lastStoredAt: Date;
+  /** The number of the newest there is, whether or not it was read. */
+  readonly newest: number;
   /** Of each that was read. Null if somebody could remove or replace it. */
   readonly locks: readonly {
     readonly number: number;
+    /** The last entry that had been sent by then. Null while there is none. */
+    readonly through: number | null;
     readonly storedAt: Date;
     readonly lockedUntil: Date | null;
   }[];
@@ -51,11 +55,15 @@ export interface Evidence {
   readonly entries: readonly JournalEntry[];
 }
 
-/** From the segment after `after` on. That one too, to see that it is the one that is known. */
+/**
+ * From the segment after `after` on. That one too, to see that it is the one that
+ * is known. Up to `until`, or else to the last one there is.
+ */
 export async function readEvidence(
   archive: ArchiveReader,
   { environment, trustedKeys }: Pick<SecurityArchiveConfig, 'environment' | 'trustedKeys'>,
   after: { readonly number: number; readonly hash: string } | null,
+  until?: number,
 ): Promise<Evidence> {
   const items = await archive.list(folderOf(environment));
   if (items.length === 0) {
@@ -74,7 +82,8 @@ export async function readEvidence(
     return number;
   });
   const first = after === null || after.number === 0 ? numbers[0]! : after.number;
-  const count = numbers.at(-1)! - first + 1;
+  const newest = numbers.at(-1)!;
+  const count = (until ?? newest) - first + 1;
   const wanted = Array.from({ length: Math.max(count, 0) }, (_, index) => first + index);
   const here = new Set(numbers);
   const missing = count < 1 ? first : wanted.find((number) => !here.has(number));
@@ -95,7 +104,6 @@ export async function readEvidence(
         throw new EvidenceRefusedError(`Segment ${number} of the archive is missing.`);
       }
       const { content: text, lockedUntil } = found;
-      locks.push({ number, storedAt: storedAt.get(number)!, lockedUntil });
       const segment = openSegment(text, { environment, number }, trustedKeys);
       if (last !== null && segment.previous !== last.hash) {
         throw new EvidenceRefusedError(`Segment ${number} does not follow the one before it.`);
@@ -115,12 +123,14 @@ export async function readEvidence(
         }
         entries.push(entry);
       }
+      const through = entries.at(-1)?.sequence ?? null;
+      locks.push({ number, through, storedAt: storedAt.get(number)!, lockedUntil });
     }
   }
   if (last === null) throw new EvidenceRefusedError('The archive has nothing to go by.');
   return {
     ...{ segments: wanted.length, last: last.segment, lastHash: last.hash, entries, locks },
-    lastStoredAt: items.at(-1)!.storedAt,
+    ...{ newest, lastStoredAt: storedAt.get(last.segment.number)! },
   };
 }
 

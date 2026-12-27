@@ -1,7 +1,8 @@
 /**
  * Tells whoever runs Witness when it closes itself, when the security archive
- * cannot be reached and it is about to, when nobody can sign in, and when no
- * backup has left this host for a day. Nobody else is told, and the message says
+ * cannot be reached and it is about to, when nobody can sign in, when no backup
+ * has left this host for a day, and when nobody outside production has verified
+ * a recent one. Nobody else is told, and the message says
  * nothing about anybody: only which installation, and what state it is in.
  *
  * It cannot tell that this host is gone. Whoever looks after the archive hears
@@ -15,6 +16,8 @@ import {
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
+
+import type { Prisma } from '@prisma/client';
 
 import type { WitnessConfig } from '@witness/config';
 
@@ -34,10 +37,15 @@ const UNREACHABLE_FOR_MS = 60_000;
 const REMIND_AFTER_MS = 4 * 60 * 60_000;
 /** One is taken every night, and may take a while. */
 const BACKUP_EVERY_MS = 26 * 60 * 60_000;
+/**
+ * One is verified within a day, and this host sees that when it sends the next.
+ * So the newest that it knows to be verified may be from the night before last.
+ */
+const VERIFIED_EVERY_MS = 2 * BACKUP_EVERY_MS;
 
 export type ServiceState = 'open' | 'archive_unreachable' | 'sign_in_closed' | 'closed';
 /** Said apart from the other: neither has anything to do with whether people are served. */
-export type BackupState = 'backups_current' | 'backups_overdue';
+export type BackupState = 'backups_current' | 'backups_overdue' | 'backups_unverified';
 
 interface Told<State> {
   readonly state: State;
@@ -106,19 +114,24 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
     }
   }
 
-  /** Whether each database had a backup that left this host lately. */
+  /** Whether each database had a backup that left this host lately, and one that was verified. */
   private async backups(now: number): Promise<BackupState | null> {
     try {
-      const since = new Date(now - BACKUP_EVERY_MS);
       // New, or recovered: then the first one is due a day later.
       const seal = await this.prisma.databaseSeal.findUnique({ where: { id: 1 } });
-      if (seal === null || seal.sealedAt > since) return 'backups_current';
-      const left = await this.prisma.storedBackup.findMany({
-        where: { takenAt: { gt: since } },
-        distinct: ['system'],
-        select: { system: true },
-      });
-      return left.length === BACKUP_SYSTEMS.length ? 'backups_current' : 'backups_overdue';
+      const ofEach = async (every: number, where: Prisma.StoredBackupWhereInput) => {
+        const since = new Date(now - every);
+        if (seal === null || seal.sealedAt > since) return true;
+        const found = await this.prisma.storedBackup.findMany({
+          where: { ...where, takenAt: { gt: since } },
+          distinct: ['system'],
+          select: { system: true },
+        });
+        return found.length === BACKUP_SYSTEMS.length;
+      };
+      if (!(await ofEach(BACKUP_EVERY_MS, {}))) return 'backups_overdue';
+      const verified = await ofEach(VERIFIED_EVERY_MS, { verifiedAt: { not: null } });
+      return verified ? 'backups_current' : 'backups_unverified';
     } catch {
       return null;
     }

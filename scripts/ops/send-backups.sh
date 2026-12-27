@@ -2,7 +2,7 @@
 set -euo pipefail
 #
 # Sends every encrypted backup below a folder off this host, if it was not sent
-# before, and ends old local copies of those that were.
+# before, and ends old local copies of those that somebody else has verified.
 #
 #   DATABASE_URL=... scripts/ops/send-backups.sh <directory>
 #   WITNESS_COMPOSE=1 scripts/ops/send-backups.sh <directory>
@@ -15,6 +15,11 @@ set -euo pipefail
 # It fails unless everything arrived, and unless the security archive knows of
 # it too: a backup that is not on record there can never be recovered.
 # WITNESS_BACKUP_CONFIRM_LATER leaves the second to whoever calls this.
+#
+# That it arrived is not that it can be used. This host cannot read what it sent,
+# and that the store has something of that name already proves nothing about what
+# it is. So a backup counts as verified, and a local copy is only ever deleted, by
+# a receipt that somebody outside production signed after reading it to its end.
 
 DIRECTORY="${1:?usage: $0 <directory>}"
 # shellcheck disable=SC2034 # Used by identity-common.sh.
@@ -52,30 +57,31 @@ periods_due() {
           AND date_trunc('month', kept.taken) = date_trunc('month', this.taken)))"
 }
 
-backups() {
-  find "$DIRECTORY" -type f \( -name 'witness-*.dump.cms' -o -name 'keycloak-*.dump.cms' \) "$@" | sort
-}
-checksum_of() { cut -d' ' -f1 "$1.sha256"; }
+is_verified() { [[ -n "$(verified_among <<<"$1/$2")" ]]; }
 
 FAILED=""
 while IFS= read -r file; do
-  base="$(basename "$file" .dump.cms)"
-  system="${base%%-*}"
-  stamp="${base#*-}"
-  # As fetched from the store.
-  stamp="${stamp%-????????????????????????????????????????????????????????????????}"
-  if [[ ! -f "$file.sha256" || ! "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
+  name="$(stored_name "$file")"
+  if [[ -z "$name" ]]; then
     echo "$file has no checksum, or is not named as a backup is. It is not sent." >&2
     FAILED=1
     continue
   fi
   sha256="$(checksum_of "$file")"
+  system="${name%%-*}"
+  stamp="${name#*-}"
   taken="${stamp:0:4}-${stamp:4:2}-${stamp:6:2}T${stamp:9:2}:${stamp:11:2}:${stamp:13:2}Z"
   # Not in the loop's own line, where a failure would pass for nothing to do.
   due="$(periods_due "$sha256" "$system" "$taken")"
   for period in $due; do
-    if ! store_command store-backup "$period" "${system}-${stamp}-${sha256}.dump.cms" <"$file" >/dev/null; then
+    if ! answer="$(store_command store-backup "$period" "$name" <"$file")"; then
       echo "$file did not reach the $period backups. It is still here, and is sent again next time." >&2
+      FAILED=1
+      continue
+    fi
+    if [[ "$answer" == exists ]] && ! is_verified "$period" "$name"; then
+      echo "The $period backups have something called $name already, and nobody has verified what it" >&2
+      echo "is. $file stays here. Have the backups inspected, and send it again." >&2
       FAILED=1
       continue
     fi
@@ -84,21 +90,35 @@ while IFS= read -r file; do
         INSERT INTO stored_backup (sha256, period, system, taken_at)
         VALUES (:'sha256', :'period', :'system', :'taken') ON CONFLICT DO NOTHING"
     fi
-    echo "Sent $(basename "$file") to the $period backups"
+    echo "Uploaded $(basename "$file") to the $period backups"
   done
-done < <(backups)
+done < <(encrypted_backups "$DIRECTORY")
 
-# Only what is known to be elsewhere.
+# What was verified since, for the operator alerts to tell when nothing is.
 if [[ "$RECORDS" == t ]]; then
-  while IFS= read -r file; do
-    [[ -f "$file.sha256" ]] || continue
-    kept="$(ask WITNESS sha256="$(checksum_of "$file")" \
-      <<<"SELECT count(*) FROM stored_backup WHERE sha256 = :'sha256' AND period = 'daily'")"
-    [[ "$kept" == 1 ]] || continue
-    rm -f -- "${file:?}" "${file:?}.sha256"
-    echo "Removed the local copy $(basename "$file"), which is older than $LOCAL_DAYS days"
-  done < <(backups -mtime "+$LOCAL_DAYS")
+  waiting="$(ask WITNESS <<<"
+    SELECT period || '/' || system || '-' || to_char(taken_at AT TIME ZONE 'UTC', 'YYYYMMDD\"T\"HH24MISS\"Z\"')
+      || '-' || sha256 || '.dump.cms'
+    FROM stored_backup WHERE verified_at IS NULL ORDER BY taken_at DESC LIMIT 500")"
+  if [[ -n "$waiting" ]]; then
+    verified_among <<<"$waiting" >/dev/null || {
+      echo "The backups were sent, and nobody can tell here whether they were verified." >&2
+      FAILED=1
+    }
+  fi
 fi
+
+while IFS= read -r file; do
+  name="$(stored_name "$file")"
+  [[ -n "$name" ]] || continue
+  # By the receipt itself, now. Neither the database's word nor the store's will do.
+  if ! is_verified daily "$name"; then
+    echo "$(basename "$file") is older than $LOCAL_DAYS days, and nobody has verified the copy off this host. It stays." >&2
+    continue
+  fi
+  rm -f -- "${file:?}" "${file:?}.sha256"
+  echo "Removed the local copy $(basename "$file"), which is older than $LOCAL_DAYS days and verified elsewhere"
+done < <(encrypted_backups "$DIRECTORY" -mtime "+$LOCAL_DAYS")
 
 [[ -z "$FAILED" ]] || exit 1
 

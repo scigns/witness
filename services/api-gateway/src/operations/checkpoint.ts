@@ -53,18 +53,18 @@ export const checkpointsOf = (environment: string) => `_checkpoints/${environmen
 const checkpointName = ({ environment, segment, at }: Checkpoint) =>
   `${checkpointsOf(environment)}${String(segment).padStart(12, '0')}-${new Date(at).getTime()}.json`;
 
-interface Found {
+export interface FoundCheckpoint {
   readonly item: ArchivedItem;
   readonly checkpoint: Checkpoint;
   readonly lockedUntil: Date | null;
 }
 
 /** The latest, or null when there is none at all. One that is not right is refused. */
-async function latestCheckpoint(
+export async function latestCheckpoint(
   archive: ArchiveReader,
   environment: string,
   checkpointKeys: readonly string[],
-): Promise<Found | null> {
+): Promise<FoundCheckpoint | null> {
   const items = await archive.list(checkpointsOf(environment));
   if (items.some(({ versions }) => versions !== 1)) {
     throw new EvidenceRefusedError('A checkpoint was written over, or marked as deleted.');
@@ -87,7 +87,10 @@ async function latestCheckpoint(
   return { item, checkpoint, lockedUntil: read?.lockedUntil ?? null };
 }
 
-function requireSameHistory({ checkpoint }: Found, { last, lastHash }: Evidence): void {
+export function requireSameHistory(
+  { checkpoint }: FoundCheckpoint,
+  { last, lastHash }: Evidence,
+): void {
   if (last.number < checkpoint.segment) {
     throw new EvidenceRefusedError(
       `The archive ends with segment ${last.number}, and had ${checkpoint.segment} when it was ` +
@@ -96,6 +99,35 @@ function requireSameHistory({ checkpoint }: Found, { last, lastHash }: Evidence)
   }
   if (last.number === checkpoint.segment && lastHash !== checkpoint.hash) {
     throw new EvidenceRefusedError('The last checkpoint is about another history.');
+  }
+}
+
+/** That the archive is protected now, as it was when that checkpoint was made. */
+export async function requireProtected(
+  archive: ArchiveReader,
+  { checkpoint }: FoundCheckpoint,
+): Promise<void> {
+  const shortcomings = await archive.shortcomings(checkpoint.retentionDays);
+  if (shortcomings.length > 0) {
+    throw new EvidenceRefusedError(
+      `The archive is not protected, so nobody can rely on it. ${shortcomings.join(' ')}`,
+    );
+  }
+}
+
+/** That nobody could have changed these, or the checkpoint, before it was made. */
+export function requireLocked(
+  { item, lockedUntil: checkpointLock }: FoundCheckpoint,
+  locks: Evidence['locks'],
+): void {
+  const open = locks.find(
+    ({ lockedUntil }) => lockedUntil === null || lockedUntil <= item.storedAt,
+  );
+  if (open !== undefined || checkpointLock === null) {
+    throw new EvidenceRefusedError(
+      `${open === undefined ? 'The last checkpoint' : `Segment ${open.number} of the archive`} was ` +
+        'not locked when the archive was last checked, so nobody can rely on it.',
+    );
   }
 }
 
@@ -201,12 +233,7 @@ export async function requireCheckpoint(
     );
   }
   requireSameHistory(found, evidence);
-  const shortcomings = await archive.shortcomings(found.checkpoint.retentionDays);
-  if (shortcomings.length > 0) {
-    throw new EvidenceRefusedError(
-      `The archive is not protected, so nobody can rely on it. ${shortcomings.join(' ')}`,
-    );
-  }
+  await requireProtected(archive, found);
   if (evidence.last.number > found.checkpoint.segment) {
     throw new EvidenceRefusedError(
       `The archive went on to segment ${evidence.last.number} after the last checkpoint, which is ` +
@@ -222,14 +249,6 @@ export async function requireCheckpoint(
         `another one made after ${closed.toISOString()}.`,
     );
   }
-  const open = evidence.locks.find(
-    ({ lockedUntil }) => lockedUntil === null || lockedUntil <= storedAt,
-  );
-  if (open !== undefined || found.lockedUntil === null) {
-    throw new EvidenceRefusedError(
-      `${open === undefined ? 'The last checkpoint' : `Segment ${open.number} of the archive`} was ` +
-        'not locked when the archive was last checked, so nobody can rely on it.',
-    );
-  }
+  requireLocked(found, evidence.locks);
   return { name, storedAt };
 }

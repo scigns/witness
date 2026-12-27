@@ -15,6 +15,7 @@ import {
   createPublicKey,
   generateKeyPairSync,
   randomUUID,
+  X509Certificate,
 } from 'node:crypto';
 import {
   mkdtempSync,
@@ -290,6 +291,13 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     browser.submit(page, { 'password-new': password, 'password-confirm': password });
   const choose = async (link: string, password: string, browser: Browser) =>
     setPassword(await follow(link, browser), password, browser);
+  /** From before it was enrolled. */
+  const earlyBackup = () =>
+    join(
+      folder,
+      'early',
+      readdirSync(join(folder, 'early')).find((n) => n.endsWith('.cms'))!,
+    );
   const latestBackup = () =>
     join(
       backups,
@@ -418,10 +426,10 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     for (const path of ['login', 'register', 'forgot-password']) {
       expect(reasonAt(await begin(path))).toBe('sign_in_closed');
     }
-    // Nor can a backup of it be recovered later, which it says.
+    // Nor can a backup of it be recovered once it is, which it says.
     const early = command('identity-backup.sh', [join(folder, 'early')]);
     succeeded(early);
-    expect(early.said).toMatch(/not enrolled/u);
+    expect(early.said).toMatch(/not enrolled yet/u);
 
     expect(command('enrol-identity.js', ['--in-use', '?']).said).toMatch(/last used at/u);
     // Not with accounts that anybody could know the password of.
@@ -441,10 +449,20 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     expect(enrol().said).toMatch(/past a second factor/u);
     await useForReset('auth-otp-form');
 
+    // The host is lost in the middle of the release that would enrol it. Until then
+    // the backup from before that release is what there is, and it can be put back.
+    await api.stop();
+    await keycloak.stop();
+    succeeded(command('identity-restore.sh', [earlyBackup(), privateKey]));
+    await expect(sql(provider, 'SELECT 1', keycloakRole)).rejects.toThrow();
+
     const { out } = command('enrol-identity.js', ['--describe']);
     const { lastActivity } = JSON.parse(out) as { lastActivity: string };
     succeeded(command('enrol-identity.js', ['--in-use', lastActivity]));
     expect(command('enrol-identity.js', ['--in-use', lastActivity]).said).toMatch(/before/u);
+    await keycloak.start(jdbc(provider));
+    admin = await keycloak.admin(ADMIN.username, ADMIN.password);
+    await startApi();
 
     for (const name of [
       ...['ana', 'bea', 'cara', 'dev', 'finn', 'gus'],
@@ -479,8 +497,16 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     expect(readdirSync(backups).sort()).toHaveLength(2);
     expect(file.includes('PGDMP')).toBe(false);
     expect(file.includes(run)).toBe(false);
-    const [row] = await sql<{ sha256: string }>(live, 'SELECT sha256 FROM identity_backup');
+    const [row] = await sql<{ sha256: string; certificate_sha256: string }>(
+      live,
+      'SELECT sha256, certificate_sha256 FROM identity_backup ORDER BY taken_at DESC LIMIT 1',
+    );
     expect(row!.sha256).toBe(createHash('sha256').update(file).digest('hex'));
+    expect(row!.certificate_sha256).toBe(
+      createHash('sha256')
+        .update(new X509Certificate(readFileSync(certificate)).raw)
+        .digest('hex'),
+    );
 
     // Accounts, credentials, mappings and configuration, each as it was.
     const copy = `witness_idc_${run}`;
@@ -707,10 +733,9 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     // Nobody hears of it now.
     await expect(change('ana', { enabled: false })).rejects.toThrow(REFUSED);
     live = second;
-    succeeded(command('restore.sh', [witnessDump, privateKey]));
-
-    // Recovered itself first, or nothing can be said of the other.
-    expect(command('recover-identity.js').ok).toBe(false);
+    // Nobody vouches for the archive's word yet, so nothing is restored by it.
+    const unvouched = command('restore.sh', [witnessDump, privateKey]);
+    expect(unvouched).toMatchObject({ ok: false, said: expect.stringMatching(/no checkpoint/u) });
     const then = new Date(Date.now() - 30 * 60_000);
     for (const file of readdirSync(join(archive, ENVIRONMENT))) {
       utimesSync(join(archive, ENVIRONMENT, file), then, then);
@@ -720,6 +745,10 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
       WITNESS_SECURITY_ARCHIVE_TRUSTED_KEYS: publicOf(signingKey),
       WITNESS_SECURITY_ARCHIVE_CHECKPOINT_SIGNING_KEY: keepersKey,
     });
+    succeeded(command('restore.sh', [witnessDump, privateKey]));
+
+    // Recovered itself first, or nothing can be said of the other.
+    expect(command('recover-identity.js').ok).toBe(false);
     succeeded(command('recover-database.js'));
     await startApi();
     expect(await isClosed()).toBe(true);
@@ -767,14 +796,12 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     const bytes = readFileSync(file);
     bytes[bytes.length - 5000]! ^= 1;
     writeFileSync(changed, bytes);
-    const early = join(
-      folder,
-      'early',
-      readdirSync(join(folder, 'early')).find((n) => n.endsWith('.cms'))!,
-    );
-    for (const other of [changed, early]) {
+    for (const [other, why] of [
+      [changed, /no such backup/u],
+      [earlyBackup(), /from before the identity provider was enrolled/u],
+    ] as const) {
       const refused = command('identity-restore.sh', [other, privateKey]);
-      expect(refused).toMatchObject({ ok: false, said: expect.stringMatching(/no such backup/u) });
+      expect(refused).toMatchObject({ ok: false, said: expect.stringMatching(why) });
     }
     // Keycloak and the API still use the one that is there.
     const inUse = command('identity-restore.sh', [file, privateKey]);
@@ -789,7 +816,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     await sql(
       live,
-      `INSERT INTO identity_backup VALUES (gen_random_uuid(), '${sha256}') RETURNING 1`,
+      `INSERT INTO identity_backup (id, sha256) VALUES (gen_random_uuid(), '${sha256}') RETURNING 1`,
     );
     const broken = command('identity-restore.sh', [changed, privateKey]);
     expect(broken).toMatchObject({ ok: false, said: expect.stringMatching(undone) });

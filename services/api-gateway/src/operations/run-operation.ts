@@ -4,9 +4,11 @@ import { PrismaClient } from '@prisma/client';
 
 import {
   readArchiveInspection,
+  readArchiveRecords,
   readSecurityArchive,
   realmOf,
   type ArchiveInspectionConfig,
+  type ArchiveRecordsConfig,
   type SecurityArchiveConfig,
 } from '@witness/config';
 
@@ -44,6 +46,14 @@ export function archiveSettings(): SecurityArchiveConfig {
 export function inspectionSettings(): ArchiveInspectionConfig {
   const profile = process.env['WITNESS_DEPLOYMENT_PROFILE'] ?? 'sovereign';
   const { config, problems } = readArchiveInspection(process.env, profile);
+  if (config === null) throw new EvidenceRefusedError(problems.join('\n'));
+  return config;
+}
+
+/** Those that say what is on record, with the credentials for a recovery. */
+export function recordsSettings(): ArchiveRecordsConfig {
+  const profile = process.env['WITNESS_DEPLOYMENT_PROFILE'] ?? 'sovereign';
+  const { config, problems } = readArchiveRecords(process.env, profile);
   if (config === null) throw new EvidenceRefusedError(problems.join('\n'));
   return config;
 }

@@ -23,10 +23,12 @@ import {
 
 export {
   readArchiveInspection,
+  readArchiveRecords,
   readSecurityArchive,
   recoveryCredentials,
   type ArchiveCredentials,
   type ArchiveInspectionConfig,
+  type ArchiveRecordsConfig,
   type ArchiveTarget,
   type SecurityArchiveConfig,
 } from './security-archive.js';
@@ -592,8 +594,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WitnessConfig 
 
   if (hasBackupCredentials(env)) {
     problems.push(
-      'WITNESS_BACKUP_STORE_… credentials are set for the running service. Only the commands that ' +
-        'send, check or fetch a backup need them.',
+      'WITNESS_BACKUP_STORE_… credentials, or the key that receipts are signed with, are set for ' +
+        'the running service. Only the commands that send, verify or fetch a backup need them.',
     );
   }
 

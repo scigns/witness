@@ -1,4 +1,8 @@
-import type { ArchiveInspectionConfig, SecurityArchiveConfig } from '@witness/config';
+import type {
+  ArchiveInspectionConfig,
+  ArchiveRecordsConfig,
+  SecurityArchiveConfig,
+} from '@witness/config';
 import { recoveryCredentials } from '@witness/config';
 
 import type { ArchiveReader, ArchiveWriter } from './archive.port.js';
@@ -12,6 +16,11 @@ export function archiveWriter({ target }: SecurityArchiveConfig): ArchiveWriter 
 
 /** For whoever looks after the archive. They may add checkpoints, and no segment. */
 export function archiveInspector({ target }: ArchiveInspectionConfig) {
+  return target.kind === 's3' ? new S3Archive(target) : new DirectoryArchive(target.path);
+}
+
+/** Settings that have the credentials for a recovery already. */
+export function archiveRecords({ target }: ArchiveRecordsConfig): ArchiveReader {
   return target.kind === 's3' ? new S3Archive(target) : new DirectoryArchive(target.path);
 }
 

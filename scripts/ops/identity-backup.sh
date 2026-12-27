@@ -7,7 +7,7 @@ set -euo pipefail
 # private key that belongs to it, which is kept off this host, can decrypt.
 #
 # What was written is then recorded in Witness's own database, and so in the
-# security archive. identity-restore.sh accepts nothing else.
+# security archive, with the certificate it is encrypted for. identity-restore.sh accepts nothing else.
 #
 #   scripts/ops/identity-backup.sh <destination-directory>
 #
@@ -45,15 +45,15 @@ fi
 [[ -s "${ARCHIVE}.tmp" ]] || { echo "The backup is empty" >&2; exit 1; }
 
 SHA256="$(sha256sum "${ARCHIVE}.tmp" | cut -d' ' -f1)"
-if [[ "$ENROLLED" == t ]]; then
-  ask WITNESS id="$ID" sha256="$SHA256" \
-    <<<"INSERT INTO identity_backup (id, sha256) VALUES (:'id', :'sha256')"
-fi
+CERTIFICATE_ID="$(certificate_id "$CERTIFICATE")"
+RECORDED="$(record_backup identity_backup "$ID" "$SHA256" "$CERTIFICATE_ID")"
 mv -- "${ARCHIVE}.tmp" "$ARCHIVE"
 (cd "$DESTINATION" && printf '%s  %s\n' "$SHA256" "$(basename "$ARCHIVE")" >"$(basename "$ARCHIVE").sha256")
 
 echo "Wrote ${ARCHIVE} ($(du -h "$ARCHIVE" | cut -f1)), encrypted"
 echo "Checksum ${ARCHIVE}.sha256"
+echo "Encrypted for certificate ${CERTIFICATE_ID}"
+warn_unless_recorded "$RECORDED"
 if [[ "$ENROLLED" != t ]]; then
-  echo "WARNING: the identity provider is not enrolled, so this one can never be recovered." >&2
+  echo "WARNING: the identity provider is not enrolled yet. Once it is, this one can no longer be recovered." >&2
 fi

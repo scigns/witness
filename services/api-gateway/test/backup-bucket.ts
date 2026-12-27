@@ -154,7 +154,9 @@ export async function fakeStore(environment = 'rehearsal-tests'): Promise<FakeSt
         uploads.delete(upload);
         return keep(Buffer.concat(parts.map(([, content]) => content)));
       }
-      const version = store.kept.get(path)?.find(({ id }) => id === query.get('versionId'));
+      const wanted = query.get('versionId');
+      const versions = store.kept.get(path) ?? [];
+      const version = wanted === null ? versions.at(-1) : versions.find(({ id }) => id === wanted);
       if (version === undefined) return refuse(404, 'NoSuchVersion');
       return answer(200, version.content, {
         ...(version.lockedUntil === null
