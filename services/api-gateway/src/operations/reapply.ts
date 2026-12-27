@@ -72,6 +72,7 @@ export const DETAIL = {
     changed_at: at,
   }),
   identity_backup: z.object({ sha256: text, taken_at: at }),
+  witness_backup: z.object({ sha256: text, taken_at: at }),
   organisation_membership: z.object({ state: text, identity_link_id: maybe }),
   workspace_membership: z.object({
     workspace_id: text,
@@ -216,6 +217,30 @@ export async function importRemovals(tx: Tx, changes: Changes): Promise<Set<stri
     skipDuplicates,
   });
   return learned;
+}
+
+/**
+ * The backups taken since, and whether this database is one of them. A file that
+ * nobody wrote down could have been made by anybody who has the certificate.
+ */
+export async function importBackups(tx: Tx, changes: Changes): Promise<void> {
+  await tx.witnessBackup.createMany({
+    data: changes
+      .last('witness_backup')
+      .flatMap(({ subject: id, detail }) =>
+        detail === null ? [] : [{ id, sha256: detail.sha256, takenAt: new Date(detail.taken_at) }],
+      ),
+    skipDuplicates: true,
+  });
+  const from = await tx.restoredBackup.findUnique({ where: { id: 1 } });
+  if (from === null) return;
+  if ((await tx.witnessBackup.count({ where: { sha256: from.sha256 } })) === 0) {
+    throw new EvidenceRefusedError(
+      'The security archive knows of no such backup as this database was restored from. It was ' +
+        'made by somebody else, or its record never arrived. Restore another one.',
+    );
+  }
+  await tx.restoredBackup.deleteMany();
 }
 
 /**

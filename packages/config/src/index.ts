@@ -14,13 +14,23 @@
 
 import { z } from 'zod';
 
+import { hasBackupCredentials } from './backup-store.js';
 import {
   readSecurityArchive,
   recoveryCredentials,
   type SecurityArchiveConfig,
 } from './security-archive.js';
 
-export * from './security-archive.js';
+export {
+  readArchiveInspection,
+  readSecurityArchive,
+  recoveryCredentials,
+  type ArchiveCredentials,
+  type ArchiveInspectionConfig,
+  type ArchiveTarget,
+  type SecurityArchiveConfig,
+} from './security-archive.js';
+export * from './backup-store.js';
 
 export const DEPLOYMENT_PROFILES = ['sovereign', 'hybrid', 'development'] as const;
 export type DeploymentProfile = (typeof DEPLOYMENT_PROFILES)[number];
@@ -577,6 +587,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): WitnessConfig 
     problems.push(
       'WITNESS_SECURITY_ARCHIVE_RECOVERY_… is set for the running service. Those credentials are ' +
         'only for the commands that recover a database.',
+    );
+  }
+
+  if (hasBackupCredentials(env)) {
+    problems.push(
+      'WITNESS_BACKUP_STORE_… credentials are set for the running service. Only the commands that ' +
+        'send, check or fetch a backup need them.',
     );
   }
 

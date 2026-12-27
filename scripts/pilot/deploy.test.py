@@ -63,12 +63,19 @@ elif name == 'docker':
                 command = args[args.index('sh') + 2]
                 if command.startswith('pg_restore'):
                     assert args[-1] == 'witness_rehearsal' and sys.stdin.buffer.read().startswith(b'PGDMP')
-                    if os.environ.get('FAIL_RESTORE') == '1': sys.exit(12)
+                    if '1' in (os.environ.get('FAIL_RESTORE'), os.environ.get('FAIL_ARCHIVE')): sys.exit(12)
                 print('migration|checksum|finished|')
                 sys.exit(0)
             if os.environ.get('FAIL_BACKUP') == '1': sys.exit(7)
             if 'pg_restore' in args and os.environ.get('FAIL_ARCHIVE') == '1': sys.exit(9)
+            if 'pg_restore' in args: sys.stdin.buffer.read()
             sys.stdout.buffer.write(b'PGDMP synthetic fixture')
+        elif 'backup-store' in args:
+            # What leaves the host: encrypted, with the image that is being released.
+            sent = sys.stdin.buffer.read()
+            assert sent and b'PGDMP' not in sent and args[args.index('backup-store') + 2].endswith('store-backup.js')
+            assert os.environ['WITNESS_BACKUP_IMAGE'] == 'sha256:' + '3' * 64
+            if os.environ.get('FAIL_STORE') == '1': sys.exit(13)
         elif 'run' in args:
             # Compose has no --no-build here, and would refuse it.
             assert '--no-build' not in args and args[args.index('--pull') + 1] == 'never'
@@ -120,7 +127,7 @@ class DeploySafety(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="witness-deploy-test-")
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
-        for relative in ["scripts/pilot/deploy.sh", "scripts/pilot/backup.sh", "scripts/ops/backup-status.sh", "scripts/ops/identity-backup.sh", "scripts/ops/identity-common.sh", "scripts/release/artifacts.py", "scripts/release/image-build.json"]:
+        for relative in ["scripts/pilot/deploy.sh", "scripts/pilot/backup.sh", "scripts/ops/backup.sh", "scripts/ops/send-backups.sh", "scripts/ops/backup-store-common.sh", "scripts/ops/backup-status.sh", "scripts/ops/identity-backup.sh", "scripts/ops/identity-common.sh", "scripts/release/artifacts.py", "scripts/release/image-build.json"]:
             destination = root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(SOURCE / relative, destination)
@@ -291,7 +298,8 @@ class DeploySafety(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         flat = [" ".join(args) for _, args in calls]
         def last(text): return max(i for i, call in enumerate(flat) if text in call)
-        steps = [last("pg_dump"), last("pg_restore --exit-on-error"), last("rehearse-recovery"),
+        # The dump is restored while it is taken, and the identity provider's comes after both.
+        steps = [last("createdb"), last("pg_restore --exit-on-error"), last("pg_dump"), last("backup-store"), last("rehearse-recovery"),
                  last("dropdb"), last(" stop api"), next(i for i, (_, args) in enumerate(calls) if "migrate" in args),
                  next(i for i, (_, args) in enumerate(calls) if "dist/operations/check-database.js" in args), last(" up ")]
         self.assertEqual(steps, sorted(steps))
@@ -307,21 +315,31 @@ class DeploySafety(unittest.TestCase):
         enrolled = next(i for i, call in enumerate(flat) if "enrol-database" in call)
         self.assertGreater(enrolled, max(i for i, call in enumerate(flat) if "migrate deploy" in call))
         self.assertTrue(any("pg_dump" in call for call in flat[enrolled:]))
-        self.assertTrue(list((root / "evidence/enrolled").glob("witness-*.dump")))
+        self.assertTrue(list((root / "evidence/enrolled").glob("witness-*.dump.cms")))
         self.assertTrue(list((root / "evidence/enrolled").glob("keycloak-*.dump.cms")))
 
-    def test_the_identity_backup_is_only_ever_encrypted(self):
-        result, _, root = self.run_deploy()
+    def test_backups_are_only_ever_encrypted_and_leave_the_host(self):
+        result, calls, root = self.run_deploy()
         self.assertEqual(result.returncode, 0, result.stderr)
-        [backup] = (root / "evidence").glob("keycloak-*[!6]")
-        self.assertTrue(backup.name.endswith(".dump.cms"))
-        self.assertNotIn(b"PGDMP", backup.read_bytes())
+        for system in ("witness", "keycloak"):
+            [backup] = (root / "evidence").glob(f"{system}-*[!6]")
+            self.assertTrue(backup.name.endswith(".dump.cms"))
+            self.assertNotIn(b"PGDMP", backup.read_bytes())
+        self.assertEqual(sum("backup-store" in args for _, args in calls), 2)
+
+    def test_a_backup_that_does_not_leave_the_host_stops_the_release(self):
+        result, calls, root = self.run_deploy(FAIL_STORE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not reach the daily backups", result.stderr)
+        self.assertFalse(any("migrate" in args or "up" in args or "stop" in args for _, args in calls))
+        self.assertIn("dropdb", " ".join(calls[-1][1]))
+        self.assertEqual(len(list((root / "evidence").glob("*.dump.cms"))), 2)
 
     def test_without_a_certificate_there_is_no_backup_and_no_release(self):
         result, calls, root = self.run_deploy(WITNESS_BACKUP_CERTIFICATE="/nonexistent")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("WITNESS_BACKUP_CERTIFICATE", result.stderr)
-        self.assertFalse(list((root / "evidence").glob("keycloak-*")))
+        self.assertFalse(list((root / "evidence").glob("*.dump*")))
         self.assertFalse(any("migrate" in args or "up" in args for _, args in calls))
 
     def test_failed_enrolment_starts_nothing(self):
@@ -337,7 +355,8 @@ class DeploySafety(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(any("migrate" in args or "up" in args or "stop" in args for _, args in calls))
                 self.assertIn("dropdb", " ".join(calls[-1][1]))
-                self.assertIn("rehearsal_failed", (root / "deployments/cloud-managed/.deploy-history.log").read_text())
+                failure = "backup_failed" if flag == "FAIL_RESTORE" else "rehearsal_failed"
+                self.assertIn(failure, (root / "deployments/cloud-managed/.deploy-history.log").read_text())
 
     def test_failed_migration_or_refused_database_starts_no_api(self):
         for flag, outcome in (("FAIL_MIGRATION", "migration_failed"), ("FAIL_CHECK", "database_refused")):

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 #
-# Reports on the backups scripts/ops/backup.sh has produced in a destination
+# Reports on the encrypted backups that backup.sh and identity-backup.sh have left in a destination
 # directory: the most recent one's age, size, and checksum validity, and
 # every dump's checksum status. Exit code doubles as the health signal (0 ok,
 # 1 stale or invalid, 2 none found) so this can feed scripts/ops/status.sh or
@@ -23,7 +23,7 @@ if [[ ! -d "${DESTINATION}" ]]; then
 fi
 
 shopt -s nullglob
-dumps=("${DESTINATION}"/witness-*.dump "${DESTINATION}"/keycloak-*.dump.cms)
+dumps=("${DESTINATION}"/witness-*.dump.cms "${DESTINATION}"/keycloak-*.dump.cms)
 shopt -u nullglob
 
 if [[ ${#dumps[@]} -eq 0 ]]; then
@@ -35,14 +35,16 @@ overall_exit=0
 latest=""
 latest_mtime=0
 
-# From before they were encrypted: everybody's credentials, readable by whoever has the file.
-if compgen -G "${DESTINATION}/keycloak-*.dump" >/dev/null; then
-  overall_exit=1
-  echo "STATUS: DEGRADED — ${DESTINATION} holds an unencrypted Keycloak backup, which can no longer be recovered."
-fi
+# From before they were encrypted: everybody's words and credentials, readable by whoever has the file.
+for system in Witness Keycloak; do
+  if compgen -G "${DESTINATION}/${system,,}-*.dump" >/dev/null; then
+    overall_exit=1
+    echo "STATUS: DEGRADED — ${DESTINATION} holds an unencrypted ${system} backup, which can no longer be recovered."
+  fi
+done
 
 shopt -s nullglob
-witness_dumps=("${DESTINATION}"/witness-*.dump)
+witness_dumps=("${DESTINATION}"/witness-*.dump.cms)
 keycloak_dumps=("${DESTINATION}"/keycloak-*.dump.cms)
 shopt -u nullglob
 if [[ ${#witness_dumps[@]} -eq 0 || ${#keycloak_dumps[@]} -eq 0 ]]; then

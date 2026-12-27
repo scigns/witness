@@ -56,9 +56,9 @@ export interface ArchiveInspectionConfig {
   readonly target: ArchiveTarget;
 }
 
-type Env = Readonly<Record<string, string | undefined>>;
+export type Env = Readonly<Record<string, string | undefined>>;
 
-const REHEARSAL = /^rehearsal-/u;
+export const REHEARSAL = /^rehearsal-/u;
 
 function publicKeyOf(signingKey: string): string {
   const key = createPrivateKey({
@@ -79,13 +79,13 @@ function isEd25519(key: string): boolean {
 }
 
 /** By whole labels of the name, a final dot and the names in China included. */
-function isAtAws(host: string): boolean {
+export function isAtAws(host: string): boolean {
   const name = `.${host.toLowerCase().replace(/\.$/u, '')}`;
   return ['.amazonaws.com', '.amazonaws.com.cn', '.api.aws'].some((end) => name.endsWith(end));
 }
 
 /** Every problem at once, and never a value: some of these are secrets. */
-class Settings {
+export class Settings {
   readonly problems: string[] = [];
   constructor(private readonly env: Env) {}
 

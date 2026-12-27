@@ -35,6 +35,14 @@ services:
       - ${REHEARSAL_CERTIFICATES:?}/public.crt:/certs/public.crt:ro
     ports: ["127.0.0.1:${REHEARSAL_API_PORT:?}:3001"]
 
+  # The same store stands in for the one that has the backups, with other buckets
+  # and other users. A real one is somebody else's than the archive.
+  backup-store:
+    environment:
+      NODE_EXTRA_CA_CERTS: /certs/public.crt
+    volumes:
+      - ${REHEARSAL_CERTIFICATES:?}/public.crt:/certs/public.crt:ro
+
   web:
     ports: ["127.0.0.1:${REHEARSAL_WEB_PORT:?}:3000"]
 

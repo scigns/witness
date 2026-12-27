@@ -79,6 +79,9 @@ const CONSENT_TEMPLATE = {
   ...{ familyId: randomUUID(), name: 'Consent', purpose: 'Test', version: 1, status: 'active' },
   ...{ plainLanguageSummary: 'Test', categories: [] },
 };
+const FORGE =
+  'openssl cms -decrypt -binary -inform DER -inkey "$1" -in "$2" | ' +
+  'openssl cms -encrypt -binary -stream -aes-256-gcm -outform DER -recip "$3" >"$4"';
 const newKey = () =>
   generateKeyPairSync('ed25519')
     .privateKey.export({ format: 'der', type: 'pkcs8' })
@@ -99,6 +102,14 @@ async function until(met: () => Promise<boolean>): Promise<void> {
   throw new Error('It did not happen.');
 }
 
+function newCertificate(certificate: string, key: string): void {
+  const made = spawnSync('openssl', [
+    ...['req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-days', '2', '-subj', '/CN=backup'],
+    ...['-keyout', key, '-out', certificate],
+  ]);
+  if (made.status !== 0) throw new Error(made.stderr.toString());
+}
+
 /** Fails with what the command said, not only that it did. */
 function succeeded(result: { readonly ok: boolean; readonly said: string }): void {
   expect(result.ok, result.said).toBe(true);
@@ -113,7 +124,11 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
   const signingKey = newKey();
   /** On another machine, and nothing the service or whoever recovers it has. */
   const keepersKey = newKey();
+  /** What the host has. The key is with somebody else until there is something to restore. */
+  const certificate = join(folder, 'backup.crt');
+  const backupKey = join(folder, 'backup.key');
   const archiveAt = (path: string) => ({
+    WITNESS_BACKUP_CERTIFICATE: certificate,
     WITNESS_ENVIRONMENT_ID: ENVIRONMENT,
     WITNESS_SECURITY_ARCHIVE_KIND: 'directory',
     WITNESS_SECURITY_ARCHIVE_DIRECTORY: path,
@@ -223,7 +238,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
   }
   const restoreInto = async (label: string, from = archive) => {
     const name = await create(label);
-    const restored = command('restore.sh', [from], name);
+    const restored = command('restore.sh', [from, backupKey], name);
     succeeded(restored);
     return name;
   };
@@ -306,6 +321,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
   const subjects: Record<string, string> = {};
 
   beforeAll(async () => {
+    newCertificate(certificate, backupKey);
     live = await create('live');
     migrate(live);
     // Even an empty one is served only once the archive knows of it.
@@ -364,7 +380,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     succeeded(taken);
     archive = join(
       folder,
-      readdirSync(folder).find((name) => name.endsWith('.dump'))!,
+      readdirSync(folder).find((name) => name.endsWith('.dump.cms'))!,
     );
 
     // Everything that a restore must not undo.
@@ -622,7 +638,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     succeeded(command('backup.sh', [again], name));
     const dump = join(
       again,
-      readdirSync(again).find((file) => file.endsWith('.dump'))!,
+      readdirSync(again).find((file) => file.endsWith('.dump.cms'))!,
     );
     succeeded(command('ship-journal.js', [], name, archiveAt(path)));
     for (const [label, from] of [
@@ -669,7 +685,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     ]);
     const backups = join(folder, 'kinds-backups');
     succeeded(command('backup.sh', [backups], name));
-    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump'));
+    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump.cms'));
 
     await apply(db, [
       `UPDATE witness_user SET account_state = 'suspended' WHERE id = ${id('a3')}`,
@@ -698,6 +714,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       `UPDATE identity_provider_state SET binding = ${id('f6')}, settled = true`,
       `INSERT INTO provider_identity (id, enabled, removed, changed_at) VALUES ('someone', false, false, now())`,
       `INSERT INTO identity_backup (id, sha256) VALUES (${id('f7')}, repeat('c', 64))`,
+      `INSERT INTO witness_backup (id, sha256) VALUES (${id('f8')}, repeat('d', 64))`,
     ]);
     const journal = await db.securityJournalEntry.findMany({ select: { body: true } });
     const kinds = journal.map(({ body }) => (JSON.parse(body) as { kind: string }).kind);
@@ -738,6 +755,9 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       `(SELECT binding = ${id('f6')} AND NOT settled FROM identity_provider_state)`,
       `(SELECT NOT enabled FROM provider_identity WHERE id = 'someone')`,
       `(SELECT sha256 = repeat('c', 64) FROM identity_backup WHERE id = ${id('f7')})`,
+      `(SELECT sha256 = repeat('d', 64) FROM witness_backup WHERE id = ${id('f8')})`,
+      // Its own is on record too, and it no longer counts as one that was just restored.
+      `(SELECT count(*) = 2 FROM witness_backup) AND NOT EXISTS (SELECT 1 FROM restored_backup)`,
     ]) {
       expect(await holds(what), what).toBe(true);
     }
@@ -787,7 +807,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     const [evesSubject, gussSubject] = [await subject(eves), await subject(guss)];
     const backups = join(folder, 'before-own-backups');
     succeeded(command('backup.sh', [backups], name));
-    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump'));
+    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump.cms'));
 
     // The employer's becomes a work one, and Eve adds one of her own, which the council is given to.
     await db.organisationMembership.update({
@@ -900,7 +920,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     await liveSession(db, ids['lea']!, { email: home('lea'), personal: true });
     const backups = join(folder, 'destinations-backups');
     succeeded(command('backup.sh', [backups], name));
-    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump'));
+    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump.cms'));
 
     const before = await start(name, { ...DEPLOYED, ...archiveAt(path) });
     expect(before.up, before.said()).toBe(true);
@@ -985,7 +1005,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     }
     const backups = join(folder, 'roles-backups');
     succeeded(command('backup.sh', [backups], name));
-    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump'));
+    const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump.cms'));
     for (const [index, userId] of people.entries()) {
       await db.roleAssignment.updateMany({
         where: { userId },
@@ -1075,7 +1095,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
       succeeded(command('ship-journal.js', [], name, archiveAt(path)));
       const backups = join(folder, `${label}-backups`);
       succeeded(command('backup.sh', [backups], name));
-      const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump'));
+      const [dump] = readdirSync(backups).filter((file) => file.endsWith('.dump.cms'));
       const api = await start(name, { ...DEPLOYED, ...archiveAt(path) });
       expect(api.up, api.said()).toBe(true);
       const ask = async (method: string, route: string, body?: object, token = 'admin-session') => {
@@ -1415,7 +1435,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     await db.$executeRawUnsafe('CREATE DATABASE "witness_rehearsal"');
     await db.$disconnect();
     databases.push('witness_rehearsal');
-    succeeded(command('restore.sh', [archive], 'witness_rehearsal'));
+    succeeded(command('restore.sh', [archive, backupKey], 'witness_rehearsal'));
     const before = segmentsIn(sent).length;
     const rehearsed = command('rehearse-recovery.js', [], 'witness_rehearsal');
     succeeded(rehearsed);
@@ -1495,7 +1515,7 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     succeeded(enrol(name, join(folder, 'damaged')));
     const damaged = join(folder, 'damaged.archive');
     writeFileSync(damaged, whole.subarray(0, Math.floor(whole.length * 0.9)));
-    const over = command('restore.sh', [damaged], name, {
+    const over = command('restore.sh', [damaged, backupKey], name, {
       WITNESS_RESTORE_CONFIRM: name,
     });
     expect(over.ok).toBe(false);
@@ -1503,11 +1523,49 @@ describe.skipIf(!reachable)('a restored backup (live PostgreSQL)', () => {
     expect(check(name)).toMatchObject({ ok: true });
   }, 60_000);
 
+  it('is only ever encrypted, and opens with its own key alone', async () => {
+    const file = readFileSync(archive);
+    for (const text of ['PGDMP', 'witness_user', 'agency.example', `Host ${run}`]) {
+      expect(file.includes(text), text).toBe(false);
+    }
+    const nowhere = join(folder, 'none');
+    const without = command('backup.sh', [nowhere], live, { WITNESS_BACKUP_CERTIFICATE: '' });
+    expect(without).toMatchObject({ ok: false, said: expect.stringContaining('none is made') });
+
+    const name = await create('other_key');
+    const other = join(folder, 'other.key');
+    newCertificate(join(folder, 'other.crt'), other);
+    const wrong = command('restore.sh', [archive, other], name);
+    expect(wrong).toMatchObject({ ok: false, said: expect.stringContaining('as it was') });
+    const altered = join(folder, 'altered.dump.cms');
+    const changed = Buffer.from(file);
+    changed[Math.floor(changed.length / 2)]! ^= 1;
+    writeFileSync(altered, changed);
+    // Found out only at its very end, and nothing of it is kept.
+    expect(command('restore.sh', [altered, backupKey], name).ok).toBe(false);
+    const [{ tables }] = await connect(name).$queryRaw<[{ tables: bigint }]>`
+      SELECT count(*) AS tables FROM information_schema.tables WHERE table_schema = 'public'`;
+    expect(Number(tables)).toBe(0);
+  }, 60_000);
+
+  it('is not recovered unless it is on record, whoever could encrypt it', async () => {
+    // Everybody who has the certificate can make one that opens with the right key.
+    const forged = join(folder, 'forged.dump.cms');
+    const made = spawnSync('bash', [
+      ...['-c', FORGE, '-', backupKey, archive, certificate, forged],
+    ]);
+    expect(made.status, made.stderr.toString()).toBe(0);
+    const restored = await restoreInto('forged', forged);
+    const refused = recover(restored, copyOfArchive('forged'));
+    expect(refused).toMatchObject({ ok: false, said: expect.stringContaining('no such backup') });
+    expect(check(restored).ok).toBe(false);
+  }, 60_000);
+
   it('is not restored over a database that something is still connected to', async () => {
     const name = await restoreInto('busy');
     const db = connect(name);
     await db.$queryRaw`SELECT 1`;
-    const over = command('restore.sh', [archive], name, {
+    const over = command('restore.sh', [archive, backupKey], name, {
       WITNESS_RESTORE_CONFIRM: name,
     });
     expect(over.ok).toBe(false);

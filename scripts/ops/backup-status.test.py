@@ -10,11 +10,11 @@ import unittest
 SCRIPT = Path(__file__).with_name('backup-status.sh')
 
 class BackupStatus(unittest.TestCase):
-    def check(self, stale=None, corrupt=False, plain=False):
+    def check(self, stale=None, corrupt=False, plain=None):
         with tempfile.TemporaryDirectory(prefix='witness-backup-status-') as directory:
             root = Path(directory)
             for prefix in ['witness', 'keycloak']:
-                name = f'{prefix}-fixture.dump' + ('.cms' if prefix == 'keycloak' else '')
+                name = f'{prefix}-fixture.dump.cms'
                 dump = root / name
                 dump.write_bytes(b'synthetic backup fixture')
                 digest = hashlib.sha256(dump.read_bytes()).hexdigest()
@@ -25,7 +25,7 @@ class BackupStatus(unittest.TestCase):
                 if corrupt and prefix == 'witness':
                     dump.write_bytes(b'corrupt fixture')
             if plain:
-                (root / 'keycloak-older.dump').write_bytes(b'PGDMP')
+                (root / f'{plain}-older.dump').write_bytes(b'PGDMP')
             return subprocess.run(['bash', str(SCRIPT), directory, '25'], capture_output=True, text=True)
 
     def test_both_current(self):
@@ -42,10 +42,12 @@ class BackupStatus(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('witness backup set', result.stdout)
 
-    def test_an_identity_backup_that_is_not_encrypted_is_reported(self):
-        result = self.check(plain=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('unencrypted Keycloak backup', result.stdout)
+    def test_a_backup_that_is_not_encrypted_is_reported(self):
+        for system in ('witness', 'keycloak'):
+            with self.subTest(system=system):
+                result = self.check(plain=system)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'unencrypted {system.capitalize()} backup', result.stdout)
 
     def test_checksum_failure(self):
         self.assertNotEqual(self.check(corrupt=True).returncode, 0)

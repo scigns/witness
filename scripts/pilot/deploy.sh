@@ -94,23 +94,22 @@ drop_rehearsal() {
     'dropdb --if-exists --force -U "$POSTGRES_USER" "$1"' sh "$REHEARSAL_DB" </dev/null
 }
 
-# Proves, on a copy, that the backup just taken can be restored, migrated and
-# recovered by this release, and that the image to fall back to can serve what the
+# shellcheck disable=SC2016
+make_rehearsal() {
+  drop_rehearsal && "${COMPOSE[@]}" exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" "$1"' sh \
+    "$REHEARSAL_DB" </dev/null
+}
+
+# Proves, on a copy, that the backup just taken can be migrated and recovered by
+# this release, and that the image to fall back to can serve what the
 # migrations leave (docs/operations/DATABASE_RELEASE_GATES.md). The database in
 # use is not touched, and the copy is dropped whatever happens.
 # shellcheck disable=SC2016
 rehearse_restoration() {
-  local archive="$1"
   local on_copy='
     DATABASE_URL="$(node -e "const u = new URL(process.env.DATABASE_URL); u.pathname = process.argv[1]; console.log(u.href)" "$1")"
     export DATABASE_URL
   '
-  drop_rehearsal || return 1
-  "${COMPOSE[@]}" exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" "$1"' sh "$REHEARSAL_DB" \
-    </dev/null || return 1
-  "${COMPOSE[@]}" exec -T postgres sh -c \
-    'pg_restore --exit-on-error --no-owner -U "$POSTGRES_USER" -d "$1"' sh "$REHEARSAL_DB" \
-    <"$archive" || return 1
   in_api api sh -euc "$on_copy"'
     node node_modules/prisma/build/index.js migrate deploy
     node dist/operations/rehearse-recovery.js
@@ -222,15 +221,22 @@ printf 'candidate_sha=%s\nprevious_sha=%s\nprevious_version=%s\nprevious_api_ima
 cp services/api-gateway/prisma/schema.prisma "$EVIDENCE_DIR/candidate-schema.prisma"
 find services/api-gateway/prisma/migrations -name migration.sql -exec sha256sum {} + > "$EVIDENCE_DIR/candidate-migrations.sha256"
 
-log "taking immediate Witness and identity database backups"
-bash scripts/pilot/backup.sh "$EVIDENCE_DIR"
-bash scripts/ops/backup-status.sh "$EVIDENCE_DIR" 1
+log "taking immediate Witness and identity database backups, encrypted, and sending them off this host"
+# Nobody here can decrypt a backup. So the same dump goes into the copy that the
+# rehearsal uses, while it is being encrypted.
+REHEARSING=1
+export WITNESS_BACKUP_IMAGE="$CANDIDATE_API_ID"
+if ! { make_rehearsal && WITNESS_BACKUP_ALSO_INTO="$REHEARSAL_DB" bash scripts/pilot/backup.sh "$EVIDENCE_DIR" &&
+  bash scripts/ops/backup-status.sh "$EVIDENCE_DIR" 1; }; then
+  log "the backup failed; refusing to migrate. Nothing in production has changed." >&2
+  record "backup_failed"
+  exit 1
+fi
 # Object recovery is a release gate required before WITNESS_APPROVED_RELEASE_SHA
 # is recorded. These dumps do not protect R2.
 
 log "rehearsing the restoration of this backup"
-REHEARSING=1
-if ! rehearse_restoration "$(find "$EVIDENCE_DIR" -maxdepth 1 -name 'witness-*.dump' | sort | tail -n 1)"; then
+if ! rehearse_restoration; then
   log "the rehearsal failed; refusing to migrate. Nothing in production has changed." >&2
   record "rehearsal_failed"
   exit 1
@@ -272,7 +278,13 @@ if [[ -n "${WITNESS_FIRST_ENROLMENT:-}" ]]; then
   # The one taken before cannot be recovered: nothing knows what followed it.
   log "taking the first backup that can be recovered"
   mkdir -p "$EVIDENCE_DIR/enrolled"
-  bash scripts/pilot/backup.sh "$EVIDENCE_DIR/enrolled"
+  # The API is stopped, so nothing else tells the archive about it.
+  if ! { WITNESS_BACKUP_CONFIRM_LATER=1 bash scripts/pilot/backup.sh "$EVIDENCE_DIR/enrolled" &&
+    in_api api node dist/operations/ship-journal.js </dev/null; }; then
+    log "that backup failed. The API stays stopped. See docs/operations/BACKUP_LIFECYCLE.md" >&2
+    record "backup_failed"
+    exit 1
+  fi
 fi
 if ! in_api api node dist/operations/check-database.js; then
   log "the database may not be served as it is. The API stays stopped. See docs/operations/DATABASE_RELEASE_GATES.md" >&2

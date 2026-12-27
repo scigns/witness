@@ -194,16 +194,14 @@ make pilot-backup                    # writes to ~/witness-backups by default
 BACKUP_DIR=/path scripts/pilot/backup.sh /path
 ```
 
-`scripts/pilot/backup.sh` is `scripts/ops/backup.sh` adapted for this compose
-topology: Postgres has no published port (reachable only from the compose
-network, by design), so it runs `pg_dump` through `docker compose exec`
-instead of a direct `DATABASE_URL` connection. It writes a custom-format
-Witness dump and an encrypted Keycloak one, each with a SHA-256 checksum beside
-it. It fails without `WITNESS_BACKUP_CERTIFICATE`. The Witness pair remains
-compatible with the existing application backup/restore flow; Keycloak has a
-[procedure of its own](IDENTITY_PROVIDER_RECOVERY.md). Delete any older
-`keycloak-*.dump`, once you are sure that you do not need it: it holds
-everybody's credentials, unencrypted, and `backup-status.sh` reports it.
+`scripts/pilot/backup.sh` backs up both databases through their container,
+because Postgres has no published port. Each backup is only ever written
+encrypted, with a SHA-256 checksum beside it, and is then sent to a store off this
+host ([how, and what to do when it fails](BACKUP_LIFECYCLE.md)). It fails without
+`WITNESS_BACKUP_CERTIFICATE` and `WITNESS_BACKUP_STORE_…`. Delete any older
+`witness-*.dump` or `keycloak-*.dump`, once you are sure that you do not need it:
+it holds everybody's words or credentials, unencrypted, and can no longer be
+restored with these scripts. `backup-status.sh` reports it.
 
 Under ADR-0011 the graph and search projections
 are rebuildable from the event log; copying them costs storage and buys nothing.
@@ -237,9 +235,8 @@ find one on `$PATH` even where it is installed:
 ~/witness-backups/backup.log 2>&1
 ```
 
-Keep a copy off the node it came from, and encrypt it at rest — it contains
-everything anyone said in a session. Neither is automatic yet. How long each is
-kept, and how it is encrypted, is [proposed](BACKUP_LIFECYCLE.md).
+Encrypting it and sending it off the node are part of that script. How long each
+copy is kept is [proposed](BACKUP_LIFECYCLE.md), and no store is provisioned yet.
 
 ## Backup status
 
@@ -270,7 +267,7 @@ in this document is what to do once it says something isn't.
 ## Restore
 
 ```bash
-DATABASE_URL=… scripts/ops/restore.sh /var/backups/witness/witness-….dump
+WITNESS_COMPOSE=1 scripts/ops/restore.sh <witness-….dump.cms> <private-key.pem>
 ```
 
 The script verifies the checksum and then **refuses** to restore over a database

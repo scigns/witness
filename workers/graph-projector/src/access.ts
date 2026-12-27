@@ -16,7 +16,7 @@ import type pg from 'pg';
  * content. `access.test.ts` fails when there is another one: look at what it
  * does to the tables read here, and then change this.
  */
-export const MIGRATIONS_DIGEST = 'e924b234f2cc5ebe22cb6d1f039ce9e49d6970256f54b5f802e53b0599c34616';
+export const MIGRATIONS_DIGEST = 'b3e04d2886ce25f7dee4da7f525dae9965729743d2a35c2700310b16d330e9b5';
 
 export function digestOf(migrations: readonly { name: string; checksum: string }[]): string {
   const lines = migrations.map(({ name, checksum }) => `${name} ${checksum}\n`).sort();

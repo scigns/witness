@@ -39,6 +39,8 @@ STORE_IMAGE = os.environ.get('WITNESS_REHEARSAL_STORE_IMAGE', 'witness-rehearsal
 # The least that is accepted, and only for a rehearsal: it is waited for several times.
 MAX_LAG_MINUTES = 1
 RETENTION_DAYS = 35
+# As proposed in docs/operations/BACKUP_LIFECYCLE.md.
+BACKUP_DAYS = {'daily': 30, 'weekly': 90, 'monthly': 365}
 
 
 def uuid(end):
@@ -101,7 +103,8 @@ class Place:
         self.checkout = folder / 'checkout'
         self.env_file = folder / 'env'
         self.certificates = folder / 'certificates'
-        self.secrets = {name: secrets.token_hex(16) for name in ('writer', 'recovery', 'keeper', 'root', 'database', 'graph', 'identity')}
+        self.secrets = {name: secrets.token_hex(16) for name in (
+            'writer', 'recovery', 'keeper', 'sender', 'reader', 'root', 'database', 'graph', 'identity')}
         self.docker = shutil.which('docker')
         self.environment = {
             **os.environ,
@@ -156,6 +159,10 @@ class Place:
             'WITNESS_SECURITY_ARCHIVE_BUCKET': 'security', 'WITNESS_SECURITY_ARCHIVE_FORCE_PATH_STYLE': 'true',
             'WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID': 'writer',
             'WITNESS_SECURITY_ARCHIVE_SECRET_ACCESS_KEY': self.secrets['writer'],
+            'WITNESS_BACKUP_STORE_ENDPOINT': 'https://archive:9000', 'WITNESS_BACKUP_STORE_REGION': 'us-east-1',
+            'WITNESS_BACKUP_STORE_BUCKET': 'backups', 'WITNESS_BACKUP_STORE_FORCE_PATH_STYLE': 'true',
+            'WITNESS_BACKUP_STORE_ACCESS_KEY_ID': 'sender',
+            'WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY': self.secrets['sender'],
             'REHEARSAL_FOLDER': HERE, 'REHEARSAL_CERTIFICATES': self.certificates,
             'REHEARSAL_STORE_IMAGE': STORE_IMAGE, 'REHEARSAL_GRAPH_IMAGE': GRAPH_IMAGE,
             'REHEARSAL_STORE_ROOT_USER': 'administrator', 'REHEARSAL_STORE_ROOT_PASSWORD': self.secrets['root'],
@@ -348,6 +355,12 @@ def make_archive():
     store('mb', '--with-lock', 'local/security')
     store('retention', 'set', '--default', 'COMPLIANCE', f'{RETENTION_DAYS}d', 'local/security')
     store('encrypt', 'set', 'sse-s3', 'local/security')
+    for period, days in BACKUP_DAYS.items():
+        store('mb', '--with-lock', f'local/backups-{period}')
+        store('retention', 'set', '--default', 'COMPLIANCE', f'{days}d', f'local/backups-{period}')
+        store('encrypt', 'set', 'sse-s3', f'local/backups-{period}')
+        store('ilm', 'rule', 'add', '--expire-days', str(days + 1), '--noncurrent-expire-days', '1',
+              f'local/backups-{period}')
     allowed = {
         'writer': [(['s3:PutObject', 's3:GetObject'], f'security/{ENVIRONMENT}/*')],
         'recovery': [
@@ -360,6 +373,12 @@ def make_archive():
             (['s3:PutObject'], f'security*/_checkpoints/{ENVIRONMENT}/*'),
             (['s3:ListBucket', 's3:ListBucketVersions', 's3:GetBucketVersioning',
               's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'security*'),
+        ],
+        'sender': [(['s3:PutObject', 's3:AbortMultipartUpload'], f'backups-*/{ENVIRONMENT}/*')],
+        'reader': [
+            (['s3:GetObject', 's3:GetObjectVersion', 's3:GetObjectRetention'], 'backups-*/*'),
+            (['s3:ListBucket', 's3:ListBucketVersions', 's3:GetBucketVersioning', 's3:GetLifecycleConfiguration',
+              's3:GetBucketObjectLockConfiguration', 's3:GetEncryptionConfiguration'], 'backups-*'),
         ],
         # For the damaged copies further down, which only the rehearsal writes to.
         'copies': [(['s3:PutObject', 's3:GetObject'], 'security-*/*')],
@@ -482,13 +501,75 @@ def ordinary_release():
           result.returncode == 0 and 'deploy succeeded' in said, said)
     check('and leaves no copy of the database behind',
           sql("SELECT count(*) FROM pg_database WHERE datname = 'witness_rehearsal'") == '0')
-    [identities] = evidence.glob('keycloak-*.dump.cms')
-    check('its backup of the identity provider is encrypted, and is on record',
-          b'PGDMP' not in identities.read_bytes() and sql(
-              f"SELECT count(*) FROM identity_backup WHERE sha256 = '{hashlib.sha256(identities.read_bytes()).hexdigest()}'"
-          ) == '1')
-    [backup] = evidence.glob('witness-*.dump')
+    for system, table in (('keycloak', 'identity_backup'), ('witness', 'witness_backup')):
+        [backup] = evidence.glob(f'{system}-*.dump.cms')
+        digest = hashlib.sha256(backup.read_bytes()).hexdigest()
+        check(f'its backup of {system} is encrypted, and is on record', b'PGDMP' not in backup.read_bytes()
+              and sql(f"SELECT count(*) FROM {table} WHERE sha256 = '{digest}'") == '1')
+        check('and is off the host, for each period', all(
+            any(digest in name for name in off_the_host(period)) for period in BACKUP_DAYS))
+    check('nothing else is left of either', not list(evidence.rglob('*.dump')) and not list(evidence.rglob('*.tmp')))
     return backup
+
+
+def off_the_host(period):
+    listing = store('ls', '--json', f'local/backups-{period}/{ENVIRONMENT}/').stdout
+    return [json.loads(line)['key'] for line in listing.splitlines()]
+
+
+def look_at_backups(ok=True, days=None):
+    """Whoever looks after the backups, with their own rights, and neither a key nor the database."""
+    days = days or BACKUP_DAYS
+    result = in_image('backup-store', 'node', 'dist/operations/inspect-backups.js',
+                      *(part for period, n in days.items() for part in (f'--{period}-days', str(n))), ok=ok,
+                      env={**for_reading(), 'WITNESS_BACKUP_STORE_ACCESS_KEY_ID': '',
+                           'WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY': ''})
+    result.said = result.stdout + result.stderr
+    return result
+
+
+def for_reading():
+    return {'WITNESS_BACKUP_IMAGE': IMAGES['api'], 'WITNESS_BACKUP_STORE_READER_ACCESS_KEY_ID': 'reader',
+            'WITNESS_BACKUP_STORE_READER_SECRET_ACCESS_KEY': place.secrets['reader']}
+
+
+def rights_over_the_backups():
+    log('What the production host could do to the backups')
+    sent = f'backups-daily/{ENVIRONMENT}/{off_the_host("daily")[0]}'
+    version = json.loads(store('ls', '--versions', '--json', f'local/{sent}').stdout.splitlines()[0])['versionId']
+    for what, command in (
+        ('list them', ('ls', f'sender/backups-daily/{ENVIRONMENT}/')),
+        ('read one', ('cat', f'sender/{sent}')),
+        ('delete one', ('rm', f'sender/{sent}')),
+        ('delete a version', ('rm', '--version-id', version, f'sender/{sent}')),
+        ('shorten how long one is kept', ('retention', 'set', '--version-id', version, 'GOVERNANCE', '1d', f'sender/{sent}')),
+        ('reach the security archive', ('ls', 'sender/security/')),
+    ):
+        refused = store(*command, ok=False)
+        check(f'it cannot {what}', refused.returncode != 0, refused.stdout)
+    forced = store('rm', '--version-id', version, '--bypass', f'local/{sent}', ok=False)
+    check('not even the store’s administrator can delete one before its time', forced.returncode != 0, forced.stdout)
+    refused = store('pipe', f'reader/backups-daily/{ENVIRONMENT}/x', input='x', ok=False)
+    check('whoever reads them can add nothing', refused.returncode != 0, refused.stdout)
+    whole = look_at_backups()
+    found = json.loads(whole.stdout)
+    check('seen from outside, they are whole, locked, and will end', found['problems'] == [] and all(
+        len(one['verified']) == 2 for one in found['periods'].values()), whole.said)
+    longer = look_at_backups(ok=False, days={**BACKUP_DAYS, 'daily': 60})
+    check('and it is said when they are kept for less than was agreed',
+          longer.returncode != 0 and 'has to be at least 60' in longer.said, longer.said)
+
+
+def brought_back(folder):
+    """The newest of each, from the store alone."""
+    fetch = ['bash', 'scripts/ops/fetch-backup.sh']
+    options = {'cwd': place.checkout, 'env': {**place.environment, **for_reading(), 'WITNESS_COMPOSE': '1'}}
+    listed = [line.split() for line in run([*fetch, '--list'], **options).stdout.splitlines()]
+    names = [max(name for period, name, *_ in listed if period == 'daily' and name.startswith(system))
+             for system in ('witness', 'keycloak')]
+    for name in names:
+        run([*fetch, 'daily', name, str(folder)], **options)
+    return [folder / name for name in names]
 
 
 def snapshot(source, target):
@@ -572,9 +653,8 @@ def restore_dump(backup):
     services('stop', 'api')
     services('exec', '-T', 'postgres', 'sh', '-c',
              'dropdb --force -U witness witness && createdb -U witness witness', stdin=subprocess.DEVNULL)
-    with backup.open('rb') as archive:
-        services('exec', '-T', 'postgres', 'pg_restore', '--exit-on-error', '--no-owner', '-U', 'witness', '-d', 'witness',
-                 stdin=archive)
+    run(['bash', 'scripts/ops/restore.sh', str(backup), str(place.folder / 'backup.key')], cwd=place.checkout,
+        env={**place.environment, 'WITNESS_COMPOSE': '1'})
     in_image('api', 'node', 'node_modules/prisma/build/index.js', 'migrate', 'deploy')
 
 
@@ -725,7 +805,6 @@ def host_lost_at_once():
               'withdrawal_reason', NULL, 'version', 1)) r FROM participant_consent_record s WHERE id = '{uuid("601")}') x""")
     backups = place.folder / 'before-the-loss'
     run(['bash', 'scripts/pilot/backup.sh', str(backups)], cwd=place.checkout, env=place.environment)
-    [backup], [identities] = backups.glob('witness-*.dump'), backups.glob('keycloak-*.dump.cms')
     done(ask('PUT', f'/api/v1/workspaces/{WORKSPACE}/retention', 'fresh-session', {'months': 12}))
     erasure = f'/api/v1/workspaces/{WORKSPACE}/retention/co_design_session/{fourth}/erasure'
     plan = done(ask('GET', erasure, 'fresh-session'))['plan']
@@ -745,6 +824,11 @@ def host_lost_at_once():
     run([place.docker, 'volume', 'rm', f'{PROJECT}_postgres-data'])
     check('nothing is left of that database', run(
         [place.docker, 'volume', 'inspect', f'{PROJECT}_postgres-data'], ok=False).returncode != 0)
+    # The backups that were on it are lost as well.
+    shutil.rmtree(backups)
+    shutil.rmtree(place.folder / 'evidence')
+    backup, identities = brought_back(place.folder / 'brought-back')
+    check('lost host: both backups come back from the store, whole', backup.exists() and identities.exists())
 
     start_database()
     restore_dump(backup)
@@ -795,6 +879,7 @@ def main():
     everything_that_must_last()
     archive_outage()
     rights_in_the_archive()
+    rights_over_the_backups()
 
     log('The backup from before all that is restored')
     services('stop', 'api')

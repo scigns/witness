@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { AccessGate } from '../infrastructure/access-gate.js';
 import type { IdentityProviderGate } from '../identity-provider/identity-provider-gate.js';
+import type { PrismaService } from '../infrastructure/prisma.service.js';
 import type { MailerService } from '../infrastructure/mailer.js';
 import type { SecurityJournalService } from '../security-journal/security-journal.service.js';
 import { OperatorAlertsService } from './operator-alerts.service.js';
@@ -13,6 +14,16 @@ function setUp(operatorAlertEmail: string | null = 'operator@example.org') {
     open: true,
     unreachableSince: null as Date | null,
     closedSince: null as Date | null,
+    sealedAt: new Date(0),
+    /** Of each database, the last that left the host. */
+    left: { witness: new Date(8.64e15), keycloak: new Date(8.64e15) },
+  };
+  const prisma = {
+    databaseSeal: { findUnique: async () => ({ sealedAt: service.sealedAt }) },
+    storedBackup: {
+      findMany: async ({ where }: { where: { takenAt: { gt: Date } } }) =>
+        Object.values(service.left).filter((at) => at > where.takenAt.gt),
+    },
   };
   const sendOperatorAlert = vi.fn().mockResolvedValue({ messageId: null });
   const alerts = new OperatorAlertsService(
@@ -20,6 +31,7 @@ function setUp(operatorAlertEmail: string | null = 'operator@example.org') {
     service as unknown as SecurityJournalService,
     { sendOperatorAlert } as unknown as MailerService,
     service as unknown as IdentityProviderGate,
+    prisma as unknown as PrismaService,
     { operatorAlertEmail, securityArchive: { environment: 'pilot' } } as never,
   );
   const told = () => sendOperatorAlert.mock.calls.map(([, { state }]) => state as string);
@@ -53,6 +65,26 @@ describe('operator alerts', () => {
     service.closedSince = null;
     await alerts.look(2 * MINUTE);
     expect(told()).toEqual(['sign_in_closed', 'open']);
+  });
+
+  it('say when a database has had no backup off the host for a day, and when it has again', async () => {
+    const { service, alerts, told } = setUp();
+    const HOUR = 60 * MINUTE;
+    service.sealedAt = new Date(10 * HOUR);
+    service.left.keycloak = new Date(0);
+    await alerts.look(30 * HOUR);
+    expect(told()).toEqual([]);
+    await alerts.look(37 * HOUR);
+    await alerts.look(38 * HOUR);
+    expect(told()).toEqual(['backups_overdue']);
+    // Whether people are served is another matter, and is said as well.
+    service.open = false;
+    await alerts.look(39 * HOUR);
+    expect(told()).toEqual(['backups_overdue', 'closed']);
+    service.open = true;
+    service.left.keycloak = new Date(39 * HOUR);
+    await alerts.look(40 * HOUR);
+    expect(told()).toEqual(['backups_overdue', 'closed', 'open', 'backups_current']);
   });
 
   it('are repeated while it lasts, and until they can be sent', async () => {

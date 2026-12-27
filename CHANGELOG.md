@@ -37,6 +37,14 @@ own subsection, regardless of size — those changes carry obligations for opera
   enrolled identity provider, backups need `WITNESS_BACKUP_CERTIFICATE`, and only Keycloak 26.0 is
   accepted. Migration `20261227120000_identity_provider` is additive
   ([runbook](docs/operations/IDENTITY_PROVIDER_RECOVERY.md)).
+- Encrypted backups off the host. Witness's own backup, like Keycloak's, is now only written encrypted.
+  Both are sent to a separate S3-compatible store that production can add to, and not read or delete
+  from, and a release stops if they do not arrive. Only a backup that is on record in the security
+  archive can be recovered. The operator is told when none has left the host for 26 hours.
+  **Operators:** `scripts/pilot/backup.sh` and `deploy.sh` now need `WITNESS_BACKUP_CERTIFICATE` and the
+  `WITNESS_BACKUP_STORE_…` settings, `restore.sh` needs the private key, and unencrypted older dumps are
+  refused. No store is provisioned. Migration `20261227180000_database_backups` is additive
+  ([runbook](docs/operations/BACKUP_LIFECYCLE.md)).
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).
   Help from Witness staff for someone who has lost every sign-in is required and not yet built.

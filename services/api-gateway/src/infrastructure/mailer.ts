@@ -3,7 +3,7 @@ import nodemailer from 'nodemailer';
 
 import type { WitnessConfig } from '@witness/config';
 
-import type { ServiceState } from '../observability/operator-alerts.service.js';
+import type { BackupState, ServiceState } from '../observability/operator-alerts.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
 
 export interface InvitationMail {
@@ -26,7 +26,9 @@ export interface WorkspaceInvitationMail {
 }
 
 /** The subject, and then what it says. */
-const OPERATOR_ALERTS: Readonly<Record<ServiceState, readonly [string, ...string[]]>> = {
+const OPERATOR_ALERTS: Readonly<
+  Record<ServiceState | BackupState, readonly [string, ...string[]]>
+> = {
   closed: [
     'Witness has closed itself',
     'Witness answers nobody at the moment, because it cannot vouch for its database: the security',
@@ -43,6 +45,15 @@ const OPERATOR_ALERTS: Readonly<Record<ServiceState, readonly [string, ...string
     'The identity provider cannot be relied on: its database is not the current one, was restored',
     'and not reconciled, or cannot be reached. The log of the API says which. Whoever is signed in',
     'already goes on. There is no way to open it by force.',
+  ],
+  backups_overdue: [
+    'No backup of Witness has left its host for more than a day',
+    'Witness still answers. If its host were lost now, everything since the last backup would be',
+    'lost too. Look at what scripts/pilot/backup.sh said when it last ran, or whether it ran.',
+  ],
+  backups_current: [
+    'Backups of Witness leave its host again',
+    'Both databases have one from the last day, encrypted and off the host.',
   ],
   open: ['Witness is open again', 'Its database is vouched for, and the archive has everything.'],
 };
@@ -133,15 +144,22 @@ export class MailerService {
   /** To whoever runs this installation. It names the installation and nothing in it. */
   async sendOperatorAlert(
     to: string,
-    { environment, state }: { readonly environment: string; readonly state: ServiceState },
+    {
+      environment,
+      state,
+    }: { readonly environment: string; readonly state: ServiceState | BackupState },
   ): Promise<{ readonly messageId: string | null }> {
     const [subject, ...text] = OPERATOR_ALERTS[state];
     return this.send({
       to,
       subject: `[${environment}] ${subject}`,
-      text: [...text, '', 'See docs/operations/DATABASE_RELEASE_GATES.md, "When it closes".'].join(
-        '\n',
-      ),
+      text: [
+        ...text,
+        '',
+        state.startsWith('backups_')
+          ? 'See docs/operations/BACKUP_LIFECYCLE.md, "When it fails".'
+          : 'See docs/operations/DATABASE_RELEASE_GATES.md, "When it closes".',
+      ].join('\n'),
     });
   }
 

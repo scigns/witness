@@ -1,8 +1,8 @@
 /**
  * Tells whoever runs Witness when it closes itself, when the security archive
- * cannot be reached and it is about to, and when nobody can sign in. Nobody else is told, and the
- * message says nothing about anybody: only which installation, and what state
- * it is in.
+ * cannot be reached and it is about to, when nobody can sign in, and when no
+ * backup has left this host for a day. Nobody else is told, and the message says
+ * nothing about anybody: only which installation, and what state it is in.
  *
  * It cannot tell that this host is gone. Whoever looks after the archive hears
  * of that, from `operations/checkpoint-archive.ts` on another machine.
@@ -18,8 +18,10 @@ import {
 
 import type { WitnessConfig } from '@witness/config';
 
+import { BACKUP_SYSTEMS } from '../backups/backup-name.js';
 import { AccessGate } from '../infrastructure/access-gate.js';
 import { IdentityProviderGate } from '../identity-provider/identity-provider-gate.js';
+import { PrismaService } from '../infrastructure/prisma.service.js';
 import { MailerService } from '../infrastructure/mailer.js';
 import { SecurityJournalService } from '../security-journal/security-journal.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
@@ -30,20 +32,31 @@ const LOOK_EVERY_MS = 30_000;
 const UNREACHABLE_FOR_MS = 60_000;
 /** While it lasts. */
 const REMIND_AFTER_MS = 4 * 60 * 60_000;
+/** One is taken every night, and may take a while. */
+const BACKUP_EVERY_MS = 26 * 60 * 60_000;
 
 export type ServiceState = 'open' | 'archive_unreachable' | 'sign_in_closed' | 'closed';
+/** Said apart from the other: neither has anything to do with whether people are served. */
+export type BackupState = 'backups_current' | 'backups_overdue';
+
+interface Told<State> {
+  readonly state: State;
+  readonly at: number;
+}
 
 @Injectable()
 export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(OperatorAlertsService.name);
   private timer: NodeJS.Timeout | null = null;
-  private told: { readonly state: ServiceState; readonly at: number } = { state: 'open', at: 0 };
+  private toldOfService: Told<ServiceState> = { state: 'open', at: 0 };
+  private toldOfBackups: Told<BackupState> = { state: 'backups_current', at: 0 };
 
   constructor(
     private readonly gate: AccessGate,
     private readonly journal: SecurityJournalService,
     private readonly mailer: MailerService,
     private readonly identityProvider: IdentityProviderGate,
+    private readonly prisma: PrismaService,
     @Inject(WITNESS_CONFIG)
     private readonly config: Pick<WitnessConfig, 'operatorAlertEmail' | 'securityArchive' | 'smtp'>,
   ) {}
@@ -64,17 +77,50 @@ export class OperatorAlertsService implements OnApplicationBootstrap, OnModuleDe
 
   /** Sends what is new. What could not be sent is tried again the next time. */
   async look(now = Date.now()): Promise<void> {
+    if (this.config.operatorAlertEmail === null) return;
+    this.toldOfService = await this.tell(await this.state(now), this.toldOfService, 'open', now);
+    // Null while the database cannot say: that is what the other one is about.
+    const backups = await this.backups(now);
+    if (backups === null) return;
+    this.toldOfBackups = await this.tell(backups, this.toldOfBackups, 'backups_current', now);
+  }
+
+  /** What was told by now. */
+  private async tell<State extends ServiceState | BackupState>(
+    state: State,
+    told: Told<State>,
+    allIsWell: State,
+    now: number,
+  ): Promise<Told<State>> {
     const to = this.config.operatorAlertEmail;
-    if (to === null) return;
-    const state = await this.state(now);
-    const { state: before, at } = this.told;
-    if (state === before && (state === 'open' || now - at < REMIND_AFTER_MS)) return;
+    if (state === told.state && (state === allIsWell || now - told.at < REMIND_AFTER_MS)) {
+      return told;
+    }
     try {
       const environment = this.config.securityArchive?.environment ?? 'development';
-      await this.mailer.sendOperatorAlert(to, { environment, state });
-      this.told = { state, at: now };
+      await this.mailer.sendOperatorAlert(to ?? '', { environment, state });
+      return { state, at: now };
     } catch (error) {
       this.logger.error(`Could not alert the operator: ${describeFailure(error)}`);
+      return told;
+    }
+  }
+
+  /** Whether each database had a backup that left this host lately. */
+  private async backups(now: number): Promise<BackupState | null> {
+    try {
+      const since = new Date(now - BACKUP_EVERY_MS);
+      // New, or recovered: then the first one is due a day later.
+      const seal = await this.prisma.databaseSeal.findUnique({ where: { id: 1 } });
+      if (seal === null || seal.sealedAt > since) return 'backups_current';
+      const left = await this.prisma.storedBackup.findMany({
+        where: { takenAt: { gt: since } },
+        distinct: ['system'],
+        select: { system: true },
+      });
+      return left.length === BACKUP_SYSTEMS.length ? 'backups_current' : 'backups_overdue';
+    } catch {
+      return null;
     }
   }
 

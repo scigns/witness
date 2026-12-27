@@ -164,7 +164,8 @@ deployment needs to be reset before real use:
 - **If real client data already exists** alongside the failed synthetic
   test, do not drop the database. Instead restore the pre-onboarding backup
   taken in step 1 (`scripts/ops/restore.sh`, which refuses to overwrite a
-  live database unless `WITNESS_RESTORE_CONFIRM` names it explicitly), then
+  live database unless `WITNESS_RESTORE_CONFIRM` names it explicitly, and
+  needs the private key; [how](BACKUP_LIFECYCLE.md#bringing-one-back)), then
   redo onboarding from the step that failed.
 - Either way, this is the one point in onboarding where a database-level
   action is legitimate — it is a deployment reset, not a workaround for a

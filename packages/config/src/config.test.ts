@@ -16,6 +16,7 @@ import {
   loadConfig,
   publicConfig,
   readArchiveInspection,
+  readBackupStore,
   recoveryCredentials,
 } from './index.js';
 
@@ -563,6 +564,65 @@ describe('web base URL', () => {
         WITNESS_WEB_BASE_URL: '/witness',
       }),
     ).toThrow(/not a valid absolute URL/i);
+  });
+});
+
+describe('where backups go', () => {
+  const env = {
+    WITNESS_ENVIRONMENT_ID: 'pilot',
+    WITNESS_BACKUP_STORE_ENDPOINT: 'https://backups.example.org',
+    WITNESS_BACKUP_STORE_REGION: 'x',
+    WITNESS_BACKUP_STORE_BUCKET: 'backups',
+    WITNESS_BACKUP_STORE_ACCESS_KEY_ID: 'sender',
+    WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY: 'SYNTHETIC-BACKUP-SECRET',
+  };
+  const read = (changes: Record<string, string>, profile = 'hybrid') =>
+    readBackupStore({ ...env, ...changes }, profile, 'writer');
+
+  it('is a bucket for each period, and everything about it is needed', () => {
+    expect(read({}, 'sovereign').config).toMatchObject({
+      buckets: { daily: 'backups-daily', weekly: 'backups-weekly', monthly: 'backups-monthly' },
+      credentials: { accessKeyId: 'sender' },
+    });
+    for (const name of Object.keys(env)) {
+      if (name === 'WITNESS_BACKUP_STORE_ENDPOINT') continue;
+      const { config, problems } = read({ [name]: '' });
+      expect(config).toBeNull();
+      expect(problems.join()).toContain(name);
+    }
+    // The sender's do not do for reading.
+    const { problems } = readBackupStore(env, 'hybrid', 'reader');
+    expect(problems.join()).toContain('WITNESS_BACKUP_STORE_READER_ACCESS_KEY_ID');
+    expect(problems.join()).not.toContain('SYNTHETIC');
+  });
+
+  it.each([
+    ['plain http', { WITNESS_BACKUP_STORE_ENDPOINT: 'http://x.example' }, 'https'],
+    ['no address', { WITNESS_BACKUP_STORE_ENDPOINT: 'x' }, 'not a URL'],
+    ['the archive’s bucket', { WITNESS_SECURITY_ARCHIVE_BUCKET: 'backups-weekly' }, 'else uses'],
+    ['the archive’s user', { WITNESS_SECURITY_ARCHIVE_ACCESS_KEY_ID: 'sender' }, 'also used'],
+  ])('is refused with %s', (_, changes, why) => {
+    expect(read(changes)).toMatchObject({
+      config: null,
+      problems: [expect.stringContaining(why)],
+    });
+  });
+
+  it('is not AWS in a sovereign deployment', () => {
+    for (const endpoint of ['', 'https://s3.ap-southeast-2.amazonaws.com']) {
+      const changes = { WITNESS_BACKUP_STORE_ENDPOINT: endpoint };
+      expect(read(changes, 'sovereign').problems.join()).toContain('ADR-0009');
+      expect(read(changes).problems).toEqual([]);
+    }
+  });
+
+  it('is never told to the running service with a way in', () => {
+    for (const name of [
+      'WITNESS_BACKUP_STORE_SECRET_ACCESS_KEY',
+      'WITNESS_BACKUP_STORE_READER_ACCESS_KEY_ID',
+    ]) {
+      expect(() => loadConfig({ ...base, [name]: 'x' })).toThrow(/WITNESS_BACKUP_STORE_/u);
+    }
   });
 });
 

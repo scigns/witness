@@ -10,6 +10,11 @@ It does not change DNS, Cloudflare Tunnel routes, Keycloak clients, application
 configuration, or production data. Production commands below are operator-only
 and must be run with an approved change record.
 
+> **Changed since (December 2026).** Both dumps are now only written encrypted, as
+> `witness-<UTC>.dump.cms` and `keycloak-<UTC>.dump.cms`, and sent off the host. The
+> unencrypted `.dump` files that this record describes can no longer be restored with
+> `scripts/ops/restore.sh`. What holds now is in [Backup lifecycle](BACKUP_LIFECYCLE.md).
+
 ## Backup inventory
 
 Run `scripts/pilot/backup.sh <protected-backup-directory>` on the production
@@ -67,7 +72,7 @@ witness-restore-drill`); production was never touched by this drill.
 ## Incident: backup cron silently failing, 2026-08-31 through 2026-09-06
 
 `scripts/pilot/backup.sh` invokes `docker compose exec`, which interpolates
-the *entire* compose file before running, including `services.api.environment`
+the _entire_ compose file before running, including `services.api.environment`
 entries for `WITNESS_BUILD_ID` and `WITNESS_VERSION`
 (`${WITNESS_BUILD_ID:?WITNESS_BUILD_ID must be set}` in
 `deployments/cloud-managed/docker-compose.pilot.yml`). Those two values are

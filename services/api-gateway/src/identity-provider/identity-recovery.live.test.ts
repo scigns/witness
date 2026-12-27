@@ -441,7 +441,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     succeeded(command('backup.sh', [folder]));
     witnessDump = join(
       folder,
-      readdirSync(folder).find((name) => name.endsWith('.dump'))!,
+      readdirSync(folder).find((name) => /^witness-.*\.dump\.cms$/u.test(name))!,
     );
 
     // Ana replaces her password, then asks for another link and leaves it.
@@ -537,7 +537,7 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     expect(await accountOf(last.cookie)).toBe(before['dev']);
     await api.stop();
     live = second;
-    succeeded(command('restore.sh', [witnessDump]));
+    succeeded(command('restore.sh', [witnessDump, privateKey]));
 
     // Recovered itself first, or nothing can be said of the other.
     expect(command('recover-identity.js').ok).toBe(false);

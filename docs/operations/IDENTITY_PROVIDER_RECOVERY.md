@@ -18,21 +18,21 @@ founder's authorisation. Witness's own database comes first:
 scripts and commands, and the built API. "Rehearsal" is `scripts/release/rehearse_recovery.py`,
 with the pilot's own Compose file. Every pull request must pass both.
 
-| Safeguard                                                                                                  | Implemented      | Tested by                                                            | Outstanding before production                                    |
-| ---------------------------------------------------------------------------------------------------------- | ---------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Backups of Keycloak are only ever encrypted                                                                | Yes              | Keycloak tests; rehearsal; `deploy.test.py`                          | A real certificate, and somebody else who keeps its key          |
-| A copy has the same accounts, ids, credentials, roles, clients and realm settings                          | Yes              | Keycloak tests: ten tables compared, content and all                 | The real amount of data                                          |
-| Only a backup that is on record is restored, unchanged, and with its own key                               | Yes              | Keycloak tests: altered, unknown, from before enrolment, wrong key   | None known                                                       |
-| Keycloak cannot connect to what was restored before it is reconciled                                       | Yes              | Keycloak tests; rehearsal, with a lost host                          | None known                                                       |
-| Nobody signs in unless Keycloak's database is proven to be the current one, and the sign-in happened there | Yes              | Keycloak tests: restored, put back, ahead, another copy, unreachable | None known                                                       |
-| Removed, disabled and deleted identities stay closed                                                       | Yes              | Keycloak tests                                                       | Changes at Keycloak while Witness is down: see [limits](#limits) |
-| Old passwords, reset links, browsers and Witness sessions open nothing                                     | Yes              | Keycloak tests                                                       | None known                                                       |
-| Whoever has a recycled address gets a new identity, and nothing of the old one                             | Yes              | Keycloak tests                                                       | None known                                                       |
-| Someone who has only the mailbox does not get past a second factor                                         | After a recovery | Keycloak tests, with an authenticator app's codes                    | [Ordinary password resets](#found-on-the-way)                    |
-| The operator is told that nobody can sign in                                                               | Yes              | Without a mail server                                                | A real address, and a message received                           |
-| Backups leave the host, and end                                                                            | No               | No                                                                   | The next milestone. Periods are provisional                      |
-| Staff-assisted recovery                                                                                    | No               | No                                                                   | Deferred by the founder                                          |
-| A recovery on a real host, with real people                                                                | No               | No                                                                   | A drill, and the founder's authorisation                         |
+| Safeguard                                                                                                  | Implemented                | Tested by                                                            | Outstanding before production                                    |
+| ---------------------------------------------------------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Backups of Keycloak are only ever encrypted                                                                | Yes                        | Keycloak tests; rehearsal; `deploy.test.py`                          | A real certificate, and somebody else who keeps its key          |
+| A copy has the same accounts, ids, credentials, roles, clients and realm settings                          | Yes                        | Keycloak tests: ten tables compared, content and all                 | The real amount of data                                          |
+| Only a backup that is on record is restored, unchanged, and with its own key                               | Yes                        | Keycloak tests: altered, unknown, from before enrolment, wrong key   | None known                                                       |
+| Keycloak cannot connect to what was restored before it is reconciled                                       | Yes                        | Keycloak tests; rehearsal, with a lost host                          | None known                                                       |
+| Nobody signs in unless Keycloak's database is proven to be the current one, and the sign-in happened there | Yes                        | Keycloak tests: restored, put back, ahead, another copy, unreachable | None known                                                       |
+| Removed, disabled and deleted identities stay closed                                                       | Yes                        | Keycloak tests                                                       | Changes at Keycloak while Witness is down: see [limits](#limits) |
+| Old passwords, reset links, browsers and Witness sessions open nothing                                     | Yes                        | Keycloak tests                                                       | None known                                                       |
+| Whoever has a recycled address gets a new identity, and nothing of the old one                             | Yes                        | Keycloak tests                                                       | None known                                                       |
+| Someone who has only the mailbox does not get past a second factor                                         | After a recovery           | Keycloak tests, with an authenticator app's codes                    | [Ordinary password resets](#found-on-the-way)                    |
+| The operator is told that nobody can sign in                                                               | Yes                        | Without a mail server                                                | A real address, and a message received                           |
+| Backups leave the host, and end                                                                            | [Yes](BACKUP_LIFECYCLE.md) | Rehearsal: recovered from the store alone                            | The store. Periods are provisional                               |
+| Staff-assisted recovery                                                                                    | No                         | No                                                                   | Deferred by the founder                                          |
+| A recovery on a real host, with real people                                                                | No                         | No                                                                   | A drill, and the founder's authorisation                         |
 
 ## How a copy is recognised
 
@@ -83,7 +83,7 @@ the [security archive](DATABASE_RELEASE_GATES.md#an-api-serves-only-the-current-
    recovery.
 
 4. **Take a backup.** One from before enrolment can never be recovered. `scripts/pilot/backup.sh`
-   writes both databases, and only Keycloak's is encrypted so far.
+   writes both databases, encrypted, and sends them [off the host](BACKUP_LIFECYCLE.md).
 
 ## Recovering
 
@@ -185,9 +185,8 @@ no option to go on without. If it fails half way, run it again.
   seal.
 - **A copy on record is trusted for what it holds.** Someone who could change accounts at Keycloak
   before the backup is in it, unless Witness knew better.
-- **Witness's own backup is not encrypted yet**, and none of them leaves the host by itself. Until
-  the next milestone both have to be done by hand. How long they are kept is
-  [provisional](BACKUP_LIFECYCLE.md), until legal and data governance review.
+- **How long backups are kept** is [provisional](BACKUP_LIFECYCLE.md), until legal and data governance
+  review, and the store they go to is not provisioned.
 
 ## Found on the way
 

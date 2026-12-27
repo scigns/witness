@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# For identity-backup.sh and identity-restore.sh: how to reach the two databases.
+# For backup.sh, restore.sh, identity-backup.sh and identity-restore.sh: how to
+# reach the two databases. With ONLY_WITNESS set, only Witness's own.
 #
 # With WITNESS_COMPOSE set, through the pilot's PostgreSQL container, as
 # scripts/pilot/backup.sh does. Otherwise directly, with DATABASE_URL for
@@ -36,12 +37,14 @@ if [[ -n "${WITNESS_COMPOSE:-}" ]]; then
 else
   # shellcheck disable=SC2034
   PG=()
-  PROVIDER_URL="$(plain_url "${WITNESS_IDENTITY_ADMIN_DATABASE_URL:?must be set}")"
-  PROVIDER_NAME="${PROVIDER_URL##*/}"
   WITNESS=(-d "$(plain_url "${DATABASE_URL:?must be set}")")
-  PROVIDER=(-d "$PROVIDER_URL")
-  # shellcheck disable=SC2034
-  SERVER=(-d "${PROVIDER_URL%/*}/postgres")
+  if [[ -z "${ONLY_WITNESS:-}" ]]; then
+    PROVIDER_URL="$(plain_url "${WITNESS_IDENTITY_ADMIN_DATABASE_URL:?must be set}")"
+    PROVIDER_NAME="${PROVIDER_URL##*/}"
+    PROVIDER=(-d "$PROVIDER_URL")
+    # shellcheck disable=SC2034
+    SERVER=(-d "${PROVIDER_URL%/*}/postgres")
+  fi
 fi
 
 # Reads its statements from stdin, so that nothing is quoted twice. `name=value`

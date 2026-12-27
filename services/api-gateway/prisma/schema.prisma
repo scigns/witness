@@ -1015,6 +1015,37 @@ model IdentityBackup {
   @@map("identity_backup")
 }
 
+/// Encrypted backups of this database. One that neither this nor the security
+/// archive knows is not recovered.
+model WitnessBackup {
+  id      String   @id @db.Uuid
+  sha256  String   @db.Char(64)
+  takenAt DateTime @default(dbgenerated("clock_timestamp()")) @map("taken_at") @db.Timestamptz(6)
+
+  @@map("witness_backup")
+}
+
+/// Which backup this database was restored from, until it is recovered.
+model RestoredBackup {
+  id     Int    @id @default(1) @db.SmallInt
+  sha256 String @db.Char(64)
+
+  @@map("restored_backup")
+}
+
+/// Copies that the store off this host has confirmed (`src/backups`).
+model StoredBackup {
+  sha256   String   @db.Char(64)
+  period   String   @db.VarChar(16)
+  system   String   @db.VarChar(16)
+  takenAt  DateTime @map("taken_at") @db.Timestamptz(6)
+  storedAt DateTime @default(dbgenerated("clock_timestamp()")) @map("stored_at") @db.Timestamptz(6)
+
+  @@id([sha256, period])
+  @@index([system, period, takenAt])
+  @@map("stored_backup")
+}
+
 /// An identity at the provider that was removed from an account. A trigger
 /// writes it whenever a link is deleted, and another refuses to link it again.
 /// It has no end date: whoever has the old password there still proves it.
