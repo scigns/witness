@@ -1,15 +1,15 @@
 # ADR-0037: Recover from copies outside production, and say so only when all of it is back
 
-|                        |                                                                                            |
-| ---------------------- | ------------------------------------------------------------------------------------------ |
-| **Status**             | Proposed                                                                                   |
-| **Date**               | 2026-12-27                                                                                 |
-| **Deciders**           | Founder (governance decisions below); Engineering (the rest), pending founder ratification |
-| **Consulted**          | The founder's reviews of pull requests 310 to 314                                          |
-| **Informed**           | Architecture, Security, Operations                                                         |
-| **Supersedes**         | —                                                                                          |
-| **Related**            | ADR-0009, ADR-0011, ADR-0013, ADR-0036; R-17, R-20, R-23                                   |
-| **Principles engaged** | P1, P3, P6                                                                                 |
+| | |
+|---|---|
+| **Status** | Proposed |
+| **Date** | 2026-12-27 |
+| **Deciders** | Founder (governance decisions below); Engineering (the rest), pending founder ratification |
+| **Consulted** | The founder's reviews of pull requests 310 to 314 |
+| **Informed** | Architecture, Security, Operations |
+| **Supersedes** | — |
+| **Related** | ADR-0009, ADR-0011, ADR-0013, ADR-0036; R-17, R-20, R-23 |
+| **Principles engaged** | P1, P3, P6 |
 
 ## Context
 
