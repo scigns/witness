@@ -32,10 +32,14 @@ own subsection, regardless of size — those changes carry obligations for opera
 - Backup and recovery of the identity provider. Keycloak's backups are written only encrypted. Nobody
   signs in unless its database is proven to be the current one. A restored copy stays closed until it
   is reconciled with Witness's own database and the security archive: identities that were removed,
-  disabled or deleted stay closed, and old passwords, reset links and sessions open nothing.
-  **Operators:** every profile but `development` now needs `WITNESS_IDENTITY_DATABASE_URL` and an
+  disabled or deleted stay closed, and old passwords, reset links, sessions and second factors open
+  nothing. Keycloak disables or deletes an identity only once the security archive has it, and its
+  Witness sessions end with it. A reset link never gets past a second factor or replaces it, so whoever
+  loses their authenticator needs an administrator. The two test accounts are only in the development
+  stack. **Operators:** every profile but `development` now needs `WITNESS_IDENTITY_DATABASE_URL` and an
   enrolled identity provider, backups need `WITNESS_BACKUP_CERTIFICATE`, and only Keycloak 26.0 is
-  accepted. Migration `20261227120000_identity_provider` is additive
+  accepted. An older Keycloak has to have its test accounts deleted first, and
+  `WITNESS_REALM_SEED_PASSWORD` is no longer used. Migration `20261227120000_identity_provider` is additive
   ([runbook](docs/operations/IDENTITY_PROVIDER_RECOVERY.md)).
 - Personal workspaces: a signed-in person can create one private workspace of their own, separate from
   every organisation. Migration `20261225090000_personal_workspace` is additive (ADR-0036).

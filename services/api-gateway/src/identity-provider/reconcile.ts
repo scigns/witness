@@ -10,7 +10,7 @@
  */
 
 import type { Evidence, Known, Link } from './settlement.js';
-import type { ProviderDb } from './provider-schema.js';
+import { SECOND_FACTOR_TYPES, type ProviderDb } from './provider-schema.js';
 import { destinationHash } from '../infrastructure/addresses.helper.js';
 import { EvidenceRefusedError } from '../security-journal/segment.js';
 
@@ -27,8 +27,8 @@ const BUILT_IN = [
   ...['account', 'account-console', 'admin-cli', 'broker'],
   ...['realm-management', 'security-admin-console'],
 ];
-/** They open nothing alone. Without them whoever has only the mailbox would get in. */
-const SECOND_FACTORS = ['otp', 'webauthn'];
+/** What every realm made from an earlier release's file started with, for testing. */
+const TEST_ACCOUNTS = ['witness-dev-tester', 'witness-dev-unknown'];
 
 interface Identity {
   readonly id: string;
@@ -51,23 +51,61 @@ export async function requireOnlyItsOwnSignIns(tx: ProviderDb): Promise<void> {
   }
 }
 
+/** Anybody who read the source knows their names. */
+export async function requireNoTestAccounts(tx: ProviderDb, realmId: string): Promise<void> {
+  const found = await tx.$queryRaw<{ username: string }[]>`
+    SELECT "username" FROM public.user_entity
+    WHERE "realm_id" = ${realmId} AND "username" = ANY (${TEST_ACCOUNTS}) ORDER BY 1`;
+  if (found.length > 0) {
+    const names = found.map(({ username }) => username).join(', ');
+    throw new EvidenceRefusedError(
+      `That Keycloak has accounts that are only for testing (${names}). Delete them first.`,
+    );
+  }
+}
+
 /** Why this one may not be used any more, or null. */
 export function reasonToClose(
   { id, email }: Identity,
   link: Link | undefined,
   known: Known | undefined,
   retired: ReadonlySet<string>,
-): 'retired' | 'revoked' | 'address' | null {
+): 'retired' | 'revoked' | 'unheard' | 'address' | null {
   if (retired.has(id)) return 'retired';
-  if (known !== undefined && (known.removed || !known.enabled)) return 'revoked';
+  // Witness hears of each one within seconds, so nothing can be said of this.
+  if (known === undefined) return 'unheard';
+  if (known.removed || !known.enabled) return 'revoked';
   // Whoever has that mailbox now could be somebody else than its owner then.
-  if (known !== undefined) {
-    const now = email === null ? null : destinationHash(id, email);
-    if (now !== known.addressHash) return 'address';
-  }
+  const now = email === null ? null : destinationHash(id, email);
+  if (now !== known.addressHash) return 'address';
   if (link !== undefined && (email === null || link.email !== email.toLowerCase()))
     return 'address';
   return null;
+}
+
+interface Factor {
+  readonly id: string;
+  readonly type: string;
+  /** As Witness knows it: see `witness_identity.factor`. */
+  readonly name: string;
+}
+
+/**
+ * What a copy's second factors are worth now. Those that Witness does not know
+ * were taken away since. Where one kind that is asked for has none left, it was
+ * set up or replaced since, and nobody but its owner could tell whose the new
+ * one would be: a mailbox alone must not open what needed more than that.
+ */
+export function settleFactors(
+  there: readonly Factor[],
+  known: Pick<Known, 'secondFactors'>,
+): { readonly revoked: readonly string[]; readonly lost: boolean } {
+  const current = there.filter(({ name }) => known.secondFactors.includes(name));
+  const kinds = new Set(known.secondFactors.map((name) => name.split(':')[0]));
+  return {
+    revoked: there.filter((one) => !current.includes(one)).map(({ id }) => id),
+    lost: [...kinds].some((kind) => !current.some(({ type }) => type === kind)),
+  };
 }
 
 export interface Reconciled {
@@ -78,6 +116,14 @@ export interface Reconciled {
   readonly revoked: number;
   /** Their address is not the one Witness knows, so nobody could reset them safely. */
   readonly addressesInDoubt: number;
+  /** In the backup, and never heard of by Witness. */
+  readonly unheard: number;
+  /** Closed, because the backup lacks the second factor they have. */
+  readonly secondFactorsMissing: number;
+  /** Second factors that were taken away after the backup. */
+  readonly secondFactorsRevoked: number;
+  /** The rules for signing in were changed after the backup, so everybody needs a second factor. */
+  readonly signInRulesDiffer: boolean;
   readonly credentialsSetAside: number;
 }
 
@@ -91,7 +137,7 @@ export async function reconcileRestored(
   const identities = await tx.$queryRaw<Identity[]>`
     SELECT "id", "email", "enabled" FROM public.user_entity
     WHERE "realm_id" = ${realmId} AND "service_account_client_link" IS NULL`;
-  const closed = { retired: [], revoked: [], address: [] } as Record<
+  const closed = { retired: [], revoked: [], unheard: [], address: [] } as Record<
     NonNullable<ReturnType<typeof reasonToClose>>,
     string[]
   >;
@@ -100,13 +146,15 @@ export async function reconcileRestored(
     const reason = reasonToClose(one, links.get(one.id), known.get(one.id), retired);
     if (reason !== null) closed[reason].push(one.id);
   }
+  const factors = await settleSecondFactors(tx, identities, closed, evidence);
   const credentialsSetAside = await tx.$executeRaw`
-    DELETE FROM public.credential WHERE "type" IS NULL OR NOT "type" = ANY (${SECOND_FACTORS})`;
+    DELETE FROM public.credential WHERE "type" IS NULL OR NOT "type" = ANY (${SECOND_FACTOR_TYPES})`;
   await close(tx, Object.values(closed).flat());
   await tx.$executeRaw`
     UPDATE public.user_entity SET "not_before" = extract(epoch FROM clock_timestamp())::int`;
   await endSessions(tx);
   await askForSecondFactors(tx);
+  const signInRulesDiffer = await settleRules(tx, realmId, evidence);
   await takeRights(tx, realmId);
   await replaceKeys(tx);
   await settleClients(tx, realmId, client);
@@ -115,7 +163,10 @@ export async function reconcileRestored(
     retired: closed.retired.length,
     revoked: closed.revoked.length,
     addressesInDoubt: closed.address.length,
+    unheard: closed.unheard.length,
+    ...factors,
     credentialsSetAside,
+    signInRulesDiffer,
   };
 }
 
@@ -133,7 +184,8 @@ export async function reconcileCurrent(
   await endSessions(tx);
   return {
     ...{ identities: identities.length, retired: gone.length },
-    ...{ revoked: 0, addressesInDoubt: 0, credentialsSetAside: 0 },
+    ...{ revoked: 0, addressesInDoubt: 0, credentialsSetAside: 0, unheard: 0 },
+    ...{ secondFactorsMissing: 0, secondFactorsRevoked: 0, signInRulesDiffer: false },
   };
 }
 
@@ -152,6 +204,61 @@ async function close(tx: ProviderDb, ids: readonly string[]): Promise<void> {
     WHERE "id" = ANY (${ids})`;
 }
 
+/** For all that stay open. Those that are closed lose every credential anyway. */
+async function settleSecondFactors(
+  tx: ProviderDb,
+  identities: readonly Identity[],
+  closed: Readonly<Record<string, readonly string[]>>,
+  { known }: Evidence,
+): Promise<Pick<Reconciled, 'secondFactorsMissing' | 'secondFactorsRevoked'>> {
+  const all = await tx.$queryRaw<(Factor & { readonly userId: string })[]>`
+    SELECT "id", "type", "user_id" AS "userId",
+           witness_identity.factor("type", "id", "secret_data") AS "name"
+    FROM public.credential WHERE "type" = ANY (${SECOND_FACTOR_TYPES})`;
+  const byUser = new Map<string, Factor[]>();
+  for (const one of all) byUser.set(one.userId, [...(byUser.get(one.userId) ?? []), one]);
+
+  const gone = new Set(Object.values(closed).flat());
+  const [revoked, lost, required]: [string[], string[], string[]] = [[], [], []];
+  for (const { id } of identities) {
+    const now = known.get(id);
+    if (now === undefined || gone.has(id)) continue;
+    const settled = settleFactors(byUser.get(id) ?? [], now);
+    revoked.push(...settled.revoked);
+    if (settled.lost) lost.push(id);
+    else if (now.secondFactorRequired) required.push(id);
+  }
+  await tx.$executeRaw`DELETE FROM public.credential WHERE "id" = ANY (${revoked})`;
+  // It keeps its address, so that nobody else takes that, and may be opened again by a person.
+  await tx.$executeRaw`DELETE FROM public.credential WHERE "user_id" = ANY (${lost})`;
+  await tx.$executeRaw`UPDATE public.user_entity SET "enabled" = false WHERE "id" = ANY (${lost})`;
+  await tx.$executeRaw`
+    INSERT INTO public.user_required_action ("user_id", "required_action")
+    SELECT unnest(${required}::text[]), 'CONFIGURE_TOTP' ON CONFLICT DO NOTHING`;
+  return { secondFactorsMissing: lost.length, secondFactorsRevoked: revoked.length };
+}
+
+/**
+ * Witness knows that the rules were changed since, but not how. So the strictest
+ * is taken: everybody needs a second factor, until an administrator of Keycloak
+ * has put the rules right.
+ */
+async function settleRules(tx: ProviderDb, realmId: string, { rules }: Evidence): Promise<boolean> {
+  const [{ here }] = await tx.$queryRaw<[{ here: string }]>`
+    SELECT witness_identity.rules() AS "here"`;
+  if (here === rules) return false;
+  await tx.$executeRaw`
+    UPDATE public.required_action_provider SET "enabled" = true, "default_action" = true
+    WHERE "realm_id" = ${realmId} AND "alias" = 'CONFIGURE_TOTP'`;
+  await tx.$executeRaw`
+    INSERT INTO public.user_required_action ("user_id", "required_action")
+    SELECT u."id", 'CONFIGURE_TOTP' FROM public.user_entity u
+    WHERE u."realm_id" = ${realmId} AND u."enabled"
+      AND NOT EXISTS (SELECT 1 FROM public.credential c WHERE c."user_id" = u."id" AND c."type" = 'otp')
+    ON CONFLICT DO NOTHING`;
+  return true;
+}
+
 /** Keycloak keeps them here, the ones of signed-in browsers too, and would go on with them. */
 async function endSessions(tx: ProviderDb): Promise<void> {
   await tx.$executeRaw`DELETE FROM public.offline_client_session`;
@@ -162,9 +269,10 @@ async function endSessions(tx: ProviderDb): Promise<void> {
 
 /**
  * As Keycloak comes, whoever follows a reset link is let in and sets up another
- * second factor. Now that everybody has to, they are asked for the one they have.
+ * second factor. Here they are asked for the one they have. Keycloak must not be
+ * running: it would go on with what it has in memory.
  */
-async function askForSecondFactors(tx: ProviderDb): Promise<void> {
+export async function askForSecondFactors(tx: ProviderDb): Promise<void> {
   await tx.$executeRaw`
     UPDATE public.authentication_execution SET "authenticator" = 'auth-otp-form', "auth_config" = NULL
     WHERE "authenticator" = 'reset-otp'`;

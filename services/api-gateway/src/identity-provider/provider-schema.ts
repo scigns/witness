@@ -5,9 +5,12 @@
  * - `state`: which copy this is. A restored one is a new database with new
  *   tables, so its seal no longer fits, and one whose files were put back has
  *   an earlier mark than Witness does.
- * - `change`: identities that were disabled, deleted or given another address,
- *   written by a trigger in Keycloak's own transaction. Witness takes them from
- *   here to its security journal, and so off the host.
+ * - `change`: which identities changed, and whether the rules for signing in
+ *   did, written by triggers in Keycloak's own transaction. Witness takes what
+ *   they are now to its security journal, and so off the host.
+ * - `closed`: identities that Witness knows to be closed. Keycloak can disable or
+ *   delete one only when it is here, and `final`: then the archive has it, and no
+ *   loss of this host brings it back. Its transaction waits for that.
  *
  * The running service signs in as a role of its own that may only call the
  * functions here. It sees no account, no credential and no key.
@@ -32,6 +35,79 @@ const SEAL = `
 
 const DEFINER = `SECURITY DEFINER SET search_path = pg_catalog, pg_temp`;
 
+/** How long Keycloak may go on after Witness or the archive was last heard of. */
+const HEARD_WITHIN_S = 60;
+/** How long Keycloak waits to close one. More than a confirmation by the archive takes. */
+const CLOSE_WITHIN_S = 14;
+
+/** As Keycloak names them, in its tables. */
+export const SECOND_FACTOR_TYPES = ['otp', 'webauthn'];
+const SECOND_FACTORS = SECOND_FACTOR_TYPES.map((type) => `'${type}'`).join(', ');
+const SECOND_FACTOR_ACTIONS = `'CONFIGURE_TOTP', 'webauthn-register'`;
+
+const lockOf = (id: string) => `hashtextextended(${id}, 20261227)`;
+
+/** 0 is required, 1 conditional and 3 disabled. An alternative one can be gone around. */
+const resetIsStrict = (realm: string) => `
+  WITH RECURSIVE step AS (
+    SELECT e."authenticator", e."auth_flow_id", e."requirement", e."requirement" IN (0, 1) AS "asked"
+    FROM public.authentication_execution e JOIN public.realm r ON r."reset_credentials_flow" = e."flow_id"
+    WHERE r."name" = ${realm} AND e."requirement" <> 3
+    UNION ALL
+    SELECT e."authenticator", e."auth_flow_id", e."requirement", s."asked" AND e."requirement" IN (0, 1)
+    FROM public.authentication_execution e JOIN step s ON s."auth_flow_id" = e."flow_id"
+    WHERE e."requirement" <> 3)
+  SELECT coalesce(bool_or("authenticator" = 'auth-otp-form' AND "asked" AND "requirement" = 0), false)
+     AND NOT coalesce(bool_or("authenticator" = 'reset-otp'), false) FROM step`;
+
+type Trigger = readonly [table: string, name: string, when: string, does: string];
+const trigger = (table: string, name: string, when: string, does: string) =>
+  `CREATE OR REPLACE TRIGGER witness_identity_${name} ${when.replace(' WHEN ', ` ON public.${table} FOR EACH ROW WHEN `)}
+   ${when.includes(' WHEN ') ? '' : `ON public.${table} FOR EACH ROW`} EXECUTE FUNCTION witness_identity.${does}()`;
+
+const OF_A_FACTOR = (row: string) => `${row}."type" IN (${SECOND_FACTORS})`;
+const OF_AN_ACTION = (row: string) => `${row}."required_action" IN (${SECOND_FACTOR_ACTIONS})`;
+const ADDRESS_CHANGED = `lower(OLD."email") IS DISTINCT FROM lower(NEW."email")`;
+const FACTOR_CHANGED = `(${OF_A_FACTOR('OLD')} OR ${OF_A_FACTOR('NEW')}) AND
+  (OLD."type", OLD."user_id", OLD."secret_data") IS DISTINCT FROM (NEW."type", NEW."user_id", NEW."secret_data")`;
+const BINDING_CHANGED = `(OLD."browser_flow", OLD."registration_flow", OLD."direct_grant_flow", OLD."reset_credentials_flow")
+  IS DISTINCT FROM (NEW."browser_flow", NEW."registration_flow", NEW."direct_grant_flow", NEW."reset_credentials_flow")`;
+const ANY = 'INSERT OR UPDATE OR DELETE';
+
+/** What Witness wants to hear of: identities, their second factors, and the rules. */
+const PARTS = (does: string, prefix: string): Trigger[] => [
+  ['credential', `${prefix}_added`, `INSERT WHEN (${OF_A_FACTOR('NEW')})`, does],
+  ['credential', `${prefix}_changed`, `UPDATE WHEN (${FACTOR_CHANGED})`, does],
+  ['credential', `${prefix}_removed`, `DELETE WHEN (${OF_A_FACTOR('OLD')})`, does],
+  ['user_required_action', `${prefix}_added`, `INSERT WHEN (${OF_AN_ACTION('NEW')})`, does],
+  ['user_required_action', `${prefix}_removed`, `DELETE WHEN (${OF_AN_ACTION('OLD')})`, does],
+];
+const RULES = (does: string, name: string): Trigger[] => [
+  ['authentication_execution', name, ANY, does],
+  ['required_action_provider', name, ANY, does],
+  ['realm', name, `UPDATE WHEN (${BINDING_CHANGED})`, does],
+];
+const NOTES: Trigger[] = [
+  ['user_entity', 'noted_new', 'INSERT', 'note_identity'],
+  [
+    'user_entity',
+    'noted',
+    `UPDATE WHEN (OLD."enabled" IS DISTINCT FROM NEW."enabled" OR ${ADDRESS_CHANGED})`,
+    'note_identity',
+  ],
+  ['user_entity', 'noted_removed', 'DELETE', 'note_identity'],
+  ...PARTS('note_part', 'noted'),
+  ...RULES('note_rules', 'noted'),
+];
+const GUARDS: Trigger[] = [
+  ['user_entity', 'closes', 'UPDATE WHEN (OLD."enabled" AND NOT NEW."enabled")', 'close_first'],
+  ['user_entity', 'removes', 'DELETE WHEN (OLD."enabled")', 'close_first'],
+  // One that is being registered has none yet, and opens nothing.
+  ['user_entity', 'heard', `UPDATE WHEN (OLD."email" IS NOT NULL AND ${ADDRESS_CHANGED})`, 'heard'],
+  ...PARTS('heard', 'heard'),
+  ...RULES('heard', 'heard'),
+];
+
 const STATEMENTS = [
   `CREATE SCHEMA IF NOT EXISTS witness_identity`,
   `REVOKE ALL ON SCHEMA witness_identity FROM PUBLIC`,
@@ -51,35 +127,99 @@ const STATEMENTS = [
     "table_oid" bigint)`,
   `CREATE TABLE IF NOT EXISTS witness_identity.change (
     "sequence" bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    "id" text NOT NULL,
-    "enabled" boolean NOT NULL,
-    "removed" boolean NOT NULL,
-    "address_hash" text,
+    -- NULL for the rules. Only which one: what it is now is looked up when it is taken.
+    "id" text,
     "at" timestamptz NOT NULL DEFAULT clock_timestamp())`,
+  `CREATE TABLE IF NOT EXISTS witness_identity.closed (
+    "id" text PRIMARY KEY,
+    "final" boolean NOT NULL)`,
 
   // Made with the identity's id, as Witness makes its own, so that the same
   // address on two identities does not show.
   `CREATE OR REPLACE FUNCTION witness_identity.address_hash(id text, address text) RETURNS text
    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
      SELECT encode(sha256(convert_to(id || ' ' || lower(address), 'UTF8')), 'hex') $$`,
-  `CREATE OR REPLACE FUNCTION witness_identity.note_change() RETURNS trigger
+  // Which second factor it is, and nothing that helps to use it.
+  `CREATE OR REPLACE FUNCTION witness_identity.factor(type text, id text, secret text) RETURNS text
+   LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+     SELECT type || ':' || encode(sha256(convert_to(id || ' ' || coalesce(secret, ''), 'UTF8')), 'hex') $$`,
+  `CREATE OR REPLACE FUNCTION witness_identity.is_ours(realm_id text) RETURNS boolean
+   LANGUAGE sql STABLE ${DEFINER} AS $$
+     SELECT EXISTS (SELECT 1 FROM public.realm r JOIN witness_identity.state s ON s."realm" = r."name"
+                    WHERE r."id" = is_ours.realm_id) $$`,
+  // The steps of every way to sign in, and what is asked of everybody.
+  `CREATE OR REPLACE FUNCTION witness_identity.rules() RETURNS text LANGUAGE sql STABLE ${DEFINER} AS $$
+     SELECT encode(sha256(convert_to(concat_ws('|',
+       r."browser_flow", r."registration_flow", r."direct_grant_flow", r."reset_credentials_flow",
+       (SELECT string_agg(concat_ws(',', e."id", e."flow_id", e."authenticator", e."requirement",
+                                    e."priority", e."auth_flow_id"), ';' ORDER BY e."id")
+        FROM public.authentication_execution e WHERE e."realm_id" = r."id"),
+       (SELECT string_agg(concat_ws(',', a."alias", a."enabled", a."default_action"), ';' ORDER BY a."alias")
+        FROM public.required_action_provider a WHERE a."realm_id" = r."id")), 'UTF8')), 'hex')
+     FROM public.realm r JOIN witness_identity.state s ON s."realm" = r."name" $$`,
+  `CREATE OR REPLACE FUNCTION witness_identity.reset_is_strict(realm text) RETURNS boolean
+   LANGUAGE sql STABLE ${DEFINER} AS $$ ${resetIsStrict('reset_is_strict.realm')} $$`,
+
+  // What changed. Whoever changes it need not wait: see `heard`.
+  `CREATE OR REPLACE FUNCTION witness_identity.note_identity() RETURNS trigger
    LANGUAGE plpgsql ${DEFINER} AS $$
-   DECLARE
-     found public.user_entity := CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+   DECLARE found public.user_entity := CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
    BEGIN
-     IF EXISTS (SELECT 1 FROM public.realm r JOIN witness_identity.state s ON s."realm" = r."name"
-                WHERE r."id" = found."realm_id") THEN
-       INSERT INTO witness_identity.change ("id", "enabled", "removed", "address_hash")
-       VALUES (found."id", found."enabled" AND TG_OP <> 'DELETE', TG_OP = 'DELETE',
-         CASE WHEN TG_OP <> 'DELETE' THEN witness_identity.address_hash(found."id", found."email") END);
+     IF witness_identity.is_ours(found."realm_id") THEN
+       -- Opened again by an administrator, and not only left open by a transaction that failed.
+       IF TG_OP = 'UPDATE' THEN
+         IF NEW."enabled" AND NOT OLD."enabled" THEN
+           DELETE FROM witness_identity.closed WHERE "id" = found."id";
+         END IF;
+       END IF;
+       INSERT INTO witness_identity.change ("id") VALUES (found."id");
      END IF;
      RETURN NULL;
    END $$`,
-  `CREATE OR REPLACE TRIGGER witness_identity_changed AFTER UPDATE ON public.user_entity FOR EACH ROW
-   WHEN (OLD."enabled" IS DISTINCT FROM NEW."enabled" OR lower(OLD."email") IS DISTINCT FROM lower(NEW."email"))
-   EXECUTE FUNCTION witness_identity.note_change()`,
-  `CREATE OR REPLACE TRIGGER witness_identity_removed AFTER DELETE ON public.user_entity FOR EACH ROW
-   EXECUTE FUNCTION witness_identity.note_change()`,
+  `CREATE OR REPLACE FUNCTION witness_identity.note_part() RETURNS trigger
+   LANGUAGE plpgsql ${DEFINER} AS $$
+   DECLARE whose text := CASE WHEN TG_OP = 'DELETE' THEN OLD."user_id" ELSE NEW."user_id" END;
+   BEGIN
+     INSERT INTO witness_identity.change ("id")
+     SELECT u."id" FROM public.user_entity u
+     WHERE u."id" = whose AND witness_identity.is_ours(u."realm_id");
+     RETURN NULL;
+   END $$`,
+  `CREATE OR REPLACE FUNCTION witness_identity.note_rules() RETURNS trigger
+   LANGUAGE plpgsql ${DEFINER} AS $$
+   BEGIN
+     INSERT INTO witness_identity.change ("id") VALUES (NULL);
+     RETURN NULL;
+   END $$`,
+  // Whether Witness takes changes from here, and the archive from Witness. While
+  // they do not, nothing that they have to know may change.
+  `CREATE OR REPLACE FUNCTION witness_identity.heard() RETURNS trigger
+   LANGUAGE plpgsql ${DEFINER} AS $$
+   DECLARE late timestamptz := clock_timestamp() - interval '${HEARD_WITHIN_S} seconds';
+   BEGIN
+     IF NOT EXISTS (SELECT 1 FROM witness_identity.state s WHERE s."marked_at" > late)
+        OR EXISTS (SELECT 1 FROM witness_identity.change c WHERE c."at" < late) THEN
+       RAISE EXCEPTION 'Witness is not taking changes to its security archive, so this one was refused.';
+     END IF;
+     RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+   END $$`,
+  // Holds a lock that Witness can see, as it cannot see what is not committed.
+  `CREATE OR REPLACE FUNCTION witness_identity.close_first() RETURNS trigger
+   LANGUAGE plpgsql ${DEFINER} AS $$
+   BEGIN
+     IF witness_identity.is_ours(OLD."realm_id") THEN
+       PERFORM pg_advisory_xact_lock(${lockOf('OLD."id"')});
+       FOR attempt IN 1..${CLOSE_WITHIN_S * 10} LOOP
+         EXIT WHEN EXISTS (SELECT 1 FROM witness_identity.closed c WHERE c."id" = OLD."id" AND c."final");
+         IF attempt = ${CLOSE_WITHIN_S * 10} THEN
+           RAISE EXCEPTION 'Witness could not put it in the security archive that this identity is closed, so it was not.';
+         END IF;
+         PERFORM pg_sleep(0.1);
+       END LOOP;
+     END IF;
+     RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+   END $$`,
+  ...NOTES.map(([table, name, when, what]) => trigger(table, name, `AFTER ${when}`, what)),
 
   // What the running service may ask. Nothing here says who anybody is.
   `CREATE OR REPLACE FUNCTION witness_identity.problem(environment text, realm text, binding uuid)
@@ -109,6 +249,8 @@ const STATEMENTS = [
      IF here < next - 1 THEN RETURN 'older'; END IF;
      IF here > next THEN RETURN 'newer'; END IF;
      UPDATE witness_identity.state s SET "mark" = next, "marked_at" = clock_timestamp(), "segment" = advance.segment;
+     -- The right copy, and so marked. But whoever has a mailbox would get past a second factor.
+     IF NOT witness_identity.reset_is_strict(realm) THEN RETURN 'weak_reset'; END IF;
      RETURN NULL;
    END $$`,
   // Whether a sign-in took place here, and not at a Keycloak with another database.
@@ -119,13 +261,40 @@ const STATEMENTS = [
        JOIN public.user_entity u ON u."id" = o."user_id" AND u."enabled"
        JOIN public.realm r ON r."id" = u."realm_id" AND r."id" = o."realm_id"
        JOIN witness_identity.state s ON s."realm" = r."name"
-       WHERE o."user_session_id" = session AND o."user_id" = subject AND o."offline_flag" = '0') $$`,
-  `CREATE OR REPLACE FUNCTION witness_identity.changes() RETURNS SETOF witness_identity.change
+       WHERE o."user_session_id" = session AND o."user_id" = subject AND o."offline_flag" = '0'
+         AND NOT EXISTS (SELECT 1 FROM witness_identity.closed c WHERE c."id" = u."id")) $$`,
+  // All from one moment, so that what is said last of one is the latest.
+  `CREATE OR REPLACE FUNCTION witness_identity.changes() RETURNS TABLE (
+     sequences bigint[], id text, enabled boolean, removed boolean, address_hash text,
+     second_factors text[], second_factor_required boolean, rules text, at timestamptz)
    LANGUAGE sql STABLE ${DEFINER} AS $$
-     SELECT * FROM witness_identity.change ORDER BY "sequence" LIMIT 500 $$`,
+     SELECT c.sequences, c."id",
+       coalesce(u."enabled", false) AND NOT EXISTS (SELECT 1 FROM witness_identity.closed x WHERE x."id" = c."id"),
+       u."id" IS NULL, witness_identity.address_hash(u."id", u."email"),
+       ARRAY(SELECT witness_identity.factor(f."type", f."id", f."secret_data") FROM public.credential f
+             WHERE f."user_id" = c."id" AND f."type" IN (${SECOND_FACTORS}) ORDER BY 1),
+       EXISTS (SELECT 1 FROM public.user_required_action q
+               WHERE q."user_id" = c."id" AND q."required_action" IN (${SECOND_FACTOR_ACTIONS})),
+       CASE WHEN c."id" IS NULL THEN witness_identity.rules() END, c.at
+     FROM (SELECT array_agg(n."sequence") AS sequences, n."id", max(n."at") AS at
+           FROM (SELECT * FROM witness_identity.change ORDER BY "sequence" LIMIT 500) n GROUP BY n."id") c
+     LEFT JOIN public.user_entity u ON u."id" = c."id" $$`,
   `CREATE OR REPLACE FUNCTION witness_identity.forget(sequences bigint[]) RETURNS void
    LANGUAGE sql ${DEFINER} AS $$
      DELETE FROM witness_identity.change WHERE "sequence" = ANY (sequences) $$`,
+  // Those that Keycloak is about to close, and waits to.
+  `CREATE OR REPLACE FUNCTION witness_identity.closing() RETURNS SETOF text
+   LANGUAGE sql VOLATILE ${DEFINER} AS $$
+     SELECT u."id"::text FROM public.user_entity u
+     WHERE ${lockOf('u."id"')} IN (
+       SELECT (l."classid"::bigint << 32) | l."objid"::bigint FROM pg_locks l
+       WHERE l."locktype" = 'advisory' AND l."objsubid" = 1 AND l."granted"
+         AND l."database" = (SELECT d."oid" FROM pg_database d WHERE d."datname" = current_database()))
+       AND NOT EXISTS (SELECT 1 FROM witness_identity.closed c WHERE c."id" = u."id" AND c."final") $$`,
+  `CREATE OR REPLACE FUNCTION witness_identity.set_closed(id text, final boolean) RETURNS void
+   LANGUAGE sql ${DEFINER} AS $$
+     INSERT INTO witness_identity.closed AS c ("id", "final") VALUES (id, final)
+     ON CONFLICT ("id") DO UPDATE SET "final" = c."final" OR excluded."final" $$`,
   `REVOKE ALL ON ALL FUNCTIONS IN SCHEMA witness_identity FROM PUBLIC`,
   // Keycloak's own role runs the triggers, whose functions were just taken from it too.
   // PostgreSQL asks for that right when a trigger is made, not when it fires.
@@ -136,10 +305,43 @@ const FOR_THE_SERVICE = [
   'vouches(text, text)',
   'changes()',
   'forget(bigint[])',
+  'closing()',
+  'set_closed(text, boolean)',
 ];
 
+/** Without what makes Keycloak wait or refuses it, which is only for one in use: see `guard`. */
 export async function installSchema(tx: ProviderDb): Promise<void> {
   for (const statement of STATEMENTS) await tx.$executeRawUnsafe(statement);
+  for (const [table, name] of GUARDS) {
+    await tx.$executeRawUnsafe(
+      `DROP TRIGGER IF EXISTS witness_identity_${name} ON public.${table}`,
+    );
+  }
+}
+
+/** From here Keycloak changes nothing that matters unless Witness hears of it. */
+export async function guard(tx: ProviderDb): Promise<void> {
+  for (const [table, name, when, what] of GUARDS) {
+    await tx.$executeRawUnsafe(trigger(table, name, `BEFORE ${when}`, what));
+  }
+}
+
+/** Everybody and the rules, as if all had changed: from then on Witness knows each. */
+export async function noteEverything(tx: ProviderDb, realmId: string): Promise<void> {
+  await tx.$executeRaw`DELETE FROM witness_identity.change`;
+  await tx.$executeRaw`INSERT INTO witness_identity.change ("id") VALUES (NULL)`;
+  await tx.$executeRaw`
+    INSERT INTO witness_identity.change ("id")
+    SELECT "id" FROM public.user_entity WHERE "realm_id" = ${realmId}`;
+}
+
+/** Whether a reset link lets nobody past a second factor, or lets them replace it. */
+export async function isResetStrict(db: ProviderDb, realm: string): Promise<boolean> {
+  const [row] = await db.$queryRawUnsafe<{ strict: boolean }[]>(
+    `SELECT (${resetIsStrict('$1')}) AS "strict"`,
+    realm,
+  );
+  return row?.strict === true;
 }
 
 /** Says that this is the copy Witness relies on. Only at the end of an enrolment or a recovery. */

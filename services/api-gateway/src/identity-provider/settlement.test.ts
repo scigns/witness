@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { destinationHash } from '../infrastructure/addresses.helper.js';
-import { reasonToClose } from './reconcile.js';
+import { reasonToClose, settleFactors } from './reconcile.js';
 import { isCurrent } from './settlement.js';
 
 describe('which copy of the identity provider this is', () => {
@@ -38,12 +38,18 @@ describe('which identities a restored copy may not open any more', () => {
     enabled: true,
     removed: false,
     addressHash: destinationHash('ana', 'ana@example.org'),
+    secondFactors: [],
+    secondFactorRequired: false,
   };
   const none = new Set<string>();
 
-  it('keeps one that everybody agrees on, and one that Witness never saw', () => {
+  it('keeps one that everybody agrees on, also if it never signed in to Witness', () => {
     expect(reasonToClose(ana, link, known, none)).toBeNull();
-    expect(reasonToClose(ana, undefined, undefined, none)).toBeNull();
+    expect(reasonToClose(ana, undefined, known, none)).toBeNull();
+  });
+
+  it('closes one that Witness never heard of, as nothing can be said of it', () => {
+    expect(reasonToClose(ana, undefined, undefined, none)).toBe('unheard');
   });
 
   it('closes what was removed, disabled or deleted, whatever else is said of it', () => {
@@ -55,8 +61,27 @@ describe('which identities a restored copy may not open any more', () => {
   it('closes one whose address is not the last that was known', () => {
     const moved = { ...known, addressHash: destinationHash('ana', 'ana@new.example') };
     expect(reasonToClose(ana, undefined, moved, none)).toBe('address');
-    expect(reasonToClose(ana, { email: 'ana@new.example' }, undefined, none)).toBe('address');
-    expect(reasonToClose(ana, { email: null }, undefined, none)).toBe('address');
-    expect(reasonToClose({ ...ana, email: null }, link, undefined, none)).toBe('address');
+    expect(reasonToClose(ana, { email: 'ana@new.example' }, known, none)).toBe('address');
+    expect(reasonToClose(ana, { email: null }, known, none)).toBe('address');
+    expect(reasonToClose({ ...ana, email: null }, link, known, none)).toBe('address');
+  });
+});
+
+describe('which second factors of a restored copy still count', () => {
+  const app = { id: 'one', type: 'otp', name: 'otp:aa' };
+  const other = { id: 'two', type: 'otp', name: 'otp:bb' };
+  const key = { id: 'three', type: 'webauthn', name: 'webauthn:cc' };
+
+  it.each([
+    ['the same', [app], ['otp:aa'], [], false],
+    ['none, then or now', [], [], [], false],
+    ['one that was taken away since', [app], [], ['one'], false],
+    ['one of two taken away since', [app, other], ['otp:bb'], ['one'], false],
+    ['one more set up since', [app], ['otp:aa', 'otp:bb'], [], false],
+    ['the first set up since', [], ['otp:aa'], [], true],
+    ['replaced since', [app], ['otp:bb'], ['one'], true],
+    ['a security key left, but not the app', [key], ['otp:aa', 'webauthn:cc'], [], true],
+  ])('%s', (_, there, secondFactors, revoked, lost) => {
+    expect(settleFactors(there, { secondFactors })).toEqual({ revoked, lost });
   });
 });

@@ -16,7 +16,15 @@ import {
   generateKeyPairSync,
   randomUUID,
 } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +78,9 @@ function oneTimeCode(secret: string): string {
   const at = digest.at(-1)! & 15;
   return String((digest.readUInt32BE(at) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
+
+/** All that Keycloak tells its administrator when its database refuses something. */
+const REFUSED = /: (400|500) /u;
 
 /** Made for each run, and good for nothing else. */
 const newPassword = () => `Aa1-${randomUUID()}`;
@@ -295,6 +306,50 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     }
     throw new Error(`It did not happen. ${api.said().slice(-1500)}`);
   }
+  /** A second factor, as Keycloak keeps one. */
+  const addFactor = (name: string, secret: string) =>
+    change(name, {
+      credentials: [
+        {
+          type: 'otp',
+          secretData: JSON.stringify({ value: secret }),
+          credentialData: JSON.stringify({
+            ...{ subType: 'totp', digits: 6, counter: 0, period: 30, algorithm: 'HmacSHA1' },
+          }),
+        },
+      ],
+    });
+  async function removeFactors(name: string): Promise<void> {
+    const all = (await admin('GET', `/users/${ids[name]}/credentials`)) as {
+      id: string;
+      type: string;
+    }[];
+    for (const { id, type } of all) {
+      if (type === 'otp') await admin('DELETE', `/users/${ids[name]}/credentials/${id}`);
+    }
+  }
+  const useForReset = (step: string) =>
+    sql(
+      provider,
+      `UPDATE authentication_execution SET authenticator = '${step}' WHERE flow_id =
+         (SELECT id FROM authentication_flow WHERE alias = 'Reset - Conditional OTP' AND realm_id =
+           (SELECT id FROM realm WHERE name = 'witness'))
+       AND authenticator IN ('auth-otp-form', 'reset-otp') RETURNING 1`,
+    );
+  const change = (name: string, what: object) => admin('PUT', `/users/${ids[name]}`, what);
+  /** What Witness heard last, and only once the archive has all of it. */
+  async function heardOf(name: string) {
+    const [row] = await sql<{ enabled: boolean; factors: number; required: boolean }>(
+      live,
+      `SELECT enabled, cardinality(second_factors) AS factors, second_factor_required AS required
+       FROM provider_identity, security_journal_state WHERE provider_identity.id = '${ids[name]}'
+         AND archived_sequence = sequence`,
+    );
+    return row;
+  }
+
+  const isAllHeard = async () =>
+    (await sql(provider, 'SELECT 1 FROM witness_identity.change')).length === 0;
   const isClosed = async () => reasonAt(await begin()) === 'sign_in_closed';
 
   /** The same person before and after, and what they had. */
@@ -369,12 +424,32 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     expect(early.said).toMatch(/not enrolled/u);
 
     expect(command('enrol-identity.js', ['--in-use', '?']).said).toMatch(/last used at/u);
+    // Not with accounts that anybody could know the password of.
+    await admin('POST', '/users', { username: 'witness-dev-tester', enabled: true });
+    const [tester] = (await admin('GET', '/users?exact=true&username=witness-dev-tester')) as {
+      id: string;
+    }[];
+    const enrol = () => {
+      const { out } = command('enrol-identity.js', ['--describe']);
+      const { lastActivity } = JSON.parse(out) as { lastActivity: string };
+      return command('enrol-identity.js', ['--in-use', lastActivity]);
+    };
+    expect(enrol().said).toMatch(/only for testing \(witness-dev-tester\)/u);
+    await admin('DELETE', `/users/${tester!.id}`);
+    // Nor with Keycloak's own rules for a reset link.
+    await useForReset('reset-otp');
+    expect(enrol().said).toMatch(/past a second factor/u);
+    await useForReset('auth-otp-form');
+
     const { out } = command('enrol-identity.js', ['--describe']);
     const { lastActivity } = JSON.parse(out) as { lastActivity: string };
     succeeded(command('enrol-identity.js', ['--in-use', lastActivity]));
     expect(command('enrol-identity.js', ['--in-use', lastActivity]).said).toMatch(/before/u);
 
-    for (const name of ['ana', 'bea', 'cara', 'dev', 'finn', 'gus']) {
+    for (const name of [
+      ...['ana', 'bea', 'cara', 'dev', 'finn', 'gus'],
+      ...['hana', 'ivan', 'jo', 'kim'],
+    ]) {
       await register(name);
       await invite(name);
       const { cookie, refused, shown } = await signIn(name);
@@ -393,13 +468,9 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
   });
 
   it('writes only encrypted backups, and records each one', async () => {
-    // A second factor of Finn's, as Keycloak keeps one.
-    await sql(
-      provider,
-      `INSERT INTO credential (id, type, user_id, created_date, secret_data, credential_data, priority)
-       VALUES (gen_random_uuid()::text, 'otp', '${ids['finn']}', 1, '{"value":"finns-secret"}',
-         '{"subType":"totp","digits":6,"counter":0,"period":30,"algorithm":"HmacSHA1"}', 20) RETURNING 1`,
-    );
+    await addFactor('finn', 'finns-secret');
+    await addFactor('hana', 'hanas-secret');
+    await addFactor('jo', 'jos-secret');
     const without = command('identity-backup.sh', [backups], { WITNESS_BACKUP_CERTIFICATE: '' });
     expect(without).toMatchObject({ ok: false, said: expect.stringMatching(/none is made/u) });
 
@@ -479,25 +550,114 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     expect((await signIn('bea')).refused).toBe('identity_retired');
 
     const changing = new Date();
-    // Cara is disabled, Gus deleted, and Dev gets another address. Somebody else has the old one.
-    await admin('PUT', `/users/${ids['cara']}`, { enabled: false });
-    await admin('DELETE', `/users/${ids['gus']}`);
-    await admin('PUT', `/users/${ids['dev']}`, { email: mail('dev', 'new.example') });
-    const known = async () =>
-      sql<{ id: string }>(
-        live,
-        // Accounts that were just made are noted too, so only from the first that changed.
-        `SELECT * FROM provider_identity WHERE id IN ('${ids['cara']}', '${ids['gus']}', '${ids['dev']}')
-         AND changed_at > '${changing.toISOString()}' ORDER BY changed_at`,
-      );
-    await until(async () => (await known()).length === 3);
-    expect(await known()).toMatchObject([
-      { id: ids['cara'], enabled: false, removed: false },
-      { id: ids['gus'], removed: true },
-      { id: ids['dev'], enabled: true, removed: false },
-    ]);
-    expect(await sql(provider, 'SELECT * FROM witness_identity.change')).toEqual([]);
+    // Dev gets another address, and somebody else the old one.
+    await change('dev', { email: mail('dev', 'new.example') });
+    await until(
+      async () =>
+        (
+          await sql(
+            live,
+            `SELECT 1 FROM provider_identity WHERE id = '${ids['dev']}' AND changed_at > '${changing.toISOString()}'`,
+          )
+        ).length === 1,
+    );
+    // Hana's second factor is taken away, Jo's replaced, Ivan sets up his first, and Kim has to.
+    await removeFactors('hana');
+    await removeFactors('jo');
+    await addFactor('jo', 'jos-other-secret');
+    await addFactor('ivan', 'ivans-secret');
+    await change('kim', { requiredActions: ['CONFIGURE_TOTP'] });
+    await until(async () => (await heardOf('hana'))?.factors === 0);
+    await until(async () => (await heardOf('ivan'))?.factors === 1);
+    await until(async () => (await heardOf('kim'))?.required === true);
+    await until(isAllHeard);
   }, 120_000);
+
+  it('closes an identity at Keycloak only once the archive has it, and ends its sessions', async () => {
+    const [cara, gus] = [await signIn('cara'), await signIn('gus')];
+    expect(await accountOf(cara.cookie)).toBe(before['cara']);
+    expect(await accountOf(gus.cookie)).toBe(before['gus']);
+
+    // All of this holds the moment that Keycloak says it is done.
+    await change('cara', { enabled: false });
+    expect(await heardOf('cara')).toMatchObject({ enabled: false });
+    expect(await accountOf(cara.cookie)).toBe(401);
+    await admin('DELETE', `/users/${ids['gus']}`);
+    expect(await heardOf('gus')).toMatchObject({ enabled: false });
+    expect(await accountOf(gus.cookie)).toBe(401);
+    // Nobody else's.
+    expect(await accountOf(oldCookie)).toBe(before['ana']);
+  }, 60_000);
+
+  it('brings back no session with an identity that is enabled again', async () => {
+    const { cookie } = await signIn('hana');
+    expect(await accountOf(cookie)).toBe(before['hana']);
+    await change('hana', { enabled: false });
+    expect(await accountOf(cookie)).toBe(401);
+    await change('hana', { enabled: true });
+    await until(async () => (await heardOf('hana'))?.enabled === true);
+    expect(await accountOf(cookie)).toBe(401);
+    const again = await signIn('hana');
+    expect(await accountOf(again.cookie)).toBe(before['hana']);
+  }, 60_000);
+
+  it('refuses at Keycloak what cannot be put in the archive, and says so', async () => {
+    await register('lou');
+    const ofLou = () => admin('GET', `/users/${ids['lou']}`);
+    await until(async () => (await heardOf('lou'))?.enabled === true);
+    renameSync(archive, `${archive}-away`);
+    writeFileSync(archive, '');
+    try {
+      await expect(change('lou', { enabled: false })).rejects.toThrow(REFUSED);
+      await expect(admin('DELETE', `/users/${ids['lou']}`)).rejects.toThrow(REFUSED);
+      expect(await ofLou()).toMatchObject({ enabled: true });
+      // Closed in Witness all the same: that waits for nothing.
+      const [row] = await sql(
+        live,
+        `SELECT enabled FROM provider_identity WHERE id = '${ids['lou']}'`,
+      );
+      expect(row).toEqual({ enabled: false });
+      // Once it has been so for a minute, nothing else changes there that would be lost.
+      await sql(
+        provider,
+        `UPDATE witness_identity.change SET at = at - interval '2 minutes' RETURNING 1`,
+      );
+      await sql(
+        provider,
+        `INSERT INTO witness_identity.change (id, at) VALUES ('${ids['lou']}', now() - interval '2 minutes') RETURNING 1`,
+      );
+      for (const what of [
+        { requiredActions: ['CONFIGURE_TOTP'] },
+        { email: mail('lou', 'new.example') },
+      ]) {
+        await expect(change('lou', what)).rejects.toThrow(REFUSED);
+      }
+      await expect(removeFactors('finn')).rejects.toThrow(REFUSED);
+      await expect(
+        admin('PUT', '/authentication/required-actions/CONFIGURE_TOTP', {
+          ...{ alias: 'CONFIGURE_TOTP', name: 'Configure OTP', providerId: 'CONFIGURE_TOTP' },
+          ...{ enabled: false, defaultAction: false, priority: 10, config: {} },
+        }),
+      ).rejects.toThrow(REFUSED);
+    } finally {
+      rmSync(archive);
+      renameSync(`${archive}-away`, archive);
+    }
+    await until(async () => {
+      await change('lou', { enabled: false }).catch(() => undefined);
+      return ((await ofLou()) as { enabled: boolean }).enabled === false;
+    });
+    expect(await heardOf('lou')).toMatchObject({ enabled: false });
+    await until(isAllHeard);
+  }, 120_000);
+
+  it('closes while a reset link would get anybody past a second factor', async () => {
+    await useForReset('reset-otp');
+    expect(await isClosed()).toBe(true);
+    expect(api.said()).toMatch(/past a second factor/u);
+    await useForReset('auth-otp-form');
+    expect(await isClosed()).toBe(false);
+  }, 60_000);
 
   it('closes when Keycloak’s database cannot be asked, and signs nobody out', async () => {
     await onServer(`ALTER ROLE "${serviceRole}" NOLOGIN`);
@@ -536,6 +696,8 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     const last = await signIn('dev', { email: mail('dev', 'new.example') });
     expect(await accountOf(last.cookie)).toBe(before['dev']);
     await api.stop();
+    // Nobody hears of it now.
+    await expect(change('ana', { enabled: false })).rejects.toThrow(REFUSED);
     live = second;
     succeeded(command('restore.sh', [witnessDump]));
 
@@ -676,11 +838,16 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     succeeded(recovered);
     expect(JSON.parse(recovered.out)).toEqual({
       copy: 'restored',
-      // These six, and the two that every realm of Witness's starts with.
-      identities: 8,
+      identities: 10,
       retired: 1,
       revoked: 2,
       addressesInDoubt: 1,
+      unheard: 0,
+      // Ivan's and Jo's, who have others than the backup.
+      secondFactorsMissing: 2,
+      // Hana's, and the one that Jo replaced.
+      secondFactorsRevoked: 2,
+      signInRulesDiffer: false,
       credentialsSetAside: expect.any(Number),
       // Eve's.
       signInsMissing: 1,
@@ -735,6 +902,42 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
     expect(await accountOf(back.cookie)).toBe(before['finn']);
   }, 60_000);
 
+  it('brings back no second factor that was taken away or replaced', async () => {
+    expect(
+      await sql(
+        provider,
+        `SELECT 1 FROM credential WHERE type = 'otp' AND user_id IN ('${ids['hana']}', '${ids['jo']}', '${ids['ivan']}')`,
+      ),
+    ).toEqual([]);
+    const browser = keycloak.browser();
+    const link = await askForLink(mail('hana'), browser);
+    const back = await comeBack(await choose(link, 'Third-Password-3', browser));
+    expect(await accountOf(back.cookie)).toBe(before['hana']);
+  }, 60_000);
+
+  it('lets no mailbox alone open what had a second factor that the backup lacks', async () => {
+    const sentBefore = mailbox.messages.length;
+    for (const name of ['ivan', 'jo']) {
+      expect(await admin('GET', `/users/${ids[name]}`)).toMatchObject({ enabled: false });
+      const browser = keycloak.browser();
+      await browser.submit(await browser.open(await begin('forgot-password')), {
+        username: mail(name),
+      });
+    }
+    await pause(1000);
+    expect(mailbox.messages).toHaveLength(sentBefore);
+  }, 60_000);
+
+  it('still has somebody set up a second factor who was told to after the backup', async () => {
+    const browser = keycloak.browser();
+    const link = await askForLink(mail('kim'), browser);
+    let page = await follow(link, browser);
+    if (/password-new/u.test(page.text))
+      page = await setPassword(page, 'Third-Password-3', browser);
+    expect(page.left).toBeNull();
+    expect(page.text).toMatch(/totpSecret/u);
+  }, 60_000);
+
   it('keeps closed what was removed, disabled, deleted or given another address', async () => {
     const sentBefore = mailbox.messages.length;
     for (const name of ['bea', 'cara', 'gus', 'dev']) {
@@ -778,13 +981,39 @@ describe.skipIf(url === '' || distribution === '')('the identity provider, resto
 
   it('has a backup of its own again, which can be recovered in turn', async () => {
     succeeded(command('identity-backup.sh', [backups]));
+    // After it, everybody is made to have a second factor.
+    const rules = async () =>
+      (await sql<{ rules: string }>(live, 'SELECT rules FROM identity_provider_state'))[0]!.rules;
+    const earlier = await rules();
+    await admin('PUT', '/authentication/required-actions/CONFIGURE_TOTP', {
+      ...{ alias: 'CONFIGURE_TOTP', name: 'Configure OTP', providerId: 'CONFIGURE_TOTP' },
+      ...{ enabled: true, defaultAction: true, priority: 10, config: {} },
+    });
+    await until(async () => (await rules()) !== earlier);
     await api.stop();
     await keycloak.stop();
     succeeded(command('identity-restore.sh', [latestBackup(), privateKey]));
     const recovered = command('recover-identity.js');
     succeeded(recovered);
-    // Closed ones stay so in every copy from now on, Dev's too.
-    expect(JSON.parse(recovered.out)).toMatchObject({ copy: 'restored', retired: 1, revoked: 3 });
+    // Closed ones stay so in every copy from now on: Cara's, Gus's, Dev's, Ivan's and Jo's.
+    expect(JSON.parse(recovered.out)).toMatchObject({
+      ...{ copy: 'restored', retired: 1, revoked: 5, signInRulesDiffer: true },
+    });
+    const told = await sql<{ user_id: string }>(
+      provider,
+      `SELECT user_id FROM user_required_action WHERE required_action = 'CONFIGURE_TOTP'`,
+    );
+    const whom = told.map(({ user_id: id }) => id);
+    expect(whom).toEqual(expect.arrayContaining([ids['ana'], ids['hana'], ids['kim']]));
+    // Finn has one.
+    expect(whom).not.toContain(ids['finn']);
+    expect(
+      await sql(
+        provider,
+        `SELECT default_action FROM required_action_provider a JOIN realm r ON r.id = a.realm_id
+         WHERE r.name = 'witness' AND a.alias = 'CONFIGURE_TOTP'`,
+      ),
+    ).toEqual([{ default_action: true }]);
   }, 60_000);
 
   it('believes nobody who signed in at another copy of Keycloak', async () => {

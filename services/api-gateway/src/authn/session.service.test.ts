@@ -6,10 +6,11 @@ import { SessionService } from './session.service.js';
 function fakePrisma() {
   const sessions: Record<string, unknown>[] = [];
 
+  const closed: string[] = [];
   const prisma = {
     authSession: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        sessions.push({ ...data });
+        sessions.push({ identityLink: null, ...data });
         return { ...data };
       },
       findUnique: async ({ where }: { where: { tokenHash: string } }) => {
@@ -24,12 +25,28 @@ function fakePrisma() {
         return { count: before - sessions.length };
       },
     },
+    providerIdentity: {
+      findUnique: async ({ where }: { where: { id: string } }) =>
+        closed.includes(where.id) ? { enabled: false } : null,
+    },
   };
 
-  return { prisma: prisma as unknown as PrismaService, sessions };
+  return { prisma: prisma as unknown as PrismaService, sessions, closed };
 }
 
 describe('SessionService', () => {
+  it('ends with the identity that it began with, however late it was issued', async () => {
+    const { prisma, sessions, closed } = fakePrisma();
+    const service = new SessionService(prisma);
+    const { token } = await service.issue('user-1', 60);
+    sessions[0]!['identityLink'] = { provider: 'keycloak', providerSubject: 'hers' };
+
+    closed.push('somebody-else');
+    expect(await service.resolveUserId(token)).toBe('user-1');
+    closed.push('hers');
+    expect(await service.resolveSession(token)).toEqual({ status: 'not_found' });
+  });
+
   it('issues a session and can resolve the user id from the raw token', async () => {
     const { prisma } = fakePrisma();
     const service = new SessionService(prisma);

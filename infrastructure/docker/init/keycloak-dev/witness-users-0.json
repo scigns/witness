@@ -1,0 +1,35 @@
+{
+  "realm": "witness",
+  "users": [
+    {
+      "username": "witness-dev-tester",
+      "email": "roletest@example.com",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Dev",
+      "lastName": "Tester",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${WITNESS_REALM_SEED_PASSWORD:change-me-in-every-environment}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "witness-dev-unknown",
+      "email": "unregistered@example.com",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Unregistered",
+      "lastName": "Person",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${WITNESS_REALM_SEED_PASSWORD:change-me-in-every-environment}",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

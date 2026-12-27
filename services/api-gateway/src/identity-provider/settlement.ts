@@ -15,9 +15,13 @@ import { resolveActor } from '../infrastructure/actor.helper.js';
 import { appendAuditEvent } from '../infrastructure/audit.helper.js';
 import { DatabaseNotUsableError, databaseProblems } from '../infrastructure/database-checks.js';
 import { EvidenceRefusedError } from '../security-journal/segment.js';
+import { PROVIDER, takeAllChanges } from './changes.js';
 import {
   bind,
+  guard,
   installSchema,
+  isResetStrict,
+  noteEverything,
   openToKeycloak,
   readState,
   requireKeycloak,
@@ -25,8 +29,10 @@ import {
   type ProviderState,
 } from './provider-schema.js';
 import {
+  askForSecondFactors,
   reconcileCurrent,
   reconcileRestored,
+  requireNoTestAccounts,
   requireOnlyItsOwnSignIns,
   type ExpectedClient,
   type Reconciled,
@@ -57,15 +63,19 @@ export interface Known {
   readonly enabled: boolean;
   readonly removed: boolean;
   readonly addressHash: string | null;
+  /** Each as its kind, a colon and a hash. */
+  readonly secondFactors: readonly string[];
+  /** It has to set one up. */
+  readonly secondFactorRequired: boolean;
 }
 /** What Witness has, all by the identity's id at the provider. */
 export interface Evidence {
   readonly links: ReadonlyMap<string, Link>;
   readonly known: ReadonlyMap<string, Known>;
   readonly retired: ReadonlySet<string>;
+  /** A hash of the rules for signing in, as they were last. */
+  readonly rules: string | null;
 }
-
-const PROVIDER = 'keycloak';
 
 // ── The first time ───────────────────────────────────────────────────────────
 
@@ -105,6 +115,9 @@ export async function enrolProvider(
   await config.ship();
   const inUse = await describeProvider(provider, config.realm);
   await requireOnlyItsOwnSignIns(provider);
+  const { id: realmId } = await requireKeycloak(provider, config.realm);
+  await requireNoTestAccounts(provider, realmId);
+  await requireStrictReset(provider, config);
   const there = await readState(provider);
 
   const binding = await db.$transaction(async (tx) => {
@@ -137,12 +150,33 @@ export async function enrolProvider(
   await provider.$transaction(async (tx) => {
     await installSchema(tx);
     await setState(tx, config, binding);
+    await noteEverything(tx, realmId);
+    await guard(tx);
     await openToKeycloak(tx, config.serviceUrl);
   }, TRANSACTION);
+  await takeAllChanges(db, provider, config.ship);
   // Before anybody relies on it, so that no later recovery takes it for a new one.
   await config.ship();
   await db.identityProviderState.update({ where: { id: 1 }, data: { settled: true, mark: 0 } });
   return inUse;
+}
+
+/** A mailbox alone must not get anybody past a second factor, nor let them replace it. */
+async function requireStrictReset(provider: PrismaClient, config: IdentityConfig): Promise<void> {
+  if (await isResetStrict(provider, config.realm)) return;
+  if (await config.isAnswering()) {
+    throw new EvidenceRefusedError(
+      'That Keycloak lets whoever has the mailbox past a second factor, with a reset link. Stop ' +
+        'it and run this again, which puts that right. Then start it.',
+    );
+  }
+  await askForSecondFactors(provider);
+  if (!(await isResetStrict(provider, config.realm))) {
+    throw new EvidenceRefusedError(
+      'That Keycloak’s rules for resetting a password do not ask for the second factor. Add ' +
+        '"OTP Form" to them, as required, wherever "Reset OTP" was.',
+    );
+  }
 }
 
 // ── After a restoration ──────────────────────────────────────────────────────
@@ -188,6 +222,8 @@ export async function recoverProvider(
         ? await reconcileCurrent(tx, realm.id, evidence)
         : await reconcileRestored(tx, realm.id, config.client, evidence);
     await setState(tx, config, binding);
+    await noteEverything(tx, realm.id);
+    await guard(tx);
     const [{ mail }] = await tx.$queryRaw<[{ mail: boolean }]>`
       SELECT EXISTS (SELECT 1 FROM public.realm_smtp_config
                      WHERE "realm_id" = ${realm.id} AND "name" = 'host' AND "value" <> '') AS "mail"`;
@@ -198,6 +234,9 @@ export async function recoverProvider(
     await openToKeycloak(tx, config.serviceUrl);
     return { copy, ...reconciled, signInsMissing, canSendEmail: mail };
   }, TRANSACTION);
+
+  // What everybody has now, for the next time.
+  await takeAllChanges(db, provider, config.ship);
 
   // Only now: until this, the binding here is not the one there.
   await db.$transaction(async (tx) => {
@@ -248,6 +287,7 @@ async function closeSignIn(db: PrismaClient, there: ProviderState, segment: bigi
       links: new Map(links.map((one) => [one.providerSubject, one])),
       known: new Map(known.map((one) => [one.id, one])),
       retired: new Set(retired.map((one) => one.providerSubject)),
+      rules: state.rules,
     };
     return { copy, evidence };
   }, TRANSACTION);

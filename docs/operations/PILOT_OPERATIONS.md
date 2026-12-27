@@ -43,7 +43,7 @@ ones it cannot start without:
 `WITNESS_WEB_HOST`, `WITNESS_API_HOST`, `WITNESS_OIDC_HOST`,
 `OIDC_PUBLIC_URL`, `WITNESS_ACME_EMAIL`, `POSTGRES_PASSWORD`,
 `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD`, `KEYCLOAK_DB_USER`,
-`KEYCLOAK_DB_PASSWORD`, `WITNESS_REALM_SEED_PASSWORD`, `WITNESS_ENVIRONMENT_ID`,
+`KEYCLOAK_DB_PASSWORD`, `WITNESS_ENVIRONMENT_ID`,
 `WITNESS_OPERATOR_ALERT_EMAIL` and the `WITNESS_SECURITY_ARCHIVE_…` settings
 ([release gates](DATABASE_RELEASE_GATES.md#setting-up-the-archive)).
 
@@ -169,10 +169,9 @@ subcommand at a time and confirm health before the next; each is independent
 and the script exits non-zero without overwriting `.env` if a step's health
 check fails.
 
-`WITNESS_REALM_SEED_PASSWORD` only backs the two disposable dev-test accounts
-in the realm import (`witness-dev-tester`, `witness-dev-unknown`) — updating
-it in `.env` is enough; it takes effect on the next fresh init and needs no
-live action for a running instance.
+The two test accounts (`witness-dev-tester`, `witness-dev-unknown`) are only in
+the development stack. An older installation may still have them: delete them at
+Keycloak, or it cannot be [enrolled](IDENTITY_PROVIDER_RECOVERY.md#setting-it-up).
 
 **Not covered by the script** — needs a human with Cloudflare account access:
 the tunnel credentials (`deployments/cloud-managed/cloudflared/credentials.json`).

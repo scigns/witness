@@ -989,18 +989,21 @@ model IdentityProviderState {
   binding              String? @db.Uuid
   settled              Boolean @default(false)
   mark                 BigInt  @default(0)
+  rules                String? @db.Char(64)
   recoveredFromSegment BigInt? @map("recovered_from_segment")
 
   @@map("identity_provider_state")
 }
 
-/// The last that was heard from the provider about an identity that changed
-/// there. Never an address: only a hash made with the identity's id.
+/// The last that was heard from the provider about each identity there. Never
+/// an address or a secret: only hashes made with ids.
 model ProviderIdentity {
   id          String   @id @db.VarChar(255)
   enabled     Boolean
   removed     Boolean
   addressHash String?  @map("address_hash") @db.Char(64)
+  secondFactors        String[] @default([]) @map("second_factors")
+  secondFactorRequired Boolean  @default(false) @map("second_factor_required")
   changedAt   DateTime @map("changed_at") @db.Timestamptz(6)
 
   @@map("provider_identity")

@@ -120,11 +120,10 @@ transfer a personal workspace (ADR-0036).
 - **Losing the personal mailbox is losing everything.** Whoever takes it over reaches the personal
   workspace and every institution on the account, and can remove the work sign-in. An institution
   cannot yet insist that its own sign-in is used.
-- **A second factor does not stop them.** Keycloak's own reset link lets whoever follows it set up
-  another authenticator. Only a recovery of the identity provider changes that so far
-  ([found there](../operations/IDENTITY_PROVIDER_RECOVERY.md#found-on-the-way)).
 - **A restored identity provider can lock people out.** Those who registered, or changed their
-  address, after its backup have no way back yet.
+  address, after its backup have no way back yet, nor has whoever set up a second factor after it.
+- **A lost authenticator.** A reset link no longer replaces it, so only an administrator of Keycloak
+  can help. How they make sure who is asking is not decided.
 - **Separate addresses are not separate control.** Witness compares mailboxes and domains. It cannot
   see that one forwards to work, or that an employer owns another domain.
 - **A recycled address.** If a leaver never removes a work sign-in, the next person given that mailbox
@@ -145,8 +144,8 @@ is newer than the restored backup cannot open their personal workspace, and noth
 ([release gates](../operations/DATABASE_RELEASE_GATES.md)).
 
 **Must keep passing.** `sign-ins.live.test.ts`, `address-ownership.live.test.ts`,
-`restoration.live.test.ts`, and the tests of sign-ins in `authorization-boundary.live.test.ts` and
-`session-join.live.test.ts`. New email must go
+`restoration.live.test.ts`, `identity-recovery.live.test.ts`, and the tests of sign-ins in
+`authorization-boundary.live.test.ts` and `session-join.live.test.ts`. New email must go
 through `addresses.helper.ts`. A new route, job or credential that reaches private data must ask
 `sign-in-reach.helper.ts`. Any new credential must end when a sign-in is removed.
 

@@ -165,7 +165,9 @@ services:
       KC_HEALTH_ENABLED: "true"
     volumes:
       # Realm-as-code: configuration is reproducible and reviewable, not clicked.
-      - ./init/keycloak:/opt/keycloak/data/import:ro
+      - ./init/keycloak/witness-realm.json:/opt/keycloak/data/import/witness-realm.json:ro
+      # Two test accounts, for development only. No other deployment gets them.
+      - ./init/keycloak-dev/witness-users-0.json:/opt/keycloak/data/import/witness-users-0.json:ro
       # Witness login/email theme (docs/commercial-website/BRAND_SYSTEM.md).
       # On an already-bootstrapped realm this mount alone has no effect —
       # importing does not overwrite an initialised realm — so an existing
