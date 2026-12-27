@@ -248,8 +248,8 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
         kind: 'audio',
         originalFilename: `${spoken}.webm`,
         contentType: 'audio/webm',
-        sizeBytes: 5,
-        checksumSha256: '0'.repeat(64),
+        sizeBytes: Buffer.byteLength(spoken),
+        checksumSha256: sha256(spoken),
         content: Buffer.from(spoken),
       },
     });
@@ -1075,6 +1075,9 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
         where.storageKey === undefined ? null : `${mine.organisationId}/resource/${id}`;
       if (storageKey !== null && where.storageKey === 'kept') {
         stored.set(storageKey, Buffer.from('from storage'));
+      } else if (storageKey !== null && where.storageKey === 'altered') {
+        // As long as what was stored.
+        stored.set(storageKey, Buffer.from('FROM storage'));
       }
       await db.resource.create({
         data: {
@@ -1084,7 +1087,8 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
           resourceType: 'file',
           originalFilename: filename,
           contentType: 'text/plain',
-          sizeBytes: 1,
+          sizeBytes: (where.content ?? Buffer.from('from storage')).length,
+          checksumSha256: sha256((where.content ?? 'from storage').toString()),
           content: where.content ?? null,
           storageKey,
           uploadedById: owner.id,
@@ -1095,6 +1099,7 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
     const inDatabase = await upload('../../Tālofa.txt', { content: Buffer.from('from database') });
     const inStorage = await upload('b.txt', { storageKey: 'kept' });
     const lost = await upload('c.txt', { storageKey: 'lost' });
+    const altered = await upload('d.txt', { storageKey: 'altered' });
 
     const { files, read, raw } = await download(owner);
 
@@ -1104,9 +1109,15 @@ describe.skipIf(prisma === null)('personal data export (live PostgreSQL)', () =>
       Buffer.from(files[names.find((path) => path.includes(id)) ?? ''] ?? []).toString('utf8');
     expect(text(inDatabase)).toBe('from database');
     expect(text(inStorage)).toBe('from storage');
-    expect(read<Json>('manifest.json')['unreadable']).toEqual([
-      { path: `workspace/files/${lost}/c.txt` },
-    ]);
+    const { unreadable } = read<{ unreadable: Json[] }>('manifest.json');
+    expect(unreadable).toHaveLength(2);
+    expect(unreadable).toEqual(
+      expect.arrayContaining([
+        { path: `workspace/files/${lost}/c.txt` },
+        { path: `workspace/files/${altered}/d.txt` },
+      ]),
+    );
+    expect(raw).not.toContain('FROM storage');
     expect(raw).not.toContain(`${mine.organisationId}/resource/`);
   });
 

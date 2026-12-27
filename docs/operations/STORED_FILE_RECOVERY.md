@@ -316,9 +316,9 @@ can read them, as they can all else in it.
 - **The list of what is relied on comes from the host.** Whoever takes the host over could send a
   false one, or false copies. They cannot read, change or remove the copies from before.
 - **Whoever takes over the host** can read the files themselves, whatever is encrypted elsewhere.
-- **Witness does not compare a file to its checksum each time somebody opens it**, only until the
-  files were compared after a recovery. Otherwise damage can go unnoticed for up to
-  `WITNESS_FILE_VERIFY_DAYS`, and a week more.
+- **Damage in a file that nobody opens can go unnoticed** for up to `WITNESS_FILE_VERIFY_DAYS`, and
+  a week more. Each file is compared to its checksum whenever it is opened, exported or transcribed,
+  and refused if it differs. That alone tells no operator.
 - **Files are read whole into memory**, one at a time. The largest that Witness accepts is set by
   `WITNESS_MAX_EVIDENCE_ATTACHMENT_MB`, and is 50 MB for resources.
 - **How long it takes with a real amount of data is not known.** The rehearsal has three small

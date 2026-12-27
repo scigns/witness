@@ -65,8 +65,8 @@ On 27 December 2026. These are decisions, not things that were done.
 - **Stop the identity provider for the upgrade.** It is simpler, and what an operator can still do.
   Rejected as the rule: nobody could sign in until somebody outside production had verified a
   backup, which can take a day.
-- **Verify each file whenever somebody opens it.** Done after a recovery only. As the rule it would
-  read everything twice, and never find damage in what nobody opens.
+- **Verify each file only when somebody opens it.** That is done as well. By itself it never finds
+  damage in what nobody opens.
 - **Delete files without a record after a recovery.** Rejected: they may be all that is left of
   uploads from after the backup, and that cannot be undone.
 - **Move them to another bucket.** Rejected for now: it needs another right to delete, and a move
