@@ -293,6 +293,17 @@ export class Keycloak {
 
   /** The administrator's own API, which Witness itself never uses. */
   async admin(username: string, password: string): Promise<AdminApi> {
+    let [token, since] = [await this.token(username, password), Date.now()];
+    return async (method, path, body) => {
+      // Keycloak's are good for a minute, and some tests wait for longer.
+      if (Date.now() - since > 20_000) {
+        [token, since] = [await this.token(username, password), Date.now()];
+      }
+      return this.ask(token, method, path, body);
+    };
+  }
+
+  private async token(username: string, password: string): Promise<string> {
     const browser = this.browser();
     const page = await browser.open(`${this.origin}/realms/master/protocol/openid-connect/token`, {
       grant_type: 'password',
@@ -301,8 +312,7 @@ export class Keycloak {
       password,
     });
     if (page.status !== 200) throw new Error(`No administrator: ${page.text}`);
-    const { access_token: token } = JSON.parse(page.text) as { access_token: string };
-    return (method, path, body) => this.ask(token, method, path, body);
+    return (JSON.parse(page.text) as { access_token: string }).access_token;
   }
 
   private ask(token: string, method: string, path: string, body?: unknown) {
