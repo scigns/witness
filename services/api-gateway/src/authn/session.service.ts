@@ -8,6 +8,7 @@
 import { Injectable } from '@nestjs/common';
 import { randomBytes, randomUUID } from 'node:crypto';
 
+import { isClosedThere } from '../identity-provider/changes.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { sha256 } from '../infrastructure/hashing.js';
 
@@ -58,11 +59,16 @@ export class SessionService {
   async resolveSession(rawToken: string): Promise<SessionLookupResult> {
     const session = await this.prisma.authSession.findUnique({
       where: { tokenHash: sha256(rawToken) },
-      select: { id: true, userId: true, expiresAt: true },
+      select: {
+        ...{ id: true, userId: true, expiresAt: true },
+        identityLink: { select: { provider: true, providerSubject: true } },
+      },
     });
 
     if (session === null) return { status: 'not_found' };
     if (session.expiresAt.getTime() < Date.now()) return { status: 'expired' };
+    // It was ended when that identity was closed. One that was just then being issued was not.
+    if (await isClosedThere(this.prisma, session.identityLink)) return { status: 'not_found' };
     return { status: 'valid', userId: session.userId, sessionId: session.id };
   }
 

@@ -131,7 +131,6 @@ class Place:
             'POSTGRES_USER': 'witness', 'POSTGRES_DB': 'witness', 'POSTGRES_PASSWORD': password,
             'KEYCLOAK_DB_USER': 'keycloak', 'KEYCLOAK_DB_PASSWORD': password,
             'KEYCLOAK_ADMIN': 'administrator', 'KEYCLOAK_ADMIN_PASSWORD': self.secrets['identity'],
-            'WITNESS_REALM_SEED_PASSWORD': self.secrets['identity'],
             'WITNESS_IDENTITY_DATABASE_URL':
                 f'postgresql://witness_identity:{self.secrets["identity"]}@postgres:5432/keycloak',
             'WITNESS_BACKUP_CERTIFICATE': self.folder / 'backup.crt',
@@ -307,6 +306,9 @@ def recover_identity(how, copy):
     check(f'{how}: it is taken for the {copy} copy, with{"" if copy == "current" else "out"} its passwords',
           said['copy'] == copy and (passwords > 0) == (copy == 'current'), said)
     check(f'{how}: accounts keep their ids', people() == place.people)
+    closed = sql(f"SELECT NOT enabled FROM user_entity WHERE id = '{place.closed}'", 'keycloak')
+    check(f'{how}: who was disabled at Keycloak since the backup stays so',
+          closed == 't' and said['revoked'] == (1 if copy == 'restored' else 0), said)
     if copy == 'restored':
         name = f'administrator-{secrets.token_hex(4)}'
         services('run', '--rm', '-T', '--no-deps', '-e', 'NEW_PASSWORD', 'keycloak', 'bootstrap-admin', 'user',
@@ -316,6 +318,18 @@ def recover_identity(how, copy):
             "SELECT string_agg(username, ' ') FROM user_entity WHERE enabled AND realm_id ="
             " (SELECT id FROM realm WHERE name = 'master')", 'keycloak') == name)
     start_identity_provider()
+
+
+def administer(*args):
+    """With Keycloak's own tool, as its administrator would."""
+    tool = '/opt/keycloak/bin/kcadm.sh'
+    signed_in = (f'{tool} config credentials --server http://localhost:8080 --realm master '
+                 '--user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null 2>&1')
+    return services('exec', '-T', 'keycloak', 'sh', '-c', f'{signed_in} && {tool} "$@"', 'sh', *args).stdout
+
+
+def identity(name):
+    return sql(f"SELECT id FROM user_entity WHERE username = '{name}'", 'keycloak')
 
 
 def people():
@@ -446,6 +460,11 @@ def first_installation():
     make_archive()
     start('elsewhere', 'neo4j')
     start_identity_provider()
+    check('a new Keycloak has nobody in it', people() == '')
+    for name in ('stays', 'leaves'):
+        administer('create', 'users', '-r', 'witness', '-s', f'username={name}', '-s', 'enabled=true',
+                   '-s', f'email={name}@agency.example', '-s', 'emailVerified=true')
+        administer('set-password', '-r', 'witness', '--username', name, '--new-password', secrets.token_hex(16))
     until('Neo4j answers', lambda: services('exec', '-T', 'neo4j', 'cypher-shell', '-u', 'neo4j', '-p',
                                             place.secrets['graph'], 'RETURN 1', ok=False).returncode == 0, 180)
     in_image('api', 'node', 'node_modules/prisma/build/index.js', 'migrate', 'deploy')
@@ -593,6 +612,12 @@ def everything_that_must_last():
     erasure = f'/api/v1/workspaces/{WORKSPACE}/retention/co_design_session/{ERASED}/erasure'
     plan = done(ask('GET', erasure, 'admin-session'))['plan']
     done(ask('POST', erasure, 'admin-session', {'plan': plan}))
+    # At Keycloak itself, which is told so only once the archive has it.
+    place.closed = identity('leaves')
+    administer('update', f'users/{place.closed}', '-r', 'witness', '-s', 'enabled=false')
+    check('what Keycloak closed is in the archive the moment that Keycloak says so', sql(
+        "SELECT NOT enabled AND archived_sequence = sequence FROM provider_identity, security_journal_state "
+        f"WHERE provider_identity.id = '{place.closed}'") == 't')
     # Recorded by stewards, with no route of its own yet.
     sql(f"""UPDATE knowledge_entity SET community_restriction_id = gen_random_uuid(), sensitivity_class = 'restricted'
             WHERE id = '{uuid('801')}'""")

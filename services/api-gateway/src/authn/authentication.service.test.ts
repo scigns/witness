@@ -182,7 +182,7 @@ function fakePrisma() {
     },
     authSession: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
-        authSessions.push({ ...data });
+        authSessions.push({ identityLink: null, ...data });
         return { ...data };
       },
       findUnique: async ({ where }: { where: { tokenHash: string } }) => {

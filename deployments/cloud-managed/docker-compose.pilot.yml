@@ -84,7 +84,6 @@ services:
       WITNESS_OIDC_REDIRECT_URI: ${WITNESS_OIDC_REDIRECT_URI:?WITNESS_OIDC_REDIRECT_URI must be set}
       WITNESS_WEB_ORIGIN: ${WITNESS_WEB_ORIGIN:?WITNESS_WEB_ORIGIN must be set}
       WITNESS_OIDC_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-witness-api}
-      WITNESS_REALM_SEED_PASSWORD: ${WITNESS_REALM_SEED_PASSWORD:?WITNESS_REALM_SEED_PASSWORD must be set}
     volumes:
       - ../../infrastructure/docker/init/keycloak:/opt/keycloak/data/import:ro
       # Brand Book email theme (docs/brand/EMAIL_SYSTEM.md); selected by the

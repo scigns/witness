@@ -8,7 +8,9 @@
  * believed: whether that is the current copy, and whether the sign-in took place
  * there. Not being able to tell is a no (docs/operations/IDENTITY_PROVIDER_RECOVERY.md).
  *
- * Who is signed in already stays so: they were let in while it was right.
+ * Who is signed in already stays so: they were let in while it was right. Except
+ * where the provider closes their identity. It waits with that until it is
+ * written down here, and in the security archive, and their sessions are over.
  */
 
 import {
@@ -18,17 +20,21 @@ import {
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
-import { PrismaClient, type Prisma } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
 
 import type { WitnessConfig } from '@witness/config';
 
 import { AccessGate } from '../infrastructure/access-gate.js';
 import { PrismaService } from '../infrastructure/prisma.service.js';
 import { describeFailure } from '../observability/safe-error.js';
+import { SecurityJournalService } from '../security-journal/security-journal.service.js';
 import { WITNESS_CONFIG } from '../tokens.js';
+import { forgetChanges, isClosedThere, PROVIDER, recordClosed, takeChanges } from './changes.js';
 
 /** How often to look while nobody signs in, and to fetch what changed there. */
 const EVERY_MS = 5_000;
+/** Somebody waits at the provider for this one. */
+const CLOSING_EVERY_MS = 1_000;
 const WITHIN = { timeout: 8_000, maxWait: 4_000 } as const;
 
 const PROBLEMS = {
@@ -38,24 +44,17 @@ const PROBLEMS = {
   elsewhere: 'The identity provider’s database belongs to another installation.',
   older: 'The identity provider’s database was put back to an earlier state.',
   newer: 'The identity provider’s database is ahead of this one.',
+  weak_reset:
+    'The identity provider lets whoever has the mailbox past a second factor, with a reset link.',
   unknown: 'Whether the identity provider can be relied on could not be checked.',
 } as const;
 export type IdentityProviderProblem = keyof typeof PROBLEMS;
-
-interface Change {
-  readonly sequence: bigint;
-  readonly id: string;
-  readonly enabled: boolean;
-  readonly removed: boolean;
-  readonly address_hash: string | null;
-  readonly at: Date;
-}
 
 @Injectable()
 export class IdentityProviderGate implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(IdentityProviderGate.name);
   private readonly provider: PrismaClient | null;
-  private timer: NodeJS.Timeout | null = null;
+  private readonly timers = new Map<string, NodeJS.Timeout>();
   private stopped = false;
   private found: IdentityProviderProblem | null = 'unknown';
   private since = new Date();
@@ -68,6 +67,7 @@ export class IdentityProviderGate implements OnApplicationBootstrap, OnModuleDes
       'identityDatabaseUrl' | 'oidcRealm' | 'securityArchive'
     >,
     private readonly access: AccessGate,
+    private readonly journal: SecurityJournalService,
   ) {
     const { identityDatabaseUrl } = config;
     this.provider =
@@ -87,12 +87,18 @@ export class IdentityProviderGate implements OnApplicationBootstrap, OnModuleDes
   }
 
   onApplicationBootstrap(): void {
-    if (this.provider !== null) this.next(0);
+    if (this.provider === null) return;
+    this.repeat('look', EVERY_MS, async () => {
+      if (isTheCurrentOne(await this.look())) await this.fetchChanges();
+    });
+    this.repeat('close', CLOSING_EVERY_MS, async () => {
+      if (isTheCurrentOne(this.found)) await this.closeWhatWaits();
+    });
   }
 
   async onModuleDestroy(): Promise<void> {
     this.stopped = true;
-    if (this.timer !== null) clearTimeout(this.timer);
+    for (const timer of this.timers.values()) clearTimeout(timer);
     await this.provider?.$disconnect();
   }
 
@@ -110,6 +116,8 @@ export class IdentityProviderGate implements OnApplicationBootstrap, OnModuleDes
     if (this.provider === null) return true;
     if (signIn.session === null || (await this.look()) !== null) return false;
     try {
+      const { subject: providerSubject } = signIn;
+      if (await isClosedThere(this.prisma, { provider: PROVIDER, providerSubject })) return false;
       const [row] = await this.provider.$queryRaw<{ here: boolean }[]>`
         SELECT witness_identity.vouches(${signIn.session}, ${signIn.subject}) AS "here"`;
       return row?.here === true;
@@ -119,17 +127,17 @@ export class IdentityProviderGate implements OnApplicationBootstrap, OnModuleDes
     }
   }
 
-  private next(after: number): void {
+  private repeat(name: string, everyMs: number, work: () => Promise<void>, after = 0): void {
     if (this.stopped) return;
-    this.timer = setTimeout(() => {
-      void this.look()
-        .then((problem) => (problem === null ? this.fetchChanges() : undefined))
+    const timer = setTimeout(() => {
+      void work()
         .catch((error: unknown) =>
-          this.logger.error(`Could not fetch what changed there: ${describeFailure(error)}`),
+          this.logger.error(`Could not take what changed there: ${describeFailure(error)}`),
         )
-        .finally(() => this.next(EVERY_MS));
+        .finally(() => this.repeat(name, everyMs, work, everyMs));
     }, after);
-    this.timer.unref();
+    timer.unref();
+    this.timers.set(name, timer);
   }
 
   private async look(): Promise<IdentityProviderProblem | null> {
@@ -173,36 +181,48 @@ export class IdentityProviderGate implements OnApplicationBootstrap, OnModuleDes
         SELECT witness_identity.advance(${securityArchive?.environment ?? ''}, ${oidcRealm},
           ${state.binding}::uuid, ${next}::bigint, ${segment}::bigint) AS "problem"`;
       if (row === undefined) return 'unknown';
-      if (row.problem !== null) return row.problem;
+      if (!isTheCurrentOne(row.problem)) return row.problem;
       await tx.identityProviderState.update({ where: { id: 1 }, data: { mark: next } });
-      return null;
+      return row.problem;
     }, WITHIN);
   }
 
-  /** From there to the security journal, and only then forgotten there. */
+  /** Forgotten there only once the archive has it. Until then it is taken again. */
   private async fetchChanges(): Promise<void> {
-    const changes = await this.provider!.$queryRaw<
-      Change[]
-    >`SELECT * FROM witness_identity.changes()`;
-    if (changes.length === 0) return;
-    await this.prisma.$transaction((tx) => recordChanges(tx, changes), WITHIN);
-    const sequences = changes.map(({ sequence }) => sequence);
-    await this.provider!.$queryRaw`SELECT witness_identity.forget(${sequences}::bigint[])::text`;
+    const provider = this.provider!;
+    const taken = await this.prisma.$transaction((tx) => takeChanges(tx, provider), WITHIN);
+    if (taken.length > 0 && (await this.isArchived())) await forgetChanges(provider, taken);
+  }
+
+  /**
+   * An administrator disables or deletes an identity at the provider, which goes
+   * on with it only when it hears from here that this can no longer be lost.
+   */
+  private async closeWhatWaits(): Promise<void> {
+    const waiting = await this.provider!.$queryRaw<{ id: string }[]>`
+      SELECT * FROM witness_identity.closing() AS "id"`;
+    for (const { id } of waiting) {
+      await this.prisma.$transaction((tx) => recordClosed(tx, id), WITHIN);
+      // In force from here on, whatever becomes of the rest.
+      await this.setClosed(id, false);
+      if (await this.isArchived()) await this.setClosed(id, true);
+    }
+  }
+
+  private async setClosed(id: string, final: boolean): Promise<void> {
+    await this.provider!.$queryRaw`SELECT witness_identity.set_closed(${id}, ${final})::text`;
+  }
+
+  /** Whether the archive has all that was written down until now. */
+  private async isArchived(): Promise<boolean> {
+    const position = await this.journal.position();
+    return position !== null && (await this.journal.confirm(position));
   }
 }
 
-export async function recordChanges(
-  tx: Prisma.TransactionClient,
-  changes: readonly Change[],
-): Promise<void> {
-  for (const { id, enabled, removed, address_hash: addressHash, at } of changes) {
-    const data = { enabled, removed, addressHash, changedAt: at };
-    const known = await tx.providerIdentity.findUnique({ where: { id } });
-    // Heard of before, and only forgotten there now.
-    if (known !== null && known.changedAt >= at) continue;
-    await tx.providerIdentity.upsert({ where: { id }, create: { id, ...data }, update: data });
-  }
-}
+/** One with weak rules is still the right copy, and has to be heard to be put right. */
+const isTheCurrentOne = (problem: IdentityProviderProblem | null) =>
+  problem === null || problem === 'weak_reset';
 
 /** A few connections, and no long wait: people are waiting to be let in. */
 function bounded(databaseUrl: string): string {

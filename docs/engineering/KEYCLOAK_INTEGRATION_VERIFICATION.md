@@ -25,7 +25,8 @@ external pilot.**
   - Client `witness-api` — public (PKCE, no client secret), `standardFlowEnabled`, redirect URI
     `http://localhost:3001/api/v1/auth/callback`, web origin `http://localhost:3000`,
     `pkce.code.challenge.method: S256`.
-  - Two test users: `witness-dev-tester` (email `roletest@example.com`, verified) for the
+  - In `init/keycloak-dev/witness-users-0.json`, which only this development stack has, two test
+    users: `witness-dev-tester` (email `roletest@example.com`, verified) for the
     successful-sign-in case, and `witness-dev-unknown` (email `unregistered@example.com`, verified)
     for the unknown-identity denial case.
   - **This file has not been imported into a running Keycloak in this sandbox.** Its JSON shape
@@ -74,7 +75,8 @@ Run from a repository checkout with Docker available.
    - Visit `http://localhost:3000/signin`, select **Sign in**. Confirm the redirect lands on
      Keycloak's own hosted login page (not a Witness page) — this is the first proof the adapter
      is really delegating to Keycloak rather than something local.
-   - Sign in as `witness-dev-tester` / the password in `witness-realm.json`.
+   - Sign in as `witness-dev-tester` / the password in
+     `witness-users-0.json`.
    - Confirm the browser returns to `http://localhost:3000/` with the header reading **Signed in as
      Dev Tester**, and the dashboard's **Your access** section renders correctly.
    - `GET /api/v1/me` with the issued bearer token returns the expected `CurrentUserView`.
